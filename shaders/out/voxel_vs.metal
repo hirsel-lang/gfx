@@ -402,12 +402,14 @@ struct VoxelPush_0
     uint quad_pool_buf_id_0;
     uint camera_ubo_buf_id_0;
     uint camera_ubo_offset_0;
-    float3 sun_dir_0;
+    float sun_dir_x_0;
+    float sun_dir_y_0;
+    float sun_dir_z_0;
     float ambient_scale_0;
 };
 
 
-#line 26
+#line 28
 struct VsOut_0
 {
     float4 clip_pos_1;
@@ -416,7 +418,7 @@ struct VsOut_0
 };
 
 
-#line 22
+#line 24
 struct KernelContext_0
 {
     BindlessHeap_default_0 constant* g_heap_0;
@@ -424,46 +426,46 @@ struct KernelContext_0
 };
 
 
-#line 22
+#line 24
 [[vertex]] vs_voxel_Result_0 vs_voxel(uint vertex_id_0 [[vertex_id]], uint instance_id_0 [[instance_id]], BindlessHeap_default_0 constant* g_heap_1 [[buffer(1)]], VoxelPush_0 constant* g_pc_1 [[buffer(0)]])
 {
 
-#line 22
+#line 24
     VsOut_0 _S5;
 
-#line 22
+#line 24
     thread KernelContext_0 kernelContext_0;
 
-#line 22
+#line 24
     (&kernelContext_0)->g_heap_0 = g_heap_1;
 
-#line 22
+#line 24
     (&kernelContext_0)->g_pc_0 = g_pc_1;
 
-#line 22
+#line 24
     for(;;)
     {
 
-#line 37
+#line 39
         thread VsOut_0 o_0;
         uint block_idx_0 = instance_id_0 >> 6U;
         uint local_quad_0 = instance_id_0 & 63U;
 
-#line 39
+#line 41
         uint32_t device* _S6 = (&(&kernelContext_0)->g_heap_0->buffers_0)->data_0[(&kernelContext_0)->g_pc_0->visible_buf_id_0];
 
         uint _S7 = block_idx_0 * 32U;
 
-#line 41
+#line 43
         uint _S8 = as_type<uint>(_S6[(_S7)>>2]);
 
-#line 41
+#line 43
         int _S9 = as_type<int>(_S6[(_S7 + 8U)>>2]);
 
-#line 41
+#line 43
         int _S10 = as_type<int>(_S6[(_S7 + 12U)>>2]);
 
-#line 41
+#line 43
         int _S11 = as_type<int>(_S6[(_S7 + 16U)>>2]);
         if(local_quad_0 >= as_type<uint>(_S6[(_S7 + 4U)>>2]))
         {
@@ -471,72 +473,72 @@ struct KernelContext_0
             (&o_0)->color_1 = float3(0.0f, 0.0f, 0.0f);
             (&o_0)->alpha_1 = 0.0f;
 
-#line 46
+#line 48
             _S5 = o_0;
             break;
         }
 
         uint quad_index_0 = _S8 + local_quad_0;
 
-#line 50
+#line 52
         uint32_t device* _S12 = (&(&kernelContext_0)->g_heap_0->buffers_0)->data_0[(&kernelContext_0)->g_pc_0->quad_pool_buf_id_0];
         uint _S13 = quad_index_0 * 8U;
 
-#line 51
+#line 53
         uint _S14 = as_type<uint>(_S12[(_S13 + 4U)>>2]);
 
-#line 58
+#line 60
         int3 _S15 = int3(_S9, _S10, _S11);
 
-#line 58
+#line 60
         uint _S16 = vertex_id_0 & 3U;
 
-#line 58
+#line 60
         thread Quad8_0 _S17;
 
-#line 58
+#line 60
         (&_S17)->word0_0 = as_type<uint>(_S12[(_S13)>>2]);
 
-#line 58
+#line 60
         (&_S17)->word1_0 = _S14;
 
-#line 53
+#line 55
         thread float3 normal_0;
         thread float ao_0;
         thread uint mat_id_1;
         thread float sky_0;
 
-#line 56
+#line 58
         float3 _S18 = unpack_quad8_corner_0(&_S17, _S15, _S16, &normal_0, &ao_0, &mat_id_1, &sky_0);
 
-#line 56
+#line 58
         uint32_t device* _S19 = (&(&kernelContext_0)->g_heap_0->buffers_0)->data_0[(&kernelContext_0)->g_pc_0->camera_ubo_buf_id_0];
 
-#line 62
+#line 64
         (&o_0)->clip_pos_1 = (((float4(_S18, 1.0f)) * (matrix<float,int(4),int(4)> (as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 16U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 32U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 48U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 4U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 20U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 36U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 52U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 8U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 24U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 40U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 56U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 12U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 28U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 44U)>>2]), as_type<float>(_S19[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 60U)>>2])))));
 
-#line 67
-        (&o_0)->color_1 = saturate(material_albedo_0(mat_id_1) * float3((((&kernelContext_0)->g_pc_0->ambient_scale_0 * (0.5f + 0.5f * sky_0) + 0.64999997615814209f * max(dot(normal_0, normalize((&kernelContext_0)->g_pc_0->sun_dir_0)), 0.0f)) * ao_0)) );
+#line 70
+        (&o_0)->color_1 = saturate(material_albedo_0(mat_id_1) * float3((((&kernelContext_0)->g_pc_0->ambient_scale_0 * (0.5f + 0.5f * sky_0) + 0.64999997615814209f * max(dot(normal_0, normalize(float3((&kernelContext_0)->g_pc_0->sun_dir_x_0, (&kernelContext_0)->g_pc_0->sun_dir_y_0, (&kernelContext_0)->g_pc_0->sun_dir_z_0))), 0.0f)) * ao_0)) );
         (&o_0)->alpha_1 = 1.0f;
 
-#line 68
+#line 71
         _S5 = o_0;
         break;
     }
 
-#line 69
+#line 72
     thread vs_voxel_Result_0 _S20;
 
-#line 69
+#line 72
     (&_S20)->clip_pos_0 = _S5.clip_pos_1;
 
-#line 69
+#line 72
     (&_S20)->color_0 = _S5.color_1;
 
-#line 69
+#line 72
     (&_S20)->alpha_0 = _S5.alpha_1;
 
-#line 69
+#line 72
     return _S20;
 }
 

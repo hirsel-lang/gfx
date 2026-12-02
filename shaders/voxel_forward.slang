@@ -10,12 +10,14 @@
 import common;
 
 struct VoxelPush {
-    uint visible_buf_id;
-    uint quad_pool_buf_id;
-    uint camera_ubo_buf_id;
-    uint camera_ubo_offset;
-    float3 sun_dir;
-    float  ambient_scale;
+    uint  visible_buf_id;
+    uint  quad_pool_buf_id;
+    uint  camera_ubo_buf_id;
+    uint  camera_ubo_offset;
+    float sun_dir_x;
+    float sun_dir_y;
+    float sun_dir_z;
+    float ambient_scale;
 };
 
 [[vk::push_constant]]
@@ -62,7 +64,8 @@ VsOut vs_voxel(
     o.clip_pos = mul(cam.view_proj, float4(world_pos, 1.0));
 
     float3 albedo = material_albedo(mat_id);
-    float ndotl = max(dot(normal, normalize(g_pc.sun_dir)), 0.0);
+    float3 sun_dir = float3(g_pc.sun_dir_x, g_pc.sun_dir_y, g_pc.sun_dir_z);
+    float ndotl = max(dot(normal, normalize(sun_dir)), 0.0);
     float light = (g_pc.ambient_scale * (0.5 + 0.5 * sky) + 0.65 * ndotl) * ao;
     o.color = saturate(albedo * light);
     o.alpha = 1.0;
