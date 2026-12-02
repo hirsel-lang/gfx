@@ -1,0 +1,542 @@
+// Single-loan binary command stream encoder and decoder (matches c/hgfx_cmd.h byte-for-byte).
+//
+// Wire format:
+//   - Every packet begins with a 4-byte little-endian header: (u16 opcode, u16 byte_size).
+//   - byte_size includes the 4-byte header and is always a multiple of 8 (>= 8).
+pub const OP_BARRIER: u16 = 1
+
+pub const OP_COPY_BUFFER: u16 = 2
+
+pub const OP_FILL_ZERO: u16 = 3
+
+pub const OP_BIND_COMPUTE: u16 = 4
+
+pub const OP_PUSH_CONST: u16 = 5
+
+pub const OP_DISPATCH: u16 = 6
+
+pub const OP_DISPATCH_INDIRECT: u16 = 7
+
+pub const OP_BEGIN_RENDER: u16 = 8
+
+pub const OP_SET_DYNAMIC_STATE: u16 = 9
+
+pub const OP_BIND_GRAPHICS: u16 = 10
+
+pub const OP_BIND_INDEX: u16 = 11
+
+pub const OP_DRAW_INDEXED: u16 = 12
+
+pub const OP_DRAW_INDEXED_INDIRECT: u16 = 13
+
+pub const OP_DRAW_INDEXED_INDIRECT_COUNT: u16 = 14
+
+pub const OP_END_RENDER: u16 = 15
+
+pub const OP_TIMESTAMP: u16 = 16
+
+pub const OP_COPY_TEXTURE_TO_BUFFER: u16 = 17
+
+pub const BARRIER_COMPUTE_TO_DRAW: u32 = 1
+
+pub const BARRIER_TRANSFER_TO_SHADER: u32 = 2
+
+pub const BARRIER_RENDER_TO_TRANSFER: u32 = 4
+
+pub const BARRIER_COMPUTE_TO_COMPUTE: u32 = 8
+
+pub const BARRIER_RENDER_TO_SAMPLED: u32 = 16
+
+pub const LOAD_DONT_CARE: u32 = 0
+
+pub const LOAD_LOAD: u32 = 1
+
+pub const LOAD_CLEAR: u32 = 2
+
+pub const STORE_DONT_CARE: u32 = 0
+
+pub const STORE_STORE: u32 = 1
+
+pub const STORE_RESOLVE: u32 = 2
+
+pub const DYN_VIEWPORT: u32 = 1
+
+pub const DYN_SCISSOR: u32 = 2
+
+pub const DYN_CULL_MODE: u32 = 4
+
+pub const DYN_DEPTH_BIAS: u32 = 8
+
+pub const STAGE_COMPUTE: u16 = 1
+
+pub const STAGE_VERTEX: u16 = 2
+
+pub const STAGE_FRAGMENT: u16 = 4
+
+pub const INDEX_U16: u32 = 0
+
+pub const INDEX_U32: u32 = 1
+
+pub type Encoder {
+    buf: Bytes
+}
+
+pub type Packet = Barrier(flags: u32, src_stage: u32, dst_stage: u32, src_access: u32,
+    dst_access: u32) | CopyBuffer(src_buf: u32, dst_buf: u32, src_off: u64, dst_off: u64, size: u64)
+    | FillZero(dst_buf: u32, dst_off: u64, size: u64) | BindCompute(pso_id: u32) | PushConst(
+    stage_mask: u16, offset: u8, data: Bytes) | Dispatch(gx: u32, gy: u32, gz: u32)
+    | DispatchIndirect(buf_id: u32, offset: u64) | BeginRender(color_tex: u32, resolve_tex: u32,
+    depth_tex: u32, load_store_flags: u32, clear_r: f32, clear_g: f32, clear_b: f32, clear_a: f32,
+    clear_depth: f32, render_w: u16, render_h: u16) | SetDynamicState(state_mask: u32, vp_x: f32,
+    vp_y: f32, vp_w: f32, vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32,
+    cull_front_flags: u32, depth_bias_const: f32) | BindGraphics(pso_id: u32) | BindIndex(
+    buf_id: u32, offset: u64, index_type: u32) | DrawIndexed(index_count: u32, instance_count: u32,
+    first_index: u32, vertex_offset: i32, first_instance: u32) | DrawIndexedIndirect(buf_id: u32,
+    offset: u64, draw_count: u32, stride: u32) | DrawIndexedIndirectCount(draw_buf: u32,
+    draw_off: u64, count_buf: u32, max_draws: u32, count_off: u64, stride: u32) | EndRender
+    | Timestamp(query_slot: u32) | CopyTextureToBuffer(src_tex: u32, dst_buf: u32, mip_layer: u32,
+    dst_off: u64, width: u32, height: u32)
+
+pub fn pack_render_flags(color_load: u32, color_store: u32, depth_load: u32, depth_store: u32,
+    sample_count: u32) -> u32 noalloc {
+    (color_load & 3) | ((color_store & 3) << 2) | ((depth_load & 3) << 4) | ((depth_store & 3) <<
+        6) | ((sample_count & 15) << 8)
+}
+
+pub fn new_encoder(capacity: u64) -> Encoder {
+    Encoder(buf: list.with_capacity(capacity))
+}
+
+pub fn reset(mut enc: Encoder) {
+    list.clear(mut enc.buf)
+}
+
+pub fn finish(take enc: Encoder) -> Bytes {
+    let Encoder(buf: buf) = take enc
+    take buf
+}
+
+pub fn byte_len(enc: Encoder) -> u64 noalloc {
+    list.len(enc.buf)
+}
+
+fn put_u16(mut b: Bytes, v: u16) {
+    list.push(mut b, int.truncate(v & 255))
+    list.push(mut b, int.truncate((v >> 8) & 255))
+}
+
+fn put_u32(mut b: Bytes, v: u32) {
+    list.push(mut b, int.truncate(v & 255))
+    list.push(mut b, int.truncate((v >> 8) & 255))
+    list.push(mut b, int.truncate((v >> 16) & 255))
+    list.push(mut b, int.truncate((v >> 24) & 255))
+}
+
+fn put_i32(mut b: Bytes, v: i32) {
+    let u: u32 = int.truncate(v)
+    put_u32(mut b, u)
+}
+
+fn put_u64(mut b: Bytes, v: u64) {
+    put_u32(mut b, int.truncate(v & 4294967295))
+    put_u32(mut b, int.truncate(v >> 32))
+}
+
+fn put_f32(mut b: Bytes, v: f32) {
+    put_u32(mut b, float.to_bits32(v))
+}
+
+fn get_u16(b: Bytes, off: u64) -> u16 {
+    list.word_le(b, off)
+}
+
+fn get_u32(b: Bytes, off: u64) -> u32 {
+    list.word_le(b, off)
+}
+
+fn get_i32(b: Bytes, off: u64) -> i32 {
+    list.word_le(b, off)
+}
+
+fn get_u64(b: Bytes, off: u64) -> u64 {
+    list.word_le(b, off)
+}
+
+fn get_f32(b: Bytes, off: u64) -> f32 {
+    float.from_bits32(list.word_le(b, off))
+}
+
+pub fn barrier(mut enc: Encoder, flags: u32, src_stage: u32, dst_stage: u32, src_access: u32,
+    dst_access: u32) {
+    put_u16(mut enc.buf, OP_BARRIER)
+    put_u16(mut enc.buf, 24)
+    put_u32(mut enc.buf, flags)
+    put_u32(mut enc.buf, src_stage)
+    put_u32(mut enc.buf, dst_stage)
+    put_u32(mut enc.buf, src_access)
+    put_u32(mut enc.buf, dst_access)
+}
+
+pub fn copy_buffer(mut enc: Encoder, src_buf: u32, dst_buf: u32, src_off: u64, dst_off: u64,
+    size: u64) {
+    put_u16(mut enc.buf, OP_COPY_BUFFER)
+    put_u16(mut enc.buf, 40)
+    put_u32(mut enc.buf, src_buf)
+    put_u32(mut enc.buf, dst_buf)
+    put_u64(mut enc.buf, src_off)
+    put_u64(mut enc.buf, dst_off)
+    put_u64(mut enc.buf, size)
+    put_u32(mut enc.buf, 0)
+}
+
+pub fn fill_zero(mut enc: Encoder, dst_buf: u32, dst_off: u64, size: u64) {
+    put_u16(mut enc.buf, OP_FILL_ZERO)
+    put_u16(mut enc.buf, 24)
+    put_u32(mut enc.buf, dst_buf)
+    put_u64(mut enc.buf, dst_off)
+    put_u64(mut enc.buf, size)
+}
+
+pub fn bind_compute(mut enc: Encoder, pso_id: u32) {
+    put_u16(mut enc.buf, OP_BIND_COMPUTE)
+    put_u16(mut enc.buf, 8)
+    put_u32(mut enc.buf, pso_id)
+}
+
+pub fn push_const(mut enc: Encoder, stage_mask: u16, offset: u8, data: Bytes) -> Result[(),
+    gfx.GfxError] {
+    let dlen = list.len(data)
+    let off_u64: u64 = int.widen(offset)
+    if dlen > 128 || off_u64 + dlen > 128 {
+        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    }
+    let pkt_size: u64 = (8 + dlen + 7) & 18446744073709551608
+    put_u16(mut enc.buf, OP_PUSH_CONST)
+    put_u16(mut enc.buf, int.truncate(pkt_size))
+    put_u16(mut enc.buf, stage_mask)
+    list.push(mut enc.buf, offset)
+    list.push(mut enc.buf, int.truncate(dlen))
+    list.append(mut enc.buf, data)
+    let pad = pkt_size - (8 + dlen)
+    for _ in 0u64 .. pad {
+        list.push(mut enc.buf, 0)
+    }
+    Ok(())
+}
+
+pub fn dispatch(mut enc: Encoder, gx: u32, gy: u32, gz: u32) {
+    put_u16(mut enc.buf, OP_DISPATCH)
+    put_u16(mut enc.buf, 16)
+    put_u32(mut enc.buf, gx)
+    put_u32(mut enc.buf, gy)
+    put_u32(mut enc.buf, gz)
+}
+
+pub fn dispatch_indirect(mut enc: Encoder, buf_id: u32, offset: u64) {
+    put_u16(mut enc.buf, OP_DISPATCH_INDIRECT)
+    put_u16(mut enc.buf, 16)
+    put_u32(mut enc.buf, buf_id)
+    put_u64(mut enc.buf, offset)
+}
+
+pub fn begin_render(mut enc: Encoder, color_tex: u32, resolve_tex: u32, depth_tex: u32,
+    load_store_flags: u32, clear_r: f32, clear_g: f32, clear_b: f32, clear_a: f32, clear_depth: f32,
+    render_w: u16, render_h: u16) {
+    put_u16(mut enc.buf, OP_BEGIN_RENDER)
+    put_u16(mut enc.buf, 48)
+    put_u32(mut enc.buf, color_tex)
+    put_u32(mut enc.buf, resolve_tex)
+    put_u32(mut enc.buf, depth_tex)
+    put_u32(mut enc.buf, load_store_flags)
+    put_f32(mut enc.buf, clear_r)
+    put_f32(mut enc.buf, clear_g)
+    put_f32(mut enc.buf, clear_b)
+    put_f32(mut enc.buf, clear_a)
+    put_f32(mut enc.buf, clear_depth)
+    put_u16(mut enc.buf, render_w)
+    put_u16(mut enc.buf, render_h)
+    put_u32(mut enc.buf, 0)
+}
+
+pub fn set_dynamic_state(mut enc: Encoder, state_mask: u32, vp_x: f32, vp_y: f32, vp_w: f32,
+    vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32,
+    depth_bias_const: f32) {
+    put_u16(mut enc.buf, OP_SET_DYNAMIC_STATE)
+    put_u16(mut enc.buf, 48)
+    put_u32(mut enc.buf, state_mask)
+    put_f32(mut enc.buf, vp_x)
+    put_f32(mut enc.buf, vp_y)
+    put_f32(mut enc.buf, vp_w)
+    put_f32(mut enc.buf, vp_h)
+    put_i32(mut enc.buf, sc_x)
+    put_i32(mut enc.buf, sc_y)
+    put_u32(mut enc.buf, sc_w)
+    put_u32(mut enc.buf, sc_h)
+    put_u32(mut enc.buf, cull_front_flags)
+    put_f32(mut enc.buf, depth_bias_const)
+}
+
+pub fn bind_graphics(mut enc: Encoder, pso_id: u32) {
+    put_u16(mut enc.buf, OP_BIND_GRAPHICS)
+    put_u16(mut enc.buf, 8)
+    put_u32(mut enc.buf, pso_id)
+}
+
+pub fn bind_index(mut enc: Encoder, buf_id: u32, offset: u64, index_type: u32) {
+    put_u16(mut enc.buf, OP_BIND_INDEX)
+    put_u16(mut enc.buf, 24)
+    put_u32(mut enc.buf, buf_id)
+    put_u64(mut enc.buf, offset)
+    put_u32(mut enc.buf, index_type)
+    put_u32(mut enc.buf, 0)
+}
+
+pub fn draw_indexed(mut enc: Encoder, index_count: u32, instance_count: u32, first_index: u32,
+    vertex_offset: i32, first_instance: u32) {
+    put_u16(mut enc.buf, OP_DRAW_INDEXED)
+    put_u16(mut enc.buf, 24)
+    put_u32(mut enc.buf, index_count)
+    put_u32(mut enc.buf, instance_count)
+    put_u32(mut enc.buf, first_index)
+    put_i32(mut enc.buf, vertex_offset)
+    put_u32(mut enc.buf, first_instance)
+}
+
+pub fn draw_indexed_indirect(mut enc: Encoder, buf_id: u32, offset: u64, draw_count: u32,
+    stride: u32) {
+    put_u16(mut enc.buf, OP_DRAW_INDEXED_INDIRECT)
+    put_u16(mut enc.buf, 24)
+    put_u32(mut enc.buf, buf_id)
+    put_u64(mut enc.buf, offset)
+    put_u32(mut enc.buf, draw_count)
+    put_u32(mut enc.buf, stride)
+}
+
+pub fn draw_indexed_indirect_count(mut enc: Encoder, draw_buf: u32, draw_off: u64, count_buf: u32,
+    max_draws: u32, count_off: u64, stride: u32) {
+    put_u16(mut enc.buf, OP_DRAW_INDEXED_INDIRECT_COUNT)
+    put_u16(mut enc.buf, 40)
+    put_u32(mut enc.buf, draw_buf)
+    put_u64(mut enc.buf, draw_off)
+    put_u32(mut enc.buf, count_buf)
+    put_u32(mut enc.buf, max_draws)
+    put_u64(mut enc.buf, count_off)
+    put_u32(mut enc.buf, stride)
+    put_u32(mut enc.buf, 0)
+}
+
+pub fn end_render(mut enc: Encoder) {
+    put_u16(mut enc.buf, OP_END_RENDER)
+    put_u16(mut enc.buf, 8)
+    put_u32(mut enc.buf, 0)
+}
+
+pub fn timestamp(mut enc: Encoder, query_slot: u32) {
+    put_u16(mut enc.buf, OP_TIMESTAMP)
+    put_u16(mut enc.buf, 8)
+    put_u32(mut enc.buf, query_slot)
+}
+
+pub fn copy_texture_to_buffer(mut enc: Encoder, src_tex: u32, dst_buf: u32, mip_layer: u32,
+    dst_off: u64, width: u32, height: u32) {
+    put_u16(mut enc.buf, OP_COPY_TEXTURE_TO_BUFFER)
+    put_u16(mut enc.buf, 32)
+    put_u32(mut enc.buf, src_tex)
+    put_u32(mut enc.buf, dst_buf)
+    put_u32(mut enc.buf, mip_layer)
+    put_u64(mut enc.buf, dst_off)
+    put_u32(mut enc.buf, width)
+    put_u32(mut enc.buf, height)
+}
+
+pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
+    let total = list.len(stream)
+    let mut off: u64 = 0
+    let mut out: List[Packet] = list.new()
+    while off < total {
+        if total - off < 8 {
+            return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+        }
+        let op = get_u16(stream, off)
+        let sz: u64 = int.widen(get_u16(stream, off + 2))
+        if sz < 8 || (sz & 7) != 0 || sz > total - off {
+            return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+        }
+        if op == OP_BARRIER {
+            if sz != 24 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, Barrier(
+                flags: get_u32(stream, off + 4),
+                src_stage: get_u32(stream, off + 8),
+                dst_stage: get_u32(stream, off + 12),
+                src_access: get_u32(stream, off + 16),
+                dst_access: get_u32(stream, off + 20),
+            ))
+        } else if op == OP_COPY_BUFFER {
+            if sz != 40 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, CopyBuffer(
+                src_buf: get_u32(stream, off + 4),
+                dst_buf: get_u32(stream, off + 8),
+                src_off: get_u64(stream, off + 12),
+                dst_off: get_u64(stream, off + 20),
+                size: get_u64(stream, off + 28),
+            ))
+        } else if op == OP_FILL_ZERO {
+            if sz != 24 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, FillZero(
+                dst_buf: get_u32(stream, off + 4),
+                dst_off: get_u64(stream, off + 8),
+                size: get_u64(stream, off + 16),
+            ))
+        } else if op == OP_BIND_COMPUTE {
+            if sz != 8 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, BindCompute(pso_id: get_u32(stream, off + 4)))
+        } else if op == OP_PUSH_CONST {
+            let stage_mask = get_u16(stream, off + 4)
+            let p_off = stream[off + 6]
+            let p_len: u64 = int.widen(stream[off + 7])
+            let p_off_u64: u64 = int.widen(p_off)
+            if p_len > 128 || p_off_u64 + p_len > 128 || 8 + p_len > sz {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            let mut payload: Bytes = list.with_capacity(p_len)
+            list.append(mut payload, list.slice(stream, off + 8, off + 8 + p_len))
+            list.push(mut out, PushConst(
+                stage_mask: stage_mask,
+                offset: p_off,
+                data: take payload,
+            ))
+        } else if op == OP_DISPATCH {
+            if sz != 16 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, Dispatch(
+                gx: get_u32(stream, off + 4),
+                gy: get_u32(stream, off + 8),
+                gz: get_u32(stream, off + 12),
+            ))
+        } else if op == OP_DISPATCH_INDIRECT {
+            if sz != 16 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, DispatchIndirect(
+                buf_id: get_u32(stream, off + 4),
+                offset: get_u64(stream, off + 8),
+            ))
+        } else if op == OP_BEGIN_RENDER {
+            if sz != 48 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, BeginRender(
+                color_tex: get_u32(stream, off + 4),
+                resolve_tex: get_u32(stream, off + 8),
+                depth_tex: get_u32(stream, off + 12),
+                load_store_flags: get_u32(stream, off + 16),
+                clear_r: get_f32(stream, off + 20),
+                clear_g: get_f32(stream, off + 24),
+                clear_b: get_f32(stream, off + 28),
+                clear_a: get_f32(stream, off + 32),
+                clear_depth: get_f32(stream, off + 36),
+                render_w: get_u16(stream, off + 40),
+                render_h: get_u16(stream, off + 42),
+            ))
+        } else if op == OP_SET_DYNAMIC_STATE {
+            if sz != 48 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, SetDynamicState(
+                state_mask: get_u32(stream, off + 4),
+                vp_x: get_f32(stream, off + 8),
+                vp_y: get_f32(stream, off + 12),
+                vp_w: get_f32(stream, off + 16),
+                vp_h: get_f32(stream, off + 20),
+                sc_x: get_i32(stream, off + 24),
+                sc_y: get_i32(stream, off + 28),
+                sc_w: get_u32(stream, off + 32),
+                sc_h: get_u32(stream, off + 36),
+                cull_front_flags: get_u32(stream, off + 40),
+                depth_bias_const: get_f32(stream, off + 44),
+            ))
+        } else if op == OP_BIND_GRAPHICS {
+            if sz != 8 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, BindGraphics(pso_id: get_u32(stream, off + 4)))
+        } else if op == OP_BIND_INDEX {
+            if sz != 24 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, BindIndex(
+                buf_id: get_u32(stream, off + 4),
+                offset: get_u64(stream, off + 8),
+                index_type: get_u32(stream, off + 16),
+            ))
+        } else if op == OP_DRAW_INDEXED {
+            if sz != 24 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, DrawIndexed(
+                index_count: get_u32(stream, off + 4),
+                instance_count: get_u32(stream, off + 8),
+                first_index: get_u32(stream, off + 12),
+                vertex_offset: get_i32(stream, off + 16),
+                first_instance: get_u32(stream, off + 20),
+            ))
+        } else if op == OP_DRAW_INDEXED_INDIRECT {
+            if sz != 24 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, DrawIndexedIndirect(
+                buf_id: get_u32(stream, off + 4),
+                offset: get_u64(stream, off + 8),
+                draw_count: get_u32(stream, off + 16),
+                stride: get_u32(stream, off + 20),
+            ))
+        } else if op == OP_DRAW_INDEXED_INDIRECT_COUNT {
+            if sz != 40 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, DrawIndexedIndirectCount(
+                draw_buf: get_u32(stream, off + 4),
+                draw_off: get_u64(stream, off + 8),
+                count_buf: get_u32(stream, off + 16),
+                max_draws: get_u32(stream, off + 20),
+                count_off: get_u64(stream, off + 24),
+                stride: get_u32(stream, off + 32),
+            ))
+        } else if op == OP_END_RENDER {
+            if sz != 8 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, EndRender)
+        } else if op == OP_TIMESTAMP {
+            if sz != 8 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, Timestamp(query_slot: get_u32(stream, off + 4)))
+        } else if op == OP_COPY_TEXTURE_TO_BUFFER {
+            if sz != 32 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, CopyTextureToBuffer(
+                src_tex: get_u32(stream, off + 4),
+                dst_buf: get_u32(stream, off + 8),
+                mip_layer: get_u32(stream, off + 12),
+                dst_off: get_u64(stream, off + 16),
+                width: get_u32(stream, off + 24),
+                height: get_u32(stream, off + 28),
+            ))
+        } else {
+            return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+        }
+        off += sz
+    }
+    Ok(take out)
+}

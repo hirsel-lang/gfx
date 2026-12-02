@@ -1,0 +1,111 @@
+// Packed GPU geometry helpers matching shaders/common.slang and shaders/ui_im.slang.
+pub type Quad8 {
+    word0: u32,
+    word1: u32
+}
+
+pub type Quad8Fields {
+    x: u32,
+    y: u32,
+    z: u32,
+    width: u32,
+    height: u32,
+    dir: u32,
+    dmg: u32,
+    emissive: bool,
+    ao0: u32,
+    ao1: u32,
+    ao2: u32,
+    ao3: u32,
+    mat_id: u32,
+    sky_vis: u32,
+    tint_id: u32
+}
+
+pub type UiVertex {
+    x: f32,
+    y: f32,
+    u: f32,
+    v: f32,
+    color_rgba: u32
+}
+
+pub fn pack_quad8(f: Quad8Fields) -> Quad8 noalloc {
+    let w_m1 = if f.width > 0 {
+        f.width - 1
+    } else {
+        0
+    }
+    let h_m1 = if f.height > 0 {
+        f.height - 1
+    } else {
+        0
+    }
+    let em: u32 = if f.emissive {
+        1
+    } else {
+        0
+    }
+    let word0 = (f.x & 31) | ((f.y & 31) << 5) | ((f.z & 31) << 10) | ((w_m1 & 31) << 15) | ((h_m1 &
+        31) << 20) | ((f.dir & 7) << 25) | ((f.dmg & 3) << 28) | (em << 30)
+    let word1 = (f.ao0 & 3) | ((f.ao1 & 3) << 2) | ((f.ao2 & 3) << 4) | ((f.ao3 & 3) << 6) |
+        ((f.mat_id & 4095) << 8) | ((f.sky_vis & 15) << 20) | ((f.tint_id & 15) << 24)
+    Quad8(word0: word0, word1: word1)
+}
+
+pub fn unpack_quad8(q: Quad8) -> Quad8Fields noalloc {
+    Quad8Fields(
+        x: q.word0 & 31,
+        y: (q.word0 >> 5) & 31,
+        z: (q.word0 >> 10) & 31,
+        width: ((q.word0 >> 15) & 31) + 1,
+        height: ((q.word0 >> 20) & 31) + 1,
+        dir: (q.word0 >> 25) & 7,
+        dmg: (q.word0 >> 28) & 3,
+        emissive: ((q.word0 >> 30) & 1) != 0,
+        ao0: q.word1 & 3,
+        ao1: (q.word1 >> 2) & 3,
+        ao2: (q.word1 >> 4) & 3,
+        ao3: (q.word1 >> 6) & 3,
+        mat_id: (q.word1 >> 8) & 4095,
+        sky_vis: (q.word1 >> 20) & 15,
+        tint_id: (q.word1 >> 24) & 15,
+    )
+}
+
+// Anisotropy-free AO diagonal flip predicate (matches unpack_quad8_corner in common.slang).
+pub fn quad8_flip_diagonal(q: Quad8) -> bool noalloc {
+    let ao0 = q.word1 & 3
+    let ao1 = (q.word1 >> 2) & 3
+    let ao2 = (q.word1 >> 4) & 3
+    let ao3 = (q.word1 >> 6) & 3
+    (ao0 + ao2) < (ao1 + ao3)
+}
+
+fn push_u32_le(mut out: Bytes, v: u32) {
+    list.push(mut out, int.truncate(v & 255))
+    list.push(mut out, int.truncate((v >> 8) & 255))
+    list.push(mut out, int.truncate((v >> 16) & 255))
+    list.push(mut out, int.truncate((v >> 24) & 255))
+}
+
+pub fn append_ui_vertex(mut out: Bytes, v: UiVertex) {
+    push_u32_le(mut out, float.to_bits32(v.x))
+    push_u32_le(mut out, float.to_bits32(v.y))
+    push_u32_le(mut out, float.to_bits32(v.u))
+    push_u32_le(mut out, float.to_bits32(v.v))
+    push_u32_le(mut out, v.color_rgba)
+}
+
+pub fn decode_ui_vertex(raw: Bytes, off: u64) -> Result[UiVertex, gfx.GfxError] {
+    if off + 20 > list.len(raw) {
+        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    }
+    Ok(UiVertex(
+        x: float.from_bits32(list.word_le(raw, off)),
+        y: float.from_bits32(list.word_le(raw, off + 4)),
+        u: float.from_bits32(list.word_le(raw, off + 8)),
+        v: float.from_bits32(list.word_le(raw, off + 12)),
+        color_rgba: list.word_le(raw, off + 16),
+    ))
+}

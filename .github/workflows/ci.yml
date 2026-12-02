@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    name: Linux Vulkan 1.3 + Slang + FFI-3
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Vulkan, Wayland, xkbcommon, lavapipe, and validation layers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libvulkan-dev \
+            vulkan-validationlayers \
+            mesa-vulkan-drivers \
+            libwayland-dev \
+            wayland-protocols \
+            libxkbcommon-dev \
+            lld \
+            llvm
+
+      - name: Install pinned slangc 2026.23
+        run: |
+          SLANG_VER="2026.23"
+          SLANG_URL="https://github.com/shader-slang/slang/releases/download/v${SLANG_VER}/slang-${SLANG_VER}-linux-x86_64.tar.gz"
+          SLANG_SHA="4ae4dd4a045ed65e8cff7ab81dc9d1eee60674e927627b360276f21b155c8a81"
+          curl -fLsS "$SLANG_URL" -o /tmp/slang.tar.gz
+          echo "${SLANG_SHA}  /tmp/slang.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/slang
+          tar -xzf /tmp/slang.tar.gz -C /tmp/slang
+          echo "/tmp/slang/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify shaders (SPIR-V 1.6 + Metal 3 MSL + portability rules)
+        run: ./shaders/build_shaders.sh
+
+      - name: Build libhgfx.a and audit FFI-3 ELF rules
+        run: ./build.sh
+
+      - name: Run Linux Vulkan headless smoke tests (lavapipe + Validation + SyncVal)
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L \
+            -Ic -Itests/c tests/c/test_vulkan_smoke.c build/hgfx_combined.o \
+            -lvulkan -lwayland-client -lxkbcommon -lm -lpthread \
+            -o build/test_vulkan_smoke
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+            ./build/test_vulkan_smoke shaders/out
+
+      - name: Run P4 Linux Vulkan benchmark
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L \
+            -Ic -Itests/c bench/bench_p4.c build/hgfx_combined.o \
+            -lvulkan -lwayland-client -lxkbcommon -lm -lpthread \
+            -o build/bench_p4
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+            ./build/bench_p4 shaders/out 2048 3
+
+  darwin:
+    name: Darwin Metal 3 + Cocoa + FFI-3 (macos-26 aarch64)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify shader Metal rules and compile metallib if Xcode Metal toolchain is present
+        run: |
+          python3 shaders/check_metal_rules.py shaders
+          if xcrun -sdk macosx --find metal >/dev/null 2>&1; then
+            airs=()
+            for m in shaders/out/*.metal; do
+              base="$(basename "$m" .metal)"
+              xcrun -sdk macosx metal -std=metal3.1 -O2 -c "$m" -o "shaders/out/${base}.air"
+              airs+=("shaders/out/${base}.air")
+            done
+            xcrun -sdk macosx metallib "${airs[@]}" -o shaders/out/hgfx_shaders.metallib
+            rm -f "${airs[@]}"
+            ls -lh shaders/out/hgfx_shaders.metallib
+          else
+            echo "Xcode Metal compiler not installed on runner; skipping .metallib build."
+          fi
+
+      - name: Build libhgfx.a and audit FFI-3 Mach-O rules
+        run: ./build.sh
+
+      - name: Compile, link, and run Darwin Metal smoke test
+        run: |
+          clang -std=c11 -O2 -fno-objc-arc -fno-objc-msgsend-selector-stubs \
+            -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -Itests/c tests/c/test_metal_smoke.m \
+            build/obj/hgfx_cmd.o build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o \
+            -framework Metal -framework QuartzCore -framework Cocoa -framework GameController -framework Foundation \
+            -lm -o build/test_metal_smoke
+          ./build/test_metal_smoke shaders/out/hgfx_shaders.metallib

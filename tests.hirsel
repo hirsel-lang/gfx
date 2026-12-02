@@ -1,0 +1,288 @@
+// Laws for hirsel.ai/gfx: command-stream wire round-trip, empty-queue pacer,
+// Quad8 bit-packing and AO flip, UI vertex packing, and ABI struct decoding.
+@test
+fn law_command_stream_round_trip_all_17_opcodes() -> Result[(), gfx.GfxError] {
+    let mut enc = cmd.new_encoder(512)
+    cmd.barrier(mut enc, cmd.BARRIER_COMPUTE_TO_DRAW, 1, 2, 3, 4)
+    cmd.copy_buffer(mut enc, 1, 2, 64, 128, 256)
+    cmd.fill_zero(mut enc, 3, 16, 64)
+    cmd.bind_compute(mut enc, 7)
+    let mut pc_data: Bytes = list.new()
+    list.push(mut pc_data, 10)
+    list.push(mut pc_data, 20)
+    list.push(mut pc_data, 30)
+    list.push(mut pc_data, 40)
+    list.push(mut pc_data, 50)
+    cmd.push_const(mut enc, cmd.STAGE_COMPUTE, 4, pc_data)?
+    cmd.dispatch(mut enc, 8, 4, 2)
+    cmd.dispatch_indirect(mut enc, 9, 32)
+    let rflags = cmd.pack_render_flags(
+        cmd.LOAD_CLEAR,
+        cmd.STORE_RESOLVE,
+        cmd.LOAD_CLEAR,
+        cmd.STORE_DONT_CARE,
+        4,
+    )
+    cmd.begin_render(
+        mut enc,
+        11,
+        12,
+        13,
+        rflags,
+        0.25,
+        0.5,
+        0.75,
+        1.0,
+        1.0,
+        1280,
+        720,
+    )
+    cmd.set_dynamic_state(
+        mut enc,
+        cmd.DYN_VIEWPORT | cmd.DYN_SCISSOR | cmd.DYN_CULL_MODE,
+        0.0,
+        0.0,
+        1280.0,
+        720.0,
+        10,
+        20,
+        640,
+        360,
+        2,
+        0.5,
+    )
+    cmd.bind_graphics(mut enc, 14)
+    cmd.bind_index(mut enc, 15, 64, cmd.INDEX_U16)
+    cmd.draw_indexed(mut enc, 6, 64, 0, -2, 128)
+    cmd.draw_indexed_indirect(mut enc, 16, 40, 1, 20)
+    cmd.draw_indexed_indirect_count(mut enc, 16, 40, 17, 256, 8, 20)
+    cmd.end_render(mut enc)
+    cmd.timestamp(mut enc, 5)
+    cmd.copy_texture_to_buffer(mut enc, 12, 18, 1, 1024, 64, 64)
+    let wire = cmd.finish(take enc)
+    if (list.len(wire) & 7) != 0 {
+        fail("command stream length must be 8-byte aligned")
+    }
+    let pkts = cmd.decode_all(wire)?
+    if list.len(pkts) != 17 {
+        fail("expected 17 decoded command packets")
+    }
+    match pkts[0] {
+        Barrier(flags: f, src_stage: ss, dst_stage: ds, src_access: sa, dst_access: da) => {
+            if f != cmd.BARRIER_COMPUTE_TO_DRAW || ss != 1 || ds != 2 || sa != 3 || da != 4 {
+                fail("Barrier fields drifted")
+            }
+        },
+        _ => fail("packet 0 must be Barrier"),
+    }
+    match pkts[4] {
+        PushConst(stage_mask: sm, offset: po, data: d) => {
+            if sm != cmd.STAGE_COMPUTE || po != 4 || list.len(d) != 5 || d[0] != 10 || d[4] != 50 {
+                fail("PushConst payload drifted")
+            }
+        },
+        _ => fail("packet 4 must be PushConst"),
+    }
+    match pkts[7] {
+        BeginRender(color_tex: ct, resolve_tex: rt, depth_tex: dt, load_store_flags: lf, clear_r: _,
+            clear_g: _, clear_b: _, clear_a: _, clear_depth: _, render_w: rw, render_h: rh) => {
+            if ct != 11 || rt != 12 || dt != 13 || lf != rflags || rw != 1280 || rh != 720 {
+                fail("BeginRender fields drifted")
+            }
+        },
+        _ => fail("packet 7 must be BeginRender"),
+    }
+    match pkts[11] {
+        DrawIndexed(index_count: ic, instance_count: inst, first_index: fi, vertex_offset: vo,
+            first_instance: finst) => {
+            if ic != 6 || inst != 64 || fi != 0 || vo != -2 || finst != 128 {
+                fail("DrawIndexed fields drifted")
+            }
+        },
+        _ => fail("packet 11 must be DrawIndexed"),
+    }
+    match pkts[16] {
+        CopyTextureToBuffer(src_tex: st, dst_buf: db, mip_layer: ml, dst_off: doff, width: w,
+            height: h) => {
+            if st != 12 || db != 18 || ml != 1 || doff != 1024 || w != 64 || h != 64 {
+                fail("CopyTextureToBuffer fields drifted")
+            }
+        },
+        _ => fail("packet 16 must be CopyTextureToBuffer"),
+    }
+    Ok(())
+}
+
+@test
+fn law_command_stream_rejects_malformed() -> Result[(), gfx.GfxError] {
+    // Truncated header
+    let mut short_buf: Bytes = list.new()
+    list.push(mut short_buf, 1)
+    list.push(mut short_buf, 0)
+    match cmd.decode_all(short_buf) {
+        Error(e) => if e.code != gfx.ERR_INVALID_CMD {
+            fail("expected ERR_INVALID_CMD for short packet")
+        },
+        Ok(_) => fail("short packet must fail"),
+    }
+    // Unknown opcode 99
+    let mut bad_op: Bytes = list.new()
+    list.push(mut bad_op, 99)
+    list.push(mut bad_op, 0)
+    list.push(mut bad_op, 8)
+    list.push(mut bad_op, 0)
+    list.push(mut bad_op, 0)
+    list.push(mut bad_op, 0)
+    list.push(mut bad_op, 0)
+    list.push(mut bad_op, 0)
+    match cmd.decode_all(bad_op) {
+        Error(e) => if e.code != gfx.ERR_INVALID_CMD {
+            fail("expected ERR_INVALID_CMD for unknown opcode")
+        },
+        Ok(_) => fail("unknown opcode must fail"),
+    }
+    // PushConst > 128 bytes rejected
+    let mut enc = cmd.new_encoder(256)
+    let mut big: Bytes = list.new()
+    list.fill(mut big, 129, 1)
+    match cmd.push_const(mut enc, cmd.STAGE_COMPUTE, 0, big) {
+        Error(e) => if e.code != gfx.ERR_INVALID_ARG {
+            fail("expected ERR_INVALID_ARG for oversized push constant")
+        },
+        Ok(_) => fail("oversized push constant must fail"),
+    }
+    Ok(())
+}
+
+@test
+fn law_empty_queue_pacer() -> Result[(), gfx.GfxError] {
+    // Test with caller-specified 16.667 ms refresh period and 0.35 ms safety margin
+    let mut p = pacer.init(16666667, 350000)
+    // Before any completion is recorded, delay is 0
+    if pacer.compute_delay_ns(p, 1000000, gfx.PRESENT_LOW_LATENCY_PACED, false) != 0 {
+        fail("initial pacer delay must be 0")
+    }
+    pacer.record_completion(mut p, 10000000, 14000000)
+    pacer.record_cpu_encode(mut p, 650000)
+    // est_gpu_done = 14_000_000, lead = 1_000_000, target_wake = 13_000_000
+    // At now = 11_000_000 -> delay = 2_000_000 ns
+    let d1 = pacer.compute_delay_ns(p, 11000000, gfx.PRESENT_LOW_LATENCY_PACED, false)
+    if d1 != 2000000 {
+        fail("unexpected pacer delay")
+    }
+    // Immediate tear and headless modes must never stall
+    if pacer.compute_delay_ns(p, 11000000, gfx.PRESENT_IMMEDIATE_TEAR, false) != 0 {
+        fail("immediate tear mode must return 0 delay")
+    }
+    if pacer.compute_delay_ns(p, 11000000, gfx.PRESENT_LOW_LATENCY_PACED, true) != 0 {
+        fail("headless mode must return 0 delay")
+    }
+    // Past target_wake -> 0 delay
+    if pacer.compute_delay_ns(p, 13500000, gfx.PRESENT_LOW_LATENCY_PACED, false) != 0 {
+        fail("past target wake must return 0 delay")
+    }
+    // Widened FOV grows monotonically with turn rate & encode window
+    let base_fov: f32 = 1.57
+    let wide = pacer.widened_fov_rad(base_fov, 6.0, 0.004)
+    if float.le(wide, base_fov) {
+        fail("widened FOV must exceed base FOV")
+    }
+    Ok(())
+}
+
+@test
+fn law_quad8_round_trip_and_ao_flip() -> Result[(), gfx.GfxError] {
+    let f = voxel.Quad8Fields(
+        x: 17,
+        y: 3,
+        z: 29,
+        width: 12,
+        height: 7,
+        dir: 4,
+        dmg: 2,
+        emissive: true,
+        ao0: 0,
+        ao1: 3,
+        ao2: 1,
+        ao3: 3,
+        mat_id: 1337,
+        sky_vis: 11,
+        tint_id: 9,
+    )
+    let packed = voxel.pack_quad8(f)
+    let u = voxel.unpack_quad8(packed)
+    if u.x != 17 || u.y != 3 || u.z != 29 || u.width != 12 || u.height != 7 || u.dir != 4 {
+        fail("Quad8 geometry fields did not round-trip")
+    }
+    if u.dmg != 2 || !u.emissive || u.ao0 != 0 || u.ao1 != 3 || u.ao2 != 1 || u.ao3 != 3 {
+        fail("Quad8 damage/AO fields did not round-trip")
+    }
+    if u.mat_id != 1337 || u.sky_vis != 11 || u.tint_id != 9 {
+        fail("Quad8 material/sky/tint fields did not round-trip")
+    }
+    // ao0+ao2 = 1 < ao1+ao3 = 6 => must flip diagonal
+    if !voxel.quad8_flip_diagonal(packed) {
+        fail("expected AO diagonal flip")
+    }
+    // Symmetric AO => no flip
+    let sym = voxel.pack_quad8(voxel.Quad8Fields(
+        x: 0,
+        y: 0,
+        z: 0,
+        width: 1,
+        height: 1,
+        dir: 0,
+        dmg: 0,
+        emissive: false,
+        ao0: 3,
+        ao1: 3,
+        ao2: 3,
+        ao3: 3,
+        mat_id: 1,
+        sky_vis: 15,
+        tint_id: 0,
+    ))
+    if voxel.quad8_flip_diagonal(sym) {
+        fail("symmetric AO must not flip")
+    }
+    Ok(())
+}
+
+@test
+fn law_ui_vertex_20_byte_pack() -> Result[(), gfx.GfxError] {
+    let mut buf: Bytes = list.new()
+    let v = voxel.UiVertex(x: 128.5, y: 256.25, u: 0.25, v: 0.75, color_rgba: 305419896)
+    voxel.append_ui_vertex(mut buf, v)
+    if list.len(buf) != 20 {
+        fail("UiVertex must be exactly 20 bytes")
+    }
+    let dec = voxel.decode_ui_vertex(buf, 0)?
+    if !float.eq(dec.x, 128.5) || !float.eq(dec.y, 256.25) || !float.eq(dec.u, 0.25) || !float.eq(
+        dec.v, 0.75) || dec.color_rgba != 305419896 {
+        fail("UiVertex did not round-trip")
+    }
+    Ok(())
+}
+
+@test
+fn law_descriptor_encoding() -> Result[(), gfx.GfxError] {
+    let td = gfx.encode_texture_desc(gfx.TextureDesc(
+        width: 1920,
+        height: 1080,
+        mips: 1,
+        layers: 1,
+        format: gfx.FORMAT_RGBA8_UNORM,
+        usage: gfx.TEX_RT | gfx.TEX_MEMORYLESS,
+        sample_count: 4,
+    ))
+    if list.len(td) != 28 {
+        fail("TextureDesc must encode to 28 bytes (7 u32 words)")
+    }
+    let w: u32 = list.word_le(td, 0)
+    let h: u32 = list.word_le(td, 4)
+    let s: u32 = list.word_le(td, 24)
+    if w != 1920 || h != 1080 || s != 4 {
+        fail("TextureDesc fields did not encode correctly")
+    }
+    Ok(())
+}

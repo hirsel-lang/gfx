@@ -1,0 +1,61 @@
+# hirsel.ai/gfx
+
+Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux `x86_64`/`aarch64`) GPU, windowing, and raw input library for Hirsel.
+
+- **Zero SDL3 / SDL_gpu**, **zero `dlopen`/`dlsym`**, **zero runtime shader compilers**, **zero callbacks into Hirsel (FFI-1)**, and **zero `CAMetalDisplayLink`**.
+- **Exact 27 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
+- **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 17 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, timestamps, and texture readback.
+- **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, and buffer capacities.
+- **Low-latency submission**: late-latched 64-byte view uniform (`hgfx_frame_latch_and_submit`) overwritten after encode and before submit, paired with a shared in-engine empty-queue pacer (`c/hgfx_pacer.h` / `pacer.hirsel`).
+- **Build-time Slang shader pipeline** (`shaders/`): pinned `slangc` `2026.23` emitting SPIR-V 1.6 and Metal 3.1 MSL, checked by `shaders/check_metal_rules.py` for Metal portability and opaque no-discard rules.
+
+## Repository Layout
+
+| Path | Description |
+| --- | --- |
+| `hirsel.hcfg`, `gfx.hirsel`, `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel`, `native.hirsel`, `tests.hirsel` | Hirsel 1.0.0 package, FFI scaffold, command-stream encoder/decoder, pacer, packed geometry helpers, and pure-Hirsel laws |
+| `c/hgfx.h` | Public 27-symbol C ABI |
+| `c/hgfx_cmd.h`, `c/hgfx_cmd.c` | Bounds-checked 17-opcode binary command-stream decoder |
+| `c/hgfx_pacer.h`, `c/hgfx_internal.h` | Shared empty-queue pacer and lock-free raw mouse/event ring |
+| `c/hgfx_vulkan.c`, `c/hgfx_win_wayland.c`, `c/wayland_gen/` | Direct Vulkan 1.3 (6 bootstrap symbols) + Wayland + `xkbcommon` backend |
+| `c/hgfx_metal.m`, `c/hgfx_win_macos.m` | Direct Metal 3 (Tier-2 argument buffer, `MTLBinaryArchive`, memoryless MSAA/depth) + Cocoa + `GCMouse` backend (zero `@implementation`, dynamic `objc_allocateClassPair`) |
+| `shaders/` | Slang sources (`common.slang`, `voxel_cull.slang`, `voxel_forward.slang`, `ui_im.slang`), `build_shaders.sh`, `check_metal_rules.py`, and precompiled `.spv`/`.metal` outputs |
+| `tests/c/` | Headless Linux Vulkan + lavapipe + `VK_LAYER_KHRONOS_validation` + SyncVal smoke suite (with independent C99 CPU rasterizer oracle) and Darwin Metal smoke test |
+| `bench/bench_p4.c` | Linux Vulkan submission benchmark comparing paged single instanced draw vs indirect-count vs CPU draw loop |
+| `build.sh` | Reproducible static archive builder (`libhgfx.a`) with FFI-3 ELF/Mach-O symbol & section verification |
+
+## Declarations Waiting on Compiler 6379
+
+`hirsel check . --frozen`, `hirsel audit . --frozen`, `hirsel test --locked`, and `hirsel pack . --frozen` pass on Hirsel `0.4.4`. The following package/FFI declarations upgrade once Compiler 6379 lands:
+
+1. **`hirsel.hcfg` (`6379` L1 — system dynamic libraries):** `Native.system` to link `["vulkan", "wayland-client", "xkbcommon"]` on Linux and `["Metal", "QuartzCore", "Cocoa", "GameController"]` on macOS, plus pinning prebuilt `libhgfx.a` in `Native.archives`.
+2. **`hirsel.hcfg` / `native.hirsel` (`6379` L2 — OS Thread 0 pinning):** `thread: Some(Initial)` for lifecycle, windowing, `poll_input`, and `frame_begin`.
+3. **`native.hirsel` (`6379` C5 — typed slice loans):** the 10 functions currently declared with `Bytes` / `mut Bytes` (`get_surface_info`, `poll_input`, `drain_raw_mouse`, `create_compute_pipeline`, `create_graphics_pipeline`, `upload_u32`, `upload_f32`, `create_texture`, `frame_begin`, `frame_latch_and_submit`) upgrade directly to `List[u32]`, `List[f32]`, `mut List[u32]`, `mut List[i64]`, and `mut List[u64]`.
+
+## Building & Testing
+
+```bash
+# Build precompiled shaders (requires slangc 2026.23)
+./shaders/build_shaders.sh
+
+# Build FFI-3 verified libhgfx.a (Linux or macOS)
+./build.sh
+
+# Run Hirsel verification gates
+hirsel fmt --check cmd.hirsel gfx.hirsel pacer.hirsel tests.hirsel voxel.hirsel
+hirsel fmt --check --signatures native.hirsel
+hirsel check . --frozen
+hirsel audit . --frozen
+hirsel test --locked
+hirsel pack . --frozen -o build/gfx.hpack
+```
+
+## P4 Linux Benchmark (Mesa lavapipe, 2,048 blocks / 65,536 quads, 256×256)
+
+| Variant | Draws | Cmd Stream | CPU Encode (µs) | Frame (ms, SW lavapipe) |
+| --- | ---: | ---: | ---: | ---: |
+| Paged single instanced draw (shipped) | 1 | 200 B | 19.1 µs | 77.66 ms |
+| Indirect-count (`bench/` only) | 1 | 216 B | 18.7 µs | 53.16 ms |
+| CPU draw loop (`bench/` only) | 2,048 | 49,328 B | 125.6 µs | 53.71 ms |
+
+Hardware GPU numbers (including Apple Silicon Metal 3) are recorded on target hardware; the paged single instanced draw is the sole shipped voxel render path so Metal 3 and Vulkan 1.3 share one uniform command stream.

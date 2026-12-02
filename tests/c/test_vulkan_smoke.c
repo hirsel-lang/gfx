@@ -1,0 +1,409 @@
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "hgfx.h"
+#include "hgfx_cmd.h"
+#include "hgfx_internal.h"
+#include "test_cpu_oracle.h"
+
+/*
+ * Linux Vulkan 1.3 headless smoke tests (Mesa lavapipe + VK_LAYER_KHRONOS_validation + SyncVal):
+ *   1. Lifecycle + surface info + zero validation/SyncVal errors.
+ *   2. P4 compute cull + Quad8 forward rasterization vs independent C99 CPU rasterizer oracle.
+ *   3. 4x MSAA forward render + resolve + alpha-to-coverage cutout pass with zero validation errors.
+ *   4. A6 late-latch proof: view_proj overwritten at latch time shifts the rendered quad.
+ *   5. Command-stream decoder round-trip (all 17 opcodes + malformed rejection + optional Hirsel binary check).
+ */
+
+static int g_cmd_count = 0;
+static uint16_t g_seen_opcodes[32];
+
+static int32_t record_opcode_visitor(void *user, const HgfxCmdDecoded *cmd) {
+    (void)user;
+    if (g_cmd_count < 32) {
+        g_seen_opcodes[g_cmd_count] = cmd->opcode;
+    }
+    g_cmd_count++;
+    return HGFX_OK;
+}
+
+static void test_cmd_decoder_round_trip(void) {
+    printf("[test 5] Command-stream decoder round-trip (all 17 opcodes)...\n");
+    OracleCmdBuf cb;
+    cmd_init(&cb, 4096);
+
+    /* 1. BARRIER */
+    cmd_barrier(&cb, HGFX_BARRIER_COMPUTE_TO_DRAW);
+    /* 2. COPY_BUFFER */
+    cmd_u16(&cb, HGFX_OP_COPY_BUFFER); cmd_u16(&cb, 40u);
+    cmd_u32(&cb, 1u); cmd_u32(&cb, 2u); cmd_u64(&cb, 64u); cmd_u64(&cb, 128u); cmd_u64(&cb, 256u); cmd_u32(&cb, 0u);
+    /* 3. FILL_ZERO */
+    cmd_fill_zero(&cb, 3u, 0u, 64u);
+    /* 4. BIND_COMPUTE */
+    cmd_bind_compute(&cb, 1u);
+    /* 5. PUSH_CONST */
+    uint32_t pc[4] = { 10u, 20u, 30u, 40u };
+    cmd_push_const(&cb, HGFX_STAGE_COMPUTE, 0u, pc, 16u);
+    /* 6. DISPATCH */
+    cmd_dispatch(&cb, 4u, 2u, 1u);
+    /* 7. DISPATCH_INDIRECT */
+    cmd_u16(&cb, HGFX_OP_DISPATCH_INDIRECT); cmd_u16(&cb, 16u); cmd_u32(&cb, 4u); cmd_u64(&cb, 32u);
+    /* 8. BEGIN_RENDER */
+    float clr[4] = { 0.1f, 0.2f, 0.3f, 1.0f };
+    cmd_begin_render(&cb, 1u, HGFX_TEX_ID_NONE, 2u,
+                     hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 1u),
+                     clr, 1.0f, 64u, 64u);
+    /* 9. SET_DYNAMIC_STATE */
+    cmd_set_viewport_scissor(&cb, 64u, 64u);
+    /* 10. BIND_GRAPHICS */
+    cmd_bind_graphics(&cb, 2u);
+    /* 11. BIND_INDEX */
+    cmd_bind_index(&cb, 5u, 0u, HGFX_INDEX_U16);
+    /* 12. DRAW_INDEXED */
+    cmd_u16(&cb, HGFX_OP_DRAW_INDEXED); cmd_u16(&cb, 24u);
+    cmd_u32(&cb, 6u); cmd_u32(&cb, 1u); cmd_u32(&cb, 0u); cmd_u32(&cb, 0u); cmd_u32(&cb, 0u);
+    /* 13. DRAW_INDEXED_INDIRECT */
+    cmd_draw_indexed_indirect(&cb, 6u, 0u, 1u, 20u);
+    /* 14. DRAW_INDEXED_INDIRECT_COUNT */
+    cmd_draw_indexed_indirect_count(&cb, 6u, 0u, 7u, 16u, 0u, 20u);
+    /* 15. END_RENDER */
+    cmd_end_render(&cb);
+    /* 16. TIMESTAMP */
+    cmd_u16(&cb, HGFX_OP_TIMESTAMP); cmd_u16(&cb, 8u); cmd_u32(&cb, 3u);
+    /* 17. COPY_TEXTURE_TO_BUFFER */
+    cmd_copy_tex_to_buf(&cb, 1u, 8u, 0u, 64u, 64u);
+
+    g_cmd_count = 0;
+    int32_t rc = hgfx_cmd_decode(cb.buf, cb.len, record_opcode_visitor, NULL);
+    assert(rc == HGFX_OK);
+    assert(g_cmd_count == 17);
+    for (uint16_t i = 0; i < 17u; ++i) {
+        assert(g_seen_opcodes[i] == (uint16_t)(i + 1u));
+    }
+
+    /* Truncated stream must be rejected */
+    assert(hgfx_cmd_decode(cb.buf, cb.len - 4u, record_opcode_visitor, NULL) == HGFX_ERR_INVALID_CMD);
+
+    /* Unknown opcode must be rejected */
+    uint8_t bad[8] = { 99, 0, 8, 0, 0, 0, 0, 0 };
+    assert(hgfx_cmd_decode(bad, sizeof(bad), record_opcode_visitor, NULL) == HGFX_ERR_INVALID_CMD);
+
+    /* Optional cross-language Hirsel encoder golden stream verification */
+    const char *hirsel_bin = getenv("HGFX_HIRSEL_CMD_BIN");
+    if (hirsel_bin && hirsel_bin[0] != '\0') {
+        size_t hlen = 0;
+        uint8_t *hbytes = oracle_read_file(hirsel_bin, &hlen);
+        assert(hbytes != NULL && hlen > 0);
+        g_cmd_count = 0;
+        int32_t hrc = hgfx_cmd_decode(hbytes, hlen, record_opcode_visitor, NULL);
+        assert(hrc == HGFX_OK);
+        assert(g_cmd_count == 17);
+        for (uint16_t i = 0; i < 17u; ++i) {
+            assert(g_seen_opcodes[i] == (uint16_t)(i + 1u));
+        }
+        printf("  cross-language Hirsel->C command stream verified (%zu bytes, 17 opcodes OK)\n", hlen);
+        free(hbytes);
+    }
+
+    cmd_free(&cb);
+    printf("  PASS\n");
+}
+
+int main(int argc, char **argv) {
+    const char *shader_dir = (argc > 1) ? argv[1] : "shaders/out";
+    char path[512];
+
+    printf("=== hirsel.ai/gfx Linux Vulkan 1.3 Headless Smoke Suite ===\n");
+
+    /* 1. Context creation with validation + SyncVal */
+    printf("[test 1] Headless Vulkan 1.3 create + validation + surface info...\n");
+    HgfxContext *ctx = hgfx_create(64u, 64u, HGFX_FLAG_HEADLESS | HGFX_FLAG_VALIDATION,
+                                   (const uint8_t *)"hgfx_smoke", 10u, NULL, 0u);
+    assert(ctx != NULL);
+
+    uint32_t sinfo[6] = {0};
+    assert(hgfx_get_surface_info(ctx, sinfo, 6u) == HGFX_OK);
+    assert(sinfo[0] == 64u && sinfo[1] == 64u);
+    assert(sinfo[4] == HGFX_BACKEND_VULKAN);
+    assert((sinfo[5] & HGFX_CAP_HEADLESS) != 0u);
+    printf("  surface: %ux%u backend=%u caps=0x%x\n", sinfo[0], sinfo[1], sinfo[4], sinfo[5]);
+
+    /* Load SPIR-V shaders compiled by pinned slangc */
+    size_t cull_len = 0, vs_len = 0, fs_len = 0, fs_cut_len = 0;
+    snprintf(path, sizeof(path), "%s/voxel_cull.spv", shader_dir);
+    uint8_t *cull_spv = oracle_read_file(path, &cull_len);
+    snprintf(path, sizeof(path), "%s/voxel_vs.spv", shader_dir);
+    uint8_t *vs_spv = oracle_read_file(path, &vs_len);
+    snprintf(path, sizeof(path), "%s/voxel_fs_opaque.spv", shader_dir);
+    uint8_t *fs_spv = oracle_read_file(path, &fs_len);
+    snprintf(path, sizeof(path), "%s/voxel_fs_cutout.spv", shader_dir);
+    uint8_t *fs_cut_spv = oracle_read_file(path, &fs_cut_len);
+    assert(cull_spv && vs_spv && fs_spv && fs_cut_spv);
+
+    /* Create pipelines */
+    uint32_t c_spec[1] = { 1u };
+    HgfxPipeline *pso_cull = hgfx_create_compute_pipeline(ctx, cull_spv, cull_len, c_spec, 1u, 32u);
+    assert(pso_cull != NULL);
+
+    uint32_t g1x_desc[8] = {
+        2u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 1u,
+        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 32u, 0u, 0u
+    };
+    HgfxPipeline *pso_vox_1x = hgfx_create_graphics_pipeline(ctx, vs_spv, vs_len, fs_spv, fs_len, g1x_desc, 8u);
+    assert(pso_vox_1x != NULL);
+
+    uint32_t g4x_desc[8] = {
+        3u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 4u,
+        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE | HGFX_PSO_ALPHA_TO_COVERAGE, 32u, 0u, 0u
+    };
+    HgfxPipeline *pso_vox_4x = hgfx_create_graphics_pipeline(ctx, vs_spv, vs_len, fs_cut_spv, fs_cut_len, g4x_desc, 8u);
+    assert(pso_vox_4x != NULL);
+
+    free(cull_spv); free(vs_spv); free(fs_spv); free(fs_cut_spv);
+
+    /* Create GPU buffers */
+    const uint32_t W = 64u, H = 64u;
+    HgfxBuffer *buf_idx  = hgfx_create_buffer(ctx, 64u, HGFX_USAGE_INDEX | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *buf_quad = hgfx_create_buffer(ctx, 4096u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *buf_blk  = hgfx_create_buffer(ctx, 4096u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *buf_cull = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *buf_vis  = hgfx_create_buffer(ctx, 4096u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *buf_ind  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_INDIRECT | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *buf_cam  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_UNIFORM | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *buf_rb   = hgfx_create_buffer(ctx, W * H * 4u, HGFX_USAGE_READBACK);
+    assert(buf_idx && buf_quad && buf_blk && buf_cull && buf_vis && buf_ind && buf_cam && buf_rb);
+
+    uint16_t quad_indices[6] = { 0u, 1u, 2u, 0u, 2u, 3u };
+    assert(hgfx_upload_u8(ctx, buf_idx, 0u, (const uint8_t *)quad_indices, sizeof(quad_indices)) == HGFX_OK);
+
+    /* Scene: 3 distinct Quad8 quads (mat 1 crimson, mat 2 green, mat 3 cobalt) at different depths */
+    OracleQuad8 quads[3];
+    quads[0] = oracle_pack_quad8(1u, 1u, 3u, 4u, 4u, 4u, 3u, 3u, 3u, 3u, 1u, 15u); /* +Z at z=4 (closer) */
+    quads[1] = oracle_pack_quad8(3u, 3u, 5u, 4u, 4u, 4u, 3u, 2u, 1u, 3u, 2u, 12u); /* +Z at z=6 (farther, overlapping + AO gradient) */
+    quads[2] = oracle_pack_quad8(0u, 0u, 1u, 2u, 2u, 4u, 2u, 2u, 2u, 2u, 3u, 10u); /* +Z at z=2 (closest, bottom-left) */
+    assert(hgfx_upload_u32(ctx, buf_quad, 0u, (const uint32_t *)quads, 6u) == HGFX_OK);
+
+    OracleBlockDesc blk;
+    memset(&blk, 0, sizeof(blk));
+    blk.aabb_min[0] = 0.0f; blk.aabb_min[1] = 0.0f; blk.aabb_min[2] = 0.0f;
+    blk.quad_offset = 0u;
+    blk.aabb_max[0] = 8.0f; blk.aabb_max[1] = 8.0f; blk.aabb_max[2] = 8.0f;
+    blk.quad_count_and_dir = 3u | (6u << 8); /* 3 quads, mixed dir */
+    blk.chunk_origin[0] = 0; blk.chunk_origin[1] = 0; blk.chunk_origin[2] = 0;
+    assert(hgfx_upload_u8(ctx, buf_blk, 0u, (const uint8_t *)&blk, sizeof(blk)) == HGFX_OK);
+
+    /* Wide frustum containing [0,8]^3 */
+    OracleCullUniforms cu;
+    memset(&cu, 0, sizeof(cu));
+    cu.planes[0][0] =  1; cu.planes[0][3] = 100.0f;
+    cu.planes[1][0] = -1; cu.planes[1][3] = 100.0f;
+    cu.planes[2][1] =  1; cu.planes[2][3] = 100.0f;
+    cu.planes[3][1] = -1; cu.planes[3][3] = 100.0f;
+    cu.planes[4][2] =  1; cu.planes[4][3] = 100.0f;
+    cu.planes[5][2] = -1; cu.planes[5][3] = 100.0f;
+    cu.cam_pos[0] = 4.0f; cu.cam_pos[1] = 4.0f; cu.cam_pos[2] = 20.0f;
+    cu.block_count = 1u;
+    assert(hgfx_upload_u8(ctx, buf_cull, 0u, (const uint8_t *)&cu, sizeof(cu)) == HGFX_OK);
+
+    /* Create offscreen textures (1x color+depth and 4x MSAA color+depth + resolve target) */
+    uint32_t td_color1x[7] = { W, H, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_RT | HGFX_TEX_TRANSFER_SRC, 1u };
+    uint32_t td_depth1x[7] = { W, H, 1u, 1u, HGFX_FORMAT_D32_FLOAT,   HGFX_TEX_DEPTH, 1u };
+    uint32_t td_color4x[7] = { W, H, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_RT | HGFX_TEX_MSAA_4X, 4u };
+    uint32_t td_depth4x[7] = { W, H, 1u, 1u, HGFX_FORMAT_D32_FLOAT,   HGFX_TEX_DEPTH | HGFX_TEX_MSAA_4X, 4u };
+    HgfxTexture *tex_c1x = hgfx_create_texture(ctx, td_color1x, 7u);
+    HgfxTexture *tex_d1x = hgfx_create_texture(ctx, td_depth1x, 7u);
+    HgfxTexture *tex_c4x = hgfx_create_texture(ctx, td_color4x, 7u);
+    HgfxTexture *tex_d4x = hgfx_create_texture(ctx, td_depth4x, 7u);
+    assert(tex_c1x && tex_d1x && tex_c4x && tex_d4x);
+
+    uint32_t id_idx  = hgfx_buffer_bindless_id(ctx, buf_idx);
+    uint32_t id_quad = hgfx_buffer_bindless_id(ctx, buf_quad);
+    uint32_t id_blk  = hgfx_buffer_bindless_id(ctx, buf_blk);
+    uint32_t id_cull = hgfx_buffer_bindless_id(ctx, buf_cull);
+    uint32_t id_vis  = hgfx_buffer_bindless_id(ctx, buf_vis);
+    uint32_t id_ind  = hgfx_buffer_bindless_id(ctx, buf_ind);
+    uint32_t id_cam  = hgfx_buffer_bindless_id(ctx, buf_cam);
+    uint32_t id_rb   = hgfx_buffer_bindless_id(ctx, buf_rb);
+    uint32_t id_c1x  = hgfx_texture_bindless_id(ctx, tex_c1x, 0u);
+    uint32_t id_d1x  = hgfx_texture_bindless_id(ctx, tex_d1x, 0u);
+    uint32_t id_c4x  = hgfx_texture_bindless_id(ctx, tex_c4x, 0u);
+    uint32_t id_d4x  = hgfx_texture_bindless_id(ctx, tex_d4x, 0u);
+
+    /* Test 2: P4 compute cull + Quad8 render vs CPU software rasterizer oracle */
+    printf("[test 2] P4 Quad8 scene vs independent C99 CPU rasterizer oracle...\n");
+    float vp_a[16];
+    oracle_mat4_ortho(0.0f, 8.0f, 0.0f, 8.0f, 0.0f, 10.0f, vp_a);
+    float clear_col[4] = { 0.05f, 0.08f, 0.12f, 1.0f };
+    float sun_dir[3]   = { 0.3f, 0.7f, 0.65f };
+    float ambient      = 0.35f;
+
+    OracleCmdBuf cb;
+    cmd_init(&cb, 8192);
+
+    uint64_t timing[7] = {0};
+    assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+
+    cmd_fill_zero(&cb, id_ind, 0u, 20u);
+    cmd_barrier(&cb, HGFX_BARRIER_TRANSFER_TO_SHADER);
+    cmd_bind_compute(&cb, 1u);
+    OracleCullPush cp = { id_blk, id_cull, id_vis, id_ind, 1u, {0, 0, 0} };
+    cmd_push_const(&cb, HGFX_STAGE_COMPUTE, 0u, &cp, sizeof(cp));
+    cmd_dispatch(&cb, 1u, 1u, 1u);
+    cmd_barrier(&cb, HGFX_BARRIER_COMPUTE_TO_DRAW);
+
+    cmd_begin_render(&cb, id_c1x, HGFX_TEX_ID_NONE, id_d1x,
+                     hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 1u),
+                     clear_col, 1.0f, (uint16_t)W, (uint16_t)H);
+    cmd_set_viewport_scissor(&cb, W, H);
+    cmd_bind_graphics(&cb, 2u);
+    OracleVoxelPush vpush = { id_vis, id_quad, id_cam, 0u, { sun_dir[0], sun_dir[1], sun_dir[2] }, ambient };
+    cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &vpush, sizeof(vpush));
+    cmd_bind_index(&cb, id_idx, 0u, HGFX_INDEX_U16);
+    cmd_draw_indexed_indirect(&cb, id_ind, 0u, 1u, 20u);
+    cmd_end_render(&cb);
+    cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+    cmd_copy_tex_to_buf(&cb, id_c1x, id_rb, 0u, W, H);
+
+    assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+    assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_a, 16u) == HGFX_OK);
+    assert(hgfx_wait_idle(ctx) == HGFX_OK);
+
+    uint8_t *gpu_px = (uint8_t *)malloc(W * H * 4u);
+    uint8_t *cpu_px = (uint8_t *)malloc(W * H * 4u);
+    assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
+
+    int32_t zero_origin[3] = { 0, 0, 0 };
+    oracle_rasterize_quads(quads, 3u, zero_origin, vp_a, sun_dir, ambient, clear_col, W, H, cpu_px);
+
+    uint32_t max_diff = 0u;
+    uint32_t mismatched = 0u;
+    uint32_t lit_pixels = 0u;
+    for (uint32_t i = 0; i < W * H; ++i) {
+        if (cpu_px[i * 4 + 0] != cpu_px[0] || cpu_px[i * 4 + 1] != cpu_px[1] || cpu_px[i * 4 + 2] != cpu_px[2]) {
+            lit_pixels++;
+        }
+        for (uint32_t c = 0; c < 4u; ++c) {
+            int d = abs((int)gpu_px[i * 4 + c] - (int)cpu_px[i * 4 + c]);
+            if ((uint32_t)d > max_diff) max_diff = (uint32_t)d;
+            if (d > 2) mismatched++;
+        }
+    }
+    printf("  lit_pixels=%u/%u max_channel_diff=%u mismatched_channels=%u\n",
+           lit_pixels, W * H, max_diff, mismatched);
+    assert(lit_pixels > 500u);
+    assert(mismatched == 0u);
+    printf("  PASS\n");
+
+    /* Test 3: 4x MSAA forward render + resolve + alpha-to-coverage cutout */
+    printf("[test 3] A5 4x MSAA forward resolve + alpha-to-coverage cutout...\n");
+    assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+    cmd_reset(&cb);
+    cmd_begin_render(&cb, id_c4x, id_c1x, id_d4x,
+                     hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_RESOLVE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 4u),
+                     clear_col, 1.0f, (uint16_t)W, (uint16_t)H);
+    cmd_set_viewport_scissor(&cb, W, H);
+    cmd_bind_graphics(&cb, 3u);
+    cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &vpush, sizeof(vpush));
+    cmd_bind_index(&cb, id_idx, 0u, HGFX_INDEX_U16);
+    cmd_draw_indexed_indirect(&cb, id_ind, 0u, 1u, 20u);
+    cmd_end_render(&cb);
+    cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+    cmd_copy_tex_to_buf(&cb, id_c1x, id_rb, 0u, W, H);
+
+    assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+    assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_a, 16u) == HGFX_OK);
+    assert(hgfx_wait_idle(ctx) == HGFX_OK);
+
+    assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
+    uint32_t msaa_lit = 0u;
+    for (uint32_t i = 0; i < W * H; ++i) {
+        if (abs((int)gpu_px[i * 4 + 0] - (int)gpu_px[0]) > 4) msaa_lit++;
+    }
+    printf("  4x MSAA resolved lit_pixels=%u\n", msaa_lit);
+    assert(msaa_lit > 500u);
+    printf("  PASS\n");
+
+    /* Test 4: A6 Late-Latch Proof (write Matrix A before encode, Matrix B at latch) */
+    printf("[test 4] A6 late-latch view_proj proof...\n");
+    float vp_left[16], vp_right[16];
+    /* Left-shifted camera places [1..5] on right; Right-shifted camera places [1..5] on left */
+    oracle_mat4_ortho(0.0f, 16.0f, 0.0f, 8.0f, 0.0f, 10.0f, vp_left);   /* quad lands in x in [0..32) */
+    oracle_mat4_ortho(-8.0f, 8.0f, 0.0f, 8.0f, 0.0f, 10.0f, vp_right);  /* quad lands in x in [32..64) */
+
+    /* Write Matrix A (vp_left) BEFORE encode */
+    assert(hgfx_upload_f32(ctx, buf_cam, 0u, vp_left, 16u) == HGFX_OK);
+    assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+    cmd_reset(&cb);
+    cmd_begin_render(&cb, id_c1x, HGFX_TEX_ID_NONE, id_d1x,
+                     hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 1u),
+                     clear_col, 1.0f, (uint16_t)W, (uint16_t)H);
+    cmd_set_viewport_scissor(&cb, W, H);
+    cmd_bind_graphics(&cb, 2u);
+    cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &vpush, sizeof(vpush));
+    cmd_bind_index(&cb, id_idx, 0u, HGFX_INDEX_U16);
+    cmd_draw_indexed_indirect(&cb, id_ind, 0u, 1u, 20u);
+    cmd_end_render(&cb);
+    cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+    cmd_copy_tex_to_buf(&cb, id_c1x, id_rb, 0u, W, H);
+
+    assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+    /* Overwrite with Matrix B (vp_right) at latch time AFTER encode */
+    assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_right, 16u) == HGFX_OK);
+    assert(hgfx_wait_idle(ctx) == HGFX_OK);
+
+    assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
+    oracle_rasterize_quads(quads, 3u, zero_origin, vp_right, sun_dir, ambient, clear_col, W, H, cpu_px);
+
+    uint32_t latch_mismatches = 0u;
+    uint32_t left_lit = 0u, right_lit = 0u;
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            uint32_t i = y * W + x;
+            for (uint32_t c = 0; c < 4u; ++c) {
+                if (abs((int)gpu_px[i * 4 + c] - (int)cpu_px[i * 4 + c]) > 2) latch_mismatches++;
+            }
+            if (abs((int)gpu_px[i * 4 + 0] - (int)gpu_px[0]) > 4) {
+                if (x < W / 2u) left_lit++; else right_lit++;
+            }
+        }
+    }
+    printf("  left_lit=%u right_lit=%u latch_mismatches=%u\n", left_lit, right_lit, latch_mismatches);
+    assert(left_lit == 0u && right_lit > 200u);
+    assert(latch_mismatches == 0u);
+    printf("  PASS\n");
+
+    /* Test 5: Command-stream decoder round-trip */
+    test_cmd_decoder_round_trip();
+
+    /* Verify ZERO Vulkan validation / SyncVal errors across entire run */
+    uint32_t val_errs = hgfx_internal_validation_error_count(ctx);
+    printf("[validation] VK_LAYER_KHRONOS_validation + SyncVal errors = %u\n", val_errs);
+    assert(val_errs == 0u);
+
+    free(gpu_px);
+    free(cpu_px);
+    cmd_free(&cb);
+    hgfx_destroy_texture(tex_c1x);
+    hgfx_destroy_texture(tex_d1x);
+    hgfx_destroy_texture(tex_c4x);
+    hgfx_destroy_texture(tex_d4x);
+    hgfx_destroy_buffer(buf_idx);
+    hgfx_destroy_buffer(buf_quad);
+    hgfx_destroy_buffer(buf_blk);
+    hgfx_destroy_buffer(buf_cull);
+    hgfx_destroy_buffer(buf_vis);
+    hgfx_destroy_buffer(buf_ind);
+    hgfx_destroy_buffer(buf_cam);
+    hgfx_destroy_buffer(buf_rb);
+    hgfx_destroy_pipeline(pso_cull);
+    hgfx_destroy_pipeline(pso_vox_1x);
+    hgfx_destroy_pipeline(pso_vox_4x);
+    hgfx_destroy(ctx);
+
+    printf("ALL LINUX VULKAN SMOKE TESTS PASSED (0 validation errors).\n");
+    return 0;
+}

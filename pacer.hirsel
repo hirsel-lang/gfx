@@ -1,0 +1,91 @@
+// In-engine empty-queue frame pacer (matches c/hgfx_pacer.h).
+// Refresh period and safety margin are caller-configured.
+pub type Pacer {
+    frame_id: u64,
+    refresh_period_ns: u64,
+    ema_gpu_ns: u64,
+    ema_cpu_ns: u64,
+    last_submit_ns: u64,
+    last_complete_ns: u64,
+    last_gpu_ns: u64,
+    safety_margin_ns: u64
+}
+
+pub fn init(refresh_period_ns: u64, safety_margin_ns: u64) -> Pacer noalloc {
+    let period: u64 = if refresh_period_ns == 0 {
+        16666667
+    } else {
+        refresh_period_ns
+    }
+    Pacer(
+        frame_id: 0,
+        refresh_period_ns: period,
+        ema_gpu_ns: 0,
+        ema_cpu_ns: 0,
+        last_submit_ns: 0,
+        last_complete_ns: 0,
+        last_gpu_ns: 0,
+        safety_margin_ns: safety_margin_ns,
+    )
+}
+
+pub fn record_completion(mut p: Pacer, submit_ns: u64, complete_ns: u64) noalloc {
+    let gpu_ns = if complete_ns > submit_ns {
+        complete_ns - submit_ns
+    } else {
+        0
+    }
+    p.last_submit_ns = submit_ns
+    p.last_complete_ns = complete_ns
+    p.last_gpu_ns = gpu_ns
+    if p.ema_gpu_ns == 0 {
+        p.ema_gpu_ns = gpu_ns
+    } else {
+        p.ema_gpu_ns = (p.ema_gpu_ns * 7 + gpu_ns) / 8
+    }
+}
+
+pub fn record_cpu_encode(mut p: Pacer, cpu_ns: u64) noalloc {
+    if p.ema_cpu_ns == 0 {
+        p.ema_cpu_ns = cpu_ns
+    } else {
+        p.ema_cpu_ns = (p.ema_cpu_ns * 7 + cpu_ns) / 8
+    }
+}
+
+pub fn compute_delay_ns(p: Pacer, now_ns: u64, present_mode: u32, headless: bool) -> u64 noalloc {
+    if headless || present_mode == gfx.PRESENT_IMMEDIATE_TEAR {
+        return 0
+    }
+    if p.last_submit_ns == 0 || p.ema_gpu_ns == 0 {
+        return 0
+    }
+    let est_gpu_done = p.last_submit_ns + p.ema_gpu_ns
+    let lead = p.ema_cpu_ns + p.safety_margin_ns
+    if est_gpu_done <= lead {
+        return 0
+    }
+    let target_wake = est_gpu_done - lead
+    if target_wake <= now_ns {
+        return 0
+    }
+    let delay = target_wake - now_ns
+    if delay > p.refresh_period_ns {
+        p.refresh_period_ns
+    } else {
+        delay
+    }
+}
+
+// Compute the widened vertical FOV (radians) for late-latched frustum culling given
+// base FOV, angular velocity upper bound (rad/s), and encode window duration (seconds).
+pub fn widened_fov_rad(base_fov_rad: f32, max_turn_rate_rad_s: f32, encode_window_s: f32) ->
+    f32 noalloc {
+    let margin = max_turn_rate_rad_s * encode_window_s * 2.0
+    let widened = base_fov_rad + margin
+    if float.gt(widened, 3.0) {
+        3.0
+    } else {
+        widened
+    }
+}

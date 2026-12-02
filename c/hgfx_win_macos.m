@@ -1,0 +1,431 @@
+/*
+ * Direct Cocoa + GCMouse windowing & raw input shim for hirsel.ai/gfx (macOS ARM64).
+ *
+ * Compiled with `-fno-objc-arc -fno-objc-msgsend-selector-stubs`.
+ *
+ * 6379 FFI-3 compliance:
+ *   - ZERO `@interface` / `@implementation` Objective-C class definitions
+ *     (no `__objc_classlist`, no `+load` at image load).
+ *   - Window delegate class is allocated dynamically via `objc_allocateClassPair`
+ *     inside `hgfx_win_create` (only after a granted call enters native code).
+ *   - ZERO `CAMetalDisplayLink` and ZERO runloop thread (MOONSHOT-ALGOS §A6).
+ *   - `GCMouse` raw unaccelerated deltas on a high-priority serial GCD queue ->
+ *     `_Atomic int64_t` fixed-point accumulators (scroll read via NSEvent, avoiding
+ *     macOS 26.3.1 GCMouse scroll bug).
+ *   - `CGWarpMouseCursorPosition` paired immediately with
+ *     `CGAssociateMouseAndMouseCursorPosition` + drop first event after lock.
+ */
+
+#import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+#import <GameController/GameController.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+#include <dispatch/dispatch.h>
+#include <os/lock.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "hgfx_internal.h"
+
+struct HgfxWindow {
+    NSWindow       *window;
+    NSView         *view;
+    CAMetalLayer   *layer;
+    id              delegate;
+    id              mouse_connect_obs;
+    id              mouse_disconnect_obs;
+    dispatch_queue_t mouse_queue;
+    GCMouse        *active_mouse;
+    HgfxInputState *input;
+
+    uint32_t pixel_w;
+    uint32_t pixel_h;
+    uint32_t scale_x120;
+    uint32_t refresh_mhz;
+    int      occluded;
+    int      resized;
+    int      fullscreen;
+    int      cursor_locked;
+    int      just_enabled_relative;
+    int      in_live_resize;
+    int      closed;
+};
+
+static Class g_delegate_cls = Nil;
+static os_unfair_lock g_cls_lock = OS_UNFAIR_LOCK_INIT;
+
+static HgfxWindow *delegate_get_win(id self) {
+    Ivar iv = class_getInstanceVariable(object_getClass(self), "_hgfxWin");
+    return iv ? (HgfxWindow *)object_getIvar(self, iv) : NULL;
+}
+
+static void win_sync_backing_size(HgfxWindow *w) {
+    if (!w || !w->view || !w->layer) return;
+    NSRect bounds = [w->view bounds];
+    NSSize backing = [w->view convertSizeToBacking:bounds.size];
+    CGFloat scale = (bounds.size.height > 0.0) ? (backing.height / bounds.size.height) : 1.0;
+    w->layer.contentsScale = scale;
+    w->layer.drawableSize  = backing;
+
+    uint32_t pw = (uint32_t)(backing.width + 0.5);
+    uint32_t ph = (uint32_t)(backing.height + 0.5);
+    if (pw != w->pixel_w || ph != w->pixel_h) {
+        w->pixel_w = pw;
+        w->pixel_h = ph;
+        w->resized = 1;
+    }
+    w->scale_x120 = (uint32_t)(scale * 120.0 + 0.5);
+    if (w->window && w->window.screen) {
+        NSInteger fps = w->window.screen.maximumFramesPerSecond;
+        if (fps > 0) w->refresh_mhz = (uint32_t)(fps * 1000);
+    }
+}
+
+static void hgfx_del_will_close(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w) return;
+    w->closed = 1;
+    if (w->input) {
+        HgfxInputEvent ev = {0};
+        ev.kind = HGFX_EVENT_CLOSE;
+        ev.time_ms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
+        hgfx_input_push_event(w->input, &ev);
+    }
+}
+
+static void hgfx_del_did_resize(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    win_sync_backing_size(w);
+}
+
+static void hgfx_del_will_live_resize(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (w) w->in_live_resize = 1;
+}
+
+static void hgfx_del_did_end_live_resize(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (w) {
+        w->in_live_resize = 0;
+        win_sync_backing_size(w);
+    }
+}
+
+static void hgfx_del_occlusion(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (w && w->window) {
+        w->occluded = (([w->window occlusionState] & NSWindowOcclusionStateVisible) == 0) ? 1 : 0;
+    }
+}
+
+static void ensure_delegate_class(void) {
+    os_unfair_lock_lock(&g_cls_lock);
+    if (g_delegate_cls == Nil) {
+        Class cls = objc_allocateClassPair([NSObject class], "HgfxWindowDelegate", 0);
+        if (cls) {
+            class_addIvar(cls, "_hgfxWin", sizeof(void *), (uint8_t)sizeof(void *), "^v");
+            class_addMethod(cls, sel_registerName("windowWillClose:"),
+                            (IMP)hgfx_del_will_close, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidResize:"),
+                            (IMP)hgfx_del_did_resize, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidChangeBackingProperties:"),
+                            (IMP)hgfx_del_did_resize, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidChangeScreen:"),
+                            (IMP)hgfx_del_did_resize, "v@:@");
+            class_addMethod(cls, sel_registerName("windowWillStartLiveResize:"),
+                            (IMP)hgfx_del_will_live_resize, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidEndLiveResize:"),
+                            (IMP)hgfx_del_did_end_live_resize, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidChangeOcclusionState:"),
+                            (IMP)hgfx_del_occlusion, "v@:@");
+            objc_registerClassPair(cls);
+            g_delegate_cls = cls;
+        }
+    }
+    os_unfair_lock_unlock(&g_cls_lock);
+}
+
+static void attach_gcmouse(HgfxWindow *w, GCMouse *mouse) {
+    if (!w || !mouse) return;
+    if (w->active_mouse == mouse) return;
+    if (w->active_mouse) {
+        w->active_mouse.mouseInput.mouseMovedHandler = nil;
+        [w->active_mouse release];
+        w->active_mouse = nil;
+    }
+    w->active_mouse = [mouse retain];
+    mouse.handlerQueue = w->mouse_queue;
+    HgfxInputState *inp = w->input;
+    /* Raw unaccelerated deltas only (never GCMouseInput.scroll per PROSPECT §6 quirk #2) */
+    mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput *mi, float dx, float dy) {
+        (void)mi;
+        if (!inp) return;
+        int64_t adx = (int64_t)(dx * 65536.0f);
+        int64_t ady = (int64_t)(-dy * 65536.0f);
+        atomic_fetch_add_explicit(&inp->dx_fp16, adx, memory_order_acq_rel);
+        atomic_fetch_add_explicit(&inp->dy_fp16, ady, memory_order_acq_rel);
+        atomic_store_explicit(&inp->last_event_ns, hgfx_mono_ns(), memory_order_release);
+    };
+}
+
+HgfxWindow *hgfx_win_create(
+    uint32_t width, uint32_t height, uint32_t flags,
+    const char *title_utf8, HgfxInputState *input)
+{
+    @autoreleasepool {
+        ensure_delegate_class();
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp finishLaunching];
+
+        HgfxWindow *w = (HgfxWindow *)calloc(1, sizeof(HgfxWindow));
+        if (!w) return NULL;
+        w->input       = input;
+        w->scale_x120  = 120u;
+        w->refresh_mhz = 60000u;
+
+        NSRect rect = NSMakeRect(100.0, 100.0, width ? width : 1280.0, height ? height : 720.0);
+        NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+        w->window = [[NSWindow alloc] initWithContentRect:rect
+                                                styleMask:style
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+        if (!w->window) {
+            free(w);
+            return NULL;
+        }
+
+        NSString *ns_title = title_utf8
+            ? [[NSString alloc] initWithUTF8String:title_utf8]
+            : [[NSString alloc] initWithUTF8String:"hgfx"];
+        [w->window setTitle:ns_title];
+        [ns_title release];
+
+        w->view = [w->window contentView];
+        [w->view setWantsLayer:YES];
+        w->layer = [[CAMetalLayer alloc] init];
+        w->layer.opaque = YES;
+        w->layer.allowsNextDrawableTimeout = NO;
+        w->layer.maximumDrawableCount = (flags & HGFX_FLAG_FULLSCREEN) ? 2 : 3;
+        [w->view setLayer:w->layer];
+
+        if (g_delegate_cls) {
+            w->delegate = [[g_delegate_cls alloc] init];
+            Ivar iv = class_getInstanceVariable(g_delegate_cls, "_hgfxWin");
+            if (iv) object_setIvar(w->delegate, iv, (id)w);
+            [w->window setDelegate:w->delegate];
+        }
+
+        /* High-priority serial GCD queue for GCMouse raw deltas */
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        w->mouse_queue = dispatch_queue_create("ai.hirsel.gfx.gcmouse", attr);
+
+        GCMouse *cur = [GCMouse current];
+        if (cur) attach_gcmouse(w, cur);
+
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        w->mouse_connect_obs = [[nc addObserverForName:GCMouseDidConnectNotification
+                                                object:nil
+                                                 queue:nil
+                                            usingBlock:^(NSNotification *n) {
+            GCMouse *m = (GCMouse *)[n object];
+            if (m) attach_gcmouse(w, m);
+        }] retain];
+        w->mouse_disconnect_obs = [[nc addObserverForName:GCMouseDidDisconnectNotification
+                                                   object:nil
+                                                    queue:nil
+                                               usingBlock:^(NSNotification *n) {
+            GCMouse *m = (GCMouse *)[n object];
+            if (m && m == w->active_mouse) {
+                w->active_mouse.mouseInput.mouseMovedHandler = nil;
+                [w->active_mouse release];
+                w->active_mouse = nil;
+            }
+        }] retain];
+
+        [w->window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        if (flags & HGFX_FLAG_FULLSCREEN) {
+            w->fullscreen = 1;
+            [w->window toggleFullScreen:nil];
+        }
+        win_sync_backing_size(w);
+        return w;
+    }
+}
+
+void hgfx_win_destroy(HgfxWindow *w) {
+    if (!w) return;
+    @autoreleasepool {
+        if (w->cursor_locked) {
+            CGAssociateMouseAndMouseCursorPosition(true);
+            [NSCursor unhide];
+        }
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        if (w->mouse_connect_obs) {
+            [nc removeObserver:w->mouse_connect_obs];
+            [w->mouse_connect_obs release];
+        }
+        if (w->mouse_disconnect_obs) {
+            [nc removeObserver:w->mouse_disconnect_obs];
+            [w->mouse_disconnect_obs release];
+        }
+        if (w->active_mouse) {
+            w->active_mouse.mouseInput.mouseMovedHandler = nil;
+            [w->active_mouse release];
+        }
+        if (w->mouse_queue) {
+            dispatch_release(w->mouse_queue);
+        }
+        if (w->window) {
+            [w->window setDelegate:nil];
+            [w->window close];
+            [w->window release];
+        }
+        if (w->delegate) [w->delegate release];
+        if (w->layer)    [w->layer release];
+    }
+    free(w);
+}
+
+int32_t hgfx_win_poll(HgfxWindow *w) {
+    if (!w) return HGFX_OK;
+    @autoreleasepool {
+        NSEvent *ev = nil;
+        while ((ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                        untilDate:[NSDate distantPast]
+                                           inMode:NSDefaultRunLoopMode
+                                          dequeue:YES]) != nil)
+        {
+            NSEventType t = [ev type];
+            uint32_t tms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
+            if (w->input) {
+                if (t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) {
+                    HgfxInputEvent ie = {0};
+                    ie.kind = (t == NSEventTypeKeyDown) ? HGFX_EVENT_KEY_DOWN : HGFX_EVENT_KEY_UP;
+                    ie.code = (uint32_t)[ev keyCode];
+                    ie.value = (t == NSEventTypeKeyDown) ? 1u : 0u;
+                    ie.time_ms = tms;
+                    hgfx_input_push_event(w->input, &ie);
+                } else if (t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged ||
+                           t == NSEventTypeRightMouseDragged || t == NSEventTypeOtherMouseDragged)
+                {
+                    if (w->just_enabled_relative) {
+                        w->just_enabled_relative = 0; /* PROSPECT §6 quirk #3 */
+                    } else if (!w->active_mouse) {
+                        /* Trackpad fallback when no GCMouse connected */
+                        int64_t adx = (int64_t)([ev deltaX] * 65536.0);
+                        int64_t ady = (int64_t)([ev deltaY] * 65536.0);
+                        atomic_fetch_add_explicit(&w->input->dx_fp16, adx, memory_order_acq_rel);
+                        atomic_fetch_add_explicit(&w->input->dy_fp16, ady, memory_order_acq_rel);
+                        atomic_store_explicit(&w->input->last_event_ns, hgfx_mono_ns(), memory_order_release);
+                    }
+                } else if (t == NSEventTypeScrollWheel) {
+                    /* Always read scroll from NSEvent (PROSPECT §6 quirk #2) */
+                    int64_t sx = (int64_t)([ev scrollingDeltaX] * 65536.0);
+                    int64_t sy = (int64_t)([ev scrollingDeltaY] * 65536.0);
+                    atomic_fetch_add_explicit(&w->input->wheel_x_fp16, sx, memory_order_acq_rel);
+                    atomic_fetch_add_explicit(&w->input->wheel_y_fp16, sy, memory_order_acq_rel);
+                } else if (t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp ||
+                           t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp ||
+                           t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseUp)
+                {
+                    int down = (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
+                                t == NSEventTypeOtherMouseDown);
+                    uint32_t btn = (uint32_t)[ev buttonNumber];
+                    uint64_t bit = (btn < 8u) ? (1ull << btn) : 0ull;
+                    if (bit) {
+                        if (down) atomic_fetch_or_explicit(&w->input->buttons_mask, bit, memory_order_acq_rel);
+                        else      atomic_fetch_and_explicit(&w->input->buttons_mask, ~bit, memory_order_acq_rel);
+                    }
+                    HgfxInputEvent ie = {0};
+                    ie.kind = HGFX_EVENT_MOUSE_BUTTON;
+                    ie.code = btn;
+                    ie.value = down ? 1u : 0u;
+                    ie.time_ms = tms;
+                    hgfx_input_push_event(w->input, &ie);
+                }
+            }
+            [NSApp sendEvent:ev];
+        }
+        [NSApp updateWindows];
+    }
+    return HGFX_OK;
+}
+
+int32_t hgfx_win_set_fullscreen(HgfxWindow *w, uint32_t fullscreen) {
+    if (!w || !w->window) return HGFX_OK;
+    int target = fullscreen ? 1 : 0;
+    if (w->fullscreen != target) {
+        @autoreleasepool {
+            w->fullscreen = target;
+            w->layer.maximumDrawableCount = target ? 2 : 3;
+            [w->window toggleFullScreen:nil];
+        }
+    }
+    return HGFX_OK;
+}
+
+int32_t hgfx_win_set_cursor_locked(HgfxWindow *w, uint32_t locked) {
+    if (!w || !w->window) return HGFX_OK;
+    int target = locked ? 1 : 0;
+    if (w->cursor_locked == target) return HGFX_OK;
+    w->cursor_locked = target;
+    @autoreleasepool {
+        if (target) {
+            NSRect f = [w->window frame];
+            CGRect main_b = CGDisplayBounds(CGMainDisplayID());
+            CGPoint center = CGPointMake(
+                f.origin.x + f.size.width * 0.5,
+                main_b.size.height - (f.origin.y + f.size.height * 0.5));
+            /* PROSPECT §6 quirk #3: warp immediately paired with disassociate to avoid 250ms stall */
+            CGWarpMouseCursorPosition(center);
+            CGAssociateMouseAndMouseCursorPosition(false);
+            [NSCursor hide];
+            w->just_enabled_relative = 1;
+        } else {
+            CGAssociateMouseAndMouseCursorPosition(true);
+            [NSCursor unhide];
+        }
+    }
+    return HGFX_OK;
+}
+
+void hgfx_win_get_info(
+    HgfxWindow *w, uint32_t *pixel_w, uint32_t *pixel_h,
+    uint32_t *scale_x120, uint32_t *refresh_mhz, int *occluded, int *resized)
+{
+    if (!w) return;
+    if (pixel_w)     *pixel_w     = w->pixel_w;
+    if (pixel_h)     *pixel_h     = w->pixel_h;
+    if (scale_x120)  *scale_x120  = w->scale_x120;
+    if (refresh_mhz) *refresh_mhz = w->refresh_mhz;
+    if (occluded)    *occluded    = w->occluded;
+    if (resized) {
+        *resized = w->resized;
+        w->resized = 0;
+    }
+}
+
+void *hgfx_win_macos_metal_layer(HgfxWindow *w) {
+    return w ? (void *)w->layer : NULL;
+}
+
+int hgfx_win_macos_is_occluded(HgfxWindow *w) {
+    if (!w || !w->window) return 0;
+    return (([w->window occlusionState] & NSWindowOcclusionStateVisible) == 0) ? 1 : 0;
+}
+
+int hgfx_win_macos_in_live_resize(HgfxWindow *w) {
+    return w ? w->in_live_resize : 0;
+}

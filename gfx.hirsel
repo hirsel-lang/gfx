@@ -1,0 +1,502 @@
+// Public types, constants, resource wrappers, and buffer decoders for hirsel.ai/gfx.
+// Generic direct Metal 3 and Vulkan 1.3 GPU, windowing, and raw input library.
+pub opaque type Gfx {}
+
+pub opaque type ContextHandle {}
+
+pub opaque type BufferHandle {}
+
+pub opaque type TextureHandle {}
+
+pub opaque type PipelineHandle {}
+
+// Status codes (matches c/hgfx.h)
+pub const STATUS_OK: i32 = 0
+
+pub const STATUS_OCCLUDED: i32 = 1
+
+pub const STATUS_RESIZED: i32 = 2
+
+pub const ERR_DEVICE_LOST: i32 = -1
+
+pub const ERR_PSO_CACHE_MISS: i32 = -2
+
+pub const ERR_INVALID_CMD: i32 = -3
+
+pub const ERR_OOM: i32 = -4
+
+pub const ERR_INVALID_ARG: i32 = -5
+
+pub const ERR_UNSUPPORTED: i32 = -6
+
+// Context creation flags
+pub const FLAG_FULLSCREEN: u32 = 1
+
+pub const FLAG_HDR: u32 = 2
+
+pub const FLAG_VALIDATION: u32 = 4
+
+pub const FLAG_FAIL_ON_PSO_MISS: u32 = 8
+
+pub const FLAG_HEADLESS: u32 = 16
+
+// Present modes
+pub const PRESENT_LOW_LATENCY_PACED: u32 = 0
+
+pub const PRESENT_IMMEDIATE_TEAR: u32 = 1
+
+pub const PRESENT_FIFO_VSYNC: u32 = 2
+
+// Backend IDs
+pub const BACKEND_METAL: u32 = 1
+
+pub const BACKEND_VULKAN: u32 = 2
+
+// Capability bits
+pub const CAP_PRESENT_TIMING: u32 = 1
+
+pub const CAP_PIPELINE_LIBRARY: u32 = 2
+
+pub const CAP_DRAW_INDIRECT_COUNT: u32 = 4
+
+pub const CAP_UNIFIED_MEMORY: u32 = 8
+
+pub const CAP_ALPHA_TO_COVERAGE: u32 = 16
+
+pub const CAP_MSAA_4X: u32 = 32
+
+pub const CAP_HEADLESS: u32 = 64
+
+// Buffer usage flags
+pub const USAGE_STORAGE: u32 = 1
+
+pub const USAGE_INDEX: u32 = 2
+
+pub const USAGE_INDIRECT: u32 = 4
+
+pub const USAGE_HOST_RING: u32 = 8
+
+pub const USAGE_DEVICE_ONLY: u32 = 16
+
+pub const USAGE_UNIFORM: u32 = 32
+
+pub const USAGE_READBACK: u32 = 64
+
+// Texture formats
+pub const FORMAT_RGBA8_UNORM: u32 = 1
+
+pub const FORMAT_RGBA8_SRGB: u32 = 2
+
+pub const FORMAT_BGRA8_UNORM: u32 = 3
+
+pub const FORMAT_BGRA8_SRGB: u32 = 4
+
+pub const FORMAT_R32_FLOAT: u32 = 5
+
+pub const FORMAT_D32_FLOAT: u32 = 6
+
+pub const FORMAT_R8_UNORM: u32 = 7
+
+pub const FORMAT_RGBA16_FLOAT: u32 = 8
+
+// Texture usage flags
+pub const TEX_SAMPLED: u32 = 1
+
+pub const TEX_STORAGE: u32 = 2
+
+pub const TEX_RT: u32 = 4
+
+pub const TEX_DEPTH: u32 = 8
+
+pub const TEX_MEMORYLESS: u32 = 16
+
+pub const TEX_TRANSFER_SRC: u32 = 32
+
+pub const TEX_MSAA_4X: u32 = 64
+
+// Graphics PSO flags
+pub const PSO_BLEND_ENABLE: u32 = 1
+
+pub const PSO_DEPTH_TEST: u32 = 2
+
+pub const PSO_DEPTH_WRITE: u32 = 4
+
+pub const PSO_ALPHA_TO_COVERAGE: u32 = 8
+
+pub const PSO_REVERSE_Z: u32 = 16
+
+pub const PSO_CULL_BACK: u32 = 32
+
+pub const PSO_CULL_FRONT: u32 = 64
+
+pub const PSO_UI_VERTEX_INPUT: u32 = 128
+
+// Special texture IDs for BeginRender
+pub const TEX_ID_SWAPCHAIN: u32 = 4294967295
+
+pub const TEX_ID_NONE: u32 = 4294967294
+
+// Input event kinds
+pub const EVENT_NONE: u32 = 0
+
+pub const EVENT_CLOSE: u32 = 1
+
+pub const EVENT_RESIZE: u32 = 2
+
+pub const EVENT_KEY_DOWN: u32 = 3
+
+pub const EVENT_KEY_UP: u32 = 4
+
+pub const EVENT_TEXT_CHAR: u32 = 5
+
+pub const EVENT_MOUSE_BUTTON: u32 = 6
+
+pub const EVENT_MOUSE_POS: u32 = 7
+
+pub const EVENT_FOCUS: u32 = 8
+
+pub type GfxError {
+    code: i32,
+    message: String
+}
+
+pub type SurfaceInfo {
+    pixel_w: u32,
+    pixel_h: u32,
+    scale_x120: u32,
+    refresh_mhz: u32,
+    backend_id: u32,
+    caps_bits: u32
+}
+
+pub type FrameTiming {
+    frame_id: u64,
+    now_ns: u64,
+    target_present_ns: u64,
+    last_on_glass_ns: u64,
+    last_gpu_ns: u64,
+    refresh_period_ns: u64,
+    flags: u64
+}
+
+pub type RawMouse {
+    dx_fp16: i64,
+    dy_fp16: i64,
+    wheel_x_fp16: i64,
+    wheel_y_fp16: i64,
+    buttons_mask: i64,
+    last_event_ns: i64
+}
+
+pub type InputEvent {
+    kind: u16,
+    flags: u16,
+    code: u32,
+    value: u32,
+    time_ms: u32
+}
+
+pub type TextureDesc {
+    width: u32,
+    height: u32,
+    mips: u32,
+    layers: u32,
+    format: u32,
+    usage: u32,
+    sample_count: u32
+}
+
+pub type GraphicsPipelineDesc {
+    slot_id: u32,
+    color_format: u32,
+    depth_format: u32,
+    sample_count: u32,
+    flags: u32,
+    push_const_bytes: u32,
+    vs_entry_len: u32,
+    fs_entry_len: u32
+}
+
+pub opaque resource type Context {
+    f: Foreign[Gfx],
+    p: foreign.Ptr[ContextHandle]
+} drop(c) {
+    let _ = native.destroy(c.f, c.p)
+}
+
+pub opaque resource type Buffer {
+    f: Foreign[Gfx],
+    p: foreign.Ptr[BufferHandle],
+    bindless_id: u32
+} drop(b) {
+    let _ = native.destroy_buffer(b.f, b.p)
+}
+
+pub opaque resource type Texture {
+    f: Foreign[Gfx],
+    p: foreign.Ptr[TextureHandle],
+    bindless_id: u32
+} drop(t) {
+    let _ = native.destroy_texture(t.f, t.p)
+}
+
+pub opaque resource type Pipeline {
+    f: Foreign[Gfx],
+    p: foreign.Ptr[PipelineHandle]
+} drop(pso) {
+    let _ = native.destroy_pipeline(pso.f, pso.p)
+}
+
+pub fn error_for_code(code: i32) -> GfxError {
+    if code == ERR_DEVICE_LOST {
+        GfxError(code: code, message: "gfx: device lost")
+    } else if code == ERR_PSO_CACHE_MISS {
+        GfxError(code: code, message: "gfx: PSO binary archive miss")
+    } else if code == ERR_INVALID_CMD {
+        GfxError(code: code, message: "gfx: invalid command stream")
+    } else if code == ERR_OOM {
+        GfxError(code: code, message: "gfx: out of memory")
+    } else if code == ERR_INVALID_ARG {
+        GfxError(code: code, message: "gfx: invalid argument")
+    } else if code == ERR_UNSUPPORTED {
+        GfxError(code: code, message: "gfx: unsupported operation")
+    } else {
+        GfxError(code: code, message: "gfx: unknown error")
+    }
+}
+
+fn read_u16_le(b: Bytes, off: u64) -> u16 {
+    list.word_le(b, off)
+}
+
+fn read_u32_le(b: Bytes, off: u64) -> u32 {
+    list.word_le(b, off)
+}
+
+fn read_u64_le(b: Bytes, off: u64) -> u64 {
+    list.word_le(b, off)
+}
+
+fn read_i64_le(b: Bytes, off: u64) -> i64 {
+    list.word_le(b, off)
+}
+
+fn push_u32_le(mut out: Bytes, v: u32) {
+    list.push(mut out, int.truncate(v & 255))
+    list.push(mut out, int.truncate((v >> 8) & 255))
+    list.push(mut out, int.truncate((v >> 16) & 255))
+    list.push(mut out, int.truncate((v >> 24) & 255))
+}
+
+pub fn encode_texture_desc(desc: TextureDesc) -> Bytes {
+    let mut out: Bytes = list.with_capacity(28)
+    push_u32_le(mut out, desc.width)
+    push_u32_le(mut out, desc.height)
+    push_u32_le(mut out, desc.mips)
+    push_u32_le(mut out, desc.layers)
+    push_u32_le(mut out, desc.format)
+    push_u32_le(mut out, desc.usage)
+    push_u32_le(mut out, desc.sample_count)
+    out
+}
+
+pub fn encode_graphics_pipeline_desc(desc: GraphicsPipelineDesc) -> Bytes {
+    let mut out: Bytes = list.with_capacity(32)
+    push_u32_le(mut out, desc.slot_id)
+    push_u32_le(mut out, desc.color_format)
+    push_u32_le(mut out, desc.depth_format)
+    push_u32_le(mut out, desc.sample_count)
+    push_u32_le(mut out, desc.flags)
+    push_u32_le(mut out, desc.push_const_bytes)
+    push_u32_le(mut out, desc.vs_entry_len)
+    push_u32_le(mut out, desc.fs_entry_len)
+    out
+}
+
+pub fn decode_surface_info(raw: Bytes) -> Result[SurfaceInfo, GfxError] {
+    if list.len(raw) < 24 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(SurfaceInfo(
+        pixel_w: read_u32_le(raw, 0),
+        pixel_h: read_u32_le(raw, 4),
+        scale_x120: read_u32_le(raw, 8),
+        refresh_mhz: read_u32_le(raw, 12),
+        backend_id: read_u32_le(raw, 16),
+        caps_bits: read_u32_le(raw, 20),
+    ))
+}
+
+pub fn decode_frame_timing(raw: Bytes) -> Result[FrameTiming, GfxError] {
+    if list.len(raw) < 56 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(FrameTiming(
+        frame_id: read_u64_le(raw, 0),
+        now_ns: read_u64_le(raw, 8),
+        target_present_ns: read_u64_le(raw, 16),
+        last_on_glass_ns: read_u64_le(raw, 24),
+        last_gpu_ns: read_u64_le(raw, 32),
+        refresh_period_ns: read_u64_le(raw, 40),
+        flags: read_u64_le(raw, 48),
+    ))
+}
+
+pub fn decode_raw_mouse(raw: Bytes) -> Result[RawMouse, GfxError] {
+    if list.len(raw) < 48 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(RawMouse(
+        dx_fp16: read_i64_le(raw, 0),
+        dy_fp16: read_i64_le(raw, 8),
+        wheel_x_fp16: read_i64_le(raw, 16),
+        wheel_y_fp16: read_i64_le(raw, 24),
+        buttons_mask: read_i64_le(raw, 32),
+        last_event_ns: read_i64_le(raw, 40),
+    ))
+}
+
+pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] {
+    if off + 16 > list.len(raw) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(InputEvent(
+        kind: read_u16_le(raw, off),
+        flags: read_u16_le(raw, off + 2),
+        code: read_u32_le(raw, off + 4),
+        value: read_u32_le(raw, off + 8),
+        time_ms: read_u32_le(raw, off + 12),
+    ))
+}
+
+pub fn create(f: Foreign[Gfx], width: u32, height: u32, flags: u32, title: String,
+    pso_cache: Bytes) -> Result[Context, GfxError] waits {
+    let title_bytes = string.as_bytes(title)
+    match native.create(f, width, height, flags, title_bytes, pso_cache) {
+        None => Error(error_for_code(ERR_UNSUPPORTED)),
+        Some(p) => match Context(f: f, p: p) {
+            Ok(take ctx) => Ok(take ctx),
+            Error((_, (grant, handle))) => {
+                let _ = native.destroy(grant, handle)
+                Error(error_for_code(ERR_OOM))
+            },
+        },
+    }
+}
+
+pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] waits {
+    let rc = native.set_present_mode(ctx.f, ctx.p, mode)
+    if rc == 0 {
+        Ok(())
+    } else {
+        Error(error_for_code(rc))
+    }
+}
+
+pub fn set_fullscreen(mut ctx: Context, fullscreen: bool) -> Result[(), GfxError] waits {
+    let flag: u32 = if fullscreen {
+        1
+    } else {
+        0
+    }
+    let rc = native.set_fullscreen(ctx.f, ctx.p, flag)
+    if rc == 0 {
+        Ok(())
+    } else {
+        Error(error_for_code(rc))
+    }
+}
+
+pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {
+    let flag: u32 = if locked {
+        1
+    } else {
+        0
+    }
+    let rc = native.set_cursor_locked(ctx.f, ctx.p, flag)
+    if rc == 0 {
+        Ok(())
+    } else {
+        Error(error_for_code(rc))
+    }
+}
+
+pub fn get_surface_info(ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
+    let mut raw: Bytes = list.with_capacity(24)
+    list.fill(mut raw, 24, 0)
+    let rc = native.get_surface_info(ctx.f, ctx.p, mut raw)
+    if rc != 0 {
+        return Error(error_for_code(rc))
+    }
+    decode_surface_info(raw)
+}
+
+pub fn buffer_id(b: Buffer) -> u32 {
+    b.bindless_id
+}
+
+pub fn texture_id(t: Texture) -> u32 {
+    t.bindless_id
+}
+
+pub fn create_buffer(mut ctx: Context, size_bytes: u64, usage_flags: u32) -> Result[Buffer,
+    GfxError] waits {
+    match native.create_buffer(ctx.f, ctx.p, size_bytes, usage_flags) {
+        None => Error(error_for_code(ERR_OOM)),
+        Some(p) => {
+            let bid = native.buffer_bindless_id(ctx.f, ctx.p, p)
+            match Buffer(f: ctx.f, p: p, bindless_id: bid) {
+                Ok(take buf) => Ok(take buf),
+                Error((_, (grant, handle, _))) => {
+                    let _ = native.destroy_buffer(grant, handle)
+                    Error(error_for_code(ERR_OOM))
+                },
+            }
+        },
+    }
+}
+
+pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] waits {
+    let raw_desc = encode_texture_desc(desc)
+    match native.create_texture(ctx.f, ctx.p, raw_desc) {
+        None => Error(error_for_code(ERR_OOM)),
+        Some(p) => {
+            let tid = native.texture_bindless_id(ctx.f, ctx.p, p, 0)
+            match Texture(f: ctx.f, p: p, bindless_id: tid) {
+                Ok(take tex) => Ok(take tex),
+                Error((_, (grant, handle, _))) => {
+                    let _ = native.destroy_texture(grant, handle)
+                    Error(error_for_code(ERR_OOM))
+                },
+            }
+        },
+    }
+}
+
+pub fn upload_u8(mut ctx: Context, buf: Buffer, dst_off: u64, src: Bytes) -> Result[(),
+    GfxError] waits {
+    let rc = native.upload_u8(ctx.f, ctx.p, buf.p, dst_off, src)
+    if rc == 0 {
+        Ok(())
+    } else {
+        Error(error_for_code(rc))
+    }
+}
+
+pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {
+    let rc = native.frame_encode(ctx.f, ctx.p, cmd_bytes)
+    if rc == 0 {
+        Ok(())
+    } else {
+        Error(error_for_code(rc))
+    }
+}
+
+pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
+    let rc = native.wait_idle(ctx.f, ctx.p)
+    if rc == 0 {
+        Ok(())
+    } else {
+        Error(error_for_code(rc))
+    }
+}

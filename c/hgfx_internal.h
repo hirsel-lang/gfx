@@ -1,0 +1,101 @@
+#ifndef HGFX_INTERNAL_H
+#define HGFX_INTERNAL_H
+
+#include <stdint.h>
+#include <stdatomic.h>
+#include "hgfx.h"
+#include "hgfx_cmd.h"
+#include "hgfx_pacer.h"
+
+#define HGFX_MAX_BUFFERS   4096u
+#define HGFX_MAX_TEXTURES  4096u
+#define HGFX_MAX_PIPELINES 256u
+#define HGFX_MAX_EVENTS    512u
+#define HGFX_FRAMES_IN_FLIGHT 2u
+
+/* Shared lock-free raw mouse + input event ring used by Wayland & Cocoa shims */
+typedef struct HgfxInputState {
+    _Atomic int64_t  dx_fp16;       /* 16.16 fixed-point raw unaccelerated delta X */
+    _Atomic int64_t  dy_fp16;       /* 16.16 fixed-point raw unaccelerated delta Y */
+    _Atomic int64_t  wheel_x_fp16;
+    _Atomic int64_t  wheel_y_fp16;
+    _Atomic uint64_t buttons_mask;
+    _Atomic uint64_t last_event_ns;
+    HgfxInputEvent   events[HGFX_MAX_EVENTS];
+    uint32_t         ev_head;
+    uint32_t         ev_tail;
+} HgfxInputState;
+
+static inline void hgfx_input_push_event(HgfxInputState *st, const HgfxInputEvent *ev) {
+    uint32_t next = (st->ev_tail + 1u) % HGFX_MAX_EVENTS;
+    if (next == st->ev_head) {
+        st->ev_head = (st->ev_head + 1u) % HGFX_MAX_EVENTS; /* drop oldest */
+    }
+    st->events[st->ev_tail] = *ev;
+    st->ev_tail = next;
+}
+
+static inline int32_t hgfx_input_drain_mouse(
+    HgfxInputState *st, int64_t *raw_mouse_out, uint64_t raw_mouse_len)
+{
+    if (raw_mouse_out == NULL || raw_mouse_len < 6u) {
+        return HGFX_ERR_INVALID_ARG;
+    }
+    raw_mouse_out[0] = atomic_exchange_explicit(&st->dx_fp16, 0, memory_order_acq_rel);
+    raw_mouse_out[1] = atomic_exchange_explicit(&st->dy_fp16, 0, memory_order_acq_rel);
+    raw_mouse_out[2] = atomic_exchange_explicit(&st->wheel_x_fp16, 0, memory_order_acq_rel);
+    raw_mouse_out[3] = atomic_exchange_explicit(&st->wheel_y_fp16, 0, memory_order_acq_rel);
+    raw_mouse_out[4] = (int64_t)atomic_load_explicit(&st->buttons_mask, memory_order_acquire);
+    raw_mouse_out[5] = (int64_t)atomic_load_explicit(&st->last_event_ns, memory_order_acquire);
+    return HGFX_OK;
+}
+
+static inline int32_t hgfx_input_drain_events(
+    HgfxInputState *st, uint8_t *events_out, uint64_t events_cap)
+{
+    uint32_t max_ev = (uint32_t)(events_cap / sizeof(HgfxInputEvent));
+    uint32_t count = 0;
+    while (st->ev_head != st->ev_tail && count < max_ev) {
+        HgfxInputEvent ev = st->events[st->ev_head];
+        st->ev_head = (st->ev_head + 1u) % HGFX_MAX_EVENTS;
+        if (events_out != NULL) {
+            uint8_t *dst = events_out + (uint64_t)count * sizeof(HgfxInputEvent);
+            __builtin_memcpy(dst, &ev, sizeof(ev));
+        }
+        count++;
+    }
+    return (int32_t)count;
+}
+
+/* Platform windowing shim interface (Wayland on Linux, Cocoa on macOS) */
+typedef struct HgfxWindow HgfxWindow;
+
+HgfxWindow *hgfx_win_create(
+    uint32_t width, uint32_t height, uint32_t flags,
+    const char *title_utf8, HgfxInputState *input);
+void     hgfx_win_destroy(HgfxWindow *win);
+int32_t  hgfx_win_poll(HgfxWindow *win);
+int32_t  hgfx_win_set_fullscreen(HgfxWindow *win, uint32_t fullscreen);
+int32_t  hgfx_win_set_cursor_locked(HgfxWindow *win, uint32_t locked);
+void     hgfx_win_get_info(
+    HgfxWindow *win, uint32_t *pixel_w, uint32_t *pixel_h,
+    uint32_t *scale_x120, uint32_t *refresh_mhz, int *occluded, int *resized);
+
+#if defined(__linux__)
+struct wl_display;
+struct wl_surface;
+struct wl_display *hgfx_win_wayland_display(HgfxWindow *win);
+struct wl_surface *hgfx_win_wayland_surface(HgfxWindow *win);
+#elif defined(__APPLE__)
+void *hgfx_win_macos_metal_layer(HgfxWindow *win);
+int   hgfx_win_macos_is_occluded(HgfxWindow *win);
+int   hgfx_win_macos_in_live_resize(HgfxWindow *win);
+#endif
+
+/* Internal test helper (localized out of shipped FFI-3 libhgfx.a) */
+int32_t hgfx_internal_readback_buffer(
+    HgfxContext *ctx, HgfxBuffer *buf, uint64_t offset, void *dst, uint64_t size);
+uint32_t hgfx_internal_validation_error_count(HgfxContext *ctx);
+uint32_t hgfx_internal_pipeline_slot(HgfxPipeline *pso);
+
+#endif /* HGFX_INTERNAL_H */

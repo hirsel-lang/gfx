@@ -1,0 +1,103 @@
+// Foreign declarations for all 27 `hgfx_*` symbols (c/hgfx.h).
+//
+// Compiler 6379 upgrade notes:
+//   - L1 (system libraries): hirsel.hcfg will declare `system: Some(...)` for
+//     libvulkan/libwayland-client/libxkbcommon (Linux) and Metal/QuartzCore/Cocoa/GameController (macOS).
+//   - L2 (initial OS thread): lifecycle, windowing, poll_input, and frame_begin
+//     will carry `thread: Initial` once 6379 C1 lands.
+//   - FFI-5 typed loans (6379 C5): the 10 functions marked `[6379-C5]` below
+//     currently take `Bytes` / `mut Bytes` so this package checks on Hirsel 0.4.4,
+//     and upgrade directly to `List[u32]`, `List[f32]`, `mut List[u32]`,
+//     `mut List[i64]`, and `mut List[u64]` once typed slice loans land.
+// --- 1. Lifecycle & Windowing ---
+pub fn create(f: Foreign[gfx.Gfx], width: u32, height: u32, flags: u32, title_utf8: Bytes,
+    pso_cache: Bytes) -> Option[foreign.Ptr[gfx.ContextHandle]] waits
+
+pub fn destroy(f: Foreign[gfx.Gfx], take ctx: foreign.Ptr[gfx.ContextHandle]) -> i32 waits
+
+pub fn set_present_mode(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mode: u32) ->
+    i32 waits
+
+pub fn set_fullscreen(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], fullscreen: u32) ->
+    i32 waits
+
+pub fn set_cursor_locked(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], locked: u32) ->
+    i32 waits
+
+// [6379-C5] upgrades `mut out_u32: Bytes` -> `mut out_u32: List[u32]`
+pub fn get_surface_info(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    mut out_u32: Bytes) -> i32 waits
+
+// --- 2. Raw Input & Events ---
+// [6379-C5] upgrades `mut raw_mouse_out: Bytes` -> `mut raw_mouse_out: List[i64]`
+pub fn poll_input(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut events_out: Bytes,
+    mut raw_mouse_out: Bytes) -> i32 waits
+
+// [6379-C5] upgrades `mut raw_mouse_out: Bytes` -> `mut raw_mouse_out: List[i64]`
+pub fn drain_raw_mouse(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    mut raw_mouse_out: Bytes) -> i32 waits
+
+// --- 3. Pipeline Cache & Precompiled Shaders ---
+pub fn load_shader_library(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], blob: Bytes) ->
+    i32 waits
+
+// [6379-C5] upgrades `spec_u32: Bytes` -> `spec_u32: List[u32]`
+pub fn create_compute_pipeline(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    shader_or_entry: Bytes, spec_u32: Bytes, push_const_bytes: u32) -> Option[foreign.Ptr[
+    gfx.PipelineHandle]] waits
+
+// [6379-C5] upgrades `desc_u32: Bytes` -> `desc_u32: List[u32]`
+pub fn create_graphics_pipeline(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    vs_blob: Bytes, fs_blob: Bytes, desc_u32: Bytes) -> Option[foreign.Ptr[
+    gfx.PipelineHandle]] waits
+
+pub fn destroy_pipeline(f: Foreign[gfx.Gfx], take pso: foreign.Ptr[gfx.PipelineHandle]) -> i32 waits
+
+pub fn save_pso_cache(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut out: Bytes) ->
+    i64 waits
+
+// --- 4. Zero-Copy / ReBAR Buffers & Bindless Textures ---
+pub fn create_buffer(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], size_bytes: u64,
+    usage_flags: u32) -> Option[foreign.Ptr[gfx.BufferHandle]] waits
+
+pub fn destroy_buffer(f: Foreign[gfx.Gfx], take buf: foreign.Ptr[gfx.BufferHandle]) -> i32 waits
+
+pub fn buffer_bindless_id(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    buf: foreign.Ptr[gfx.BufferHandle]) -> u32 waits
+
+pub fn upload_u8(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], dst: foreign.Ptr[
+    gfx.BufferHandle], dst_off: u64, src: Bytes) -> i32 waits
+
+// [6379-C5] upgrades `src: Bytes` -> `src: List[u32]`
+pub fn upload_u32(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], dst: foreign.Ptr[
+    gfx.BufferHandle], dst_off: u64, src: Bytes) -> i32 waits
+
+// [6379-C5] upgrades `src: Bytes` -> `src: List[f32]`
+pub fn upload_f32(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], dst: foreign.Ptr[
+    gfx.BufferHandle], dst_off: u64, src: Bytes) -> i32 waits
+
+// [6379-C5] upgrades `desc_u32: Bytes` -> `desc_u32: List[u32]`
+pub fn create_texture(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], desc_u32: Bytes) ->
+    Option[foreign.Ptr[gfx.TextureHandle]] waits
+
+pub fn destroy_texture(f: Foreign[gfx.Gfx], take tex: foreign.Ptr[gfx.TextureHandle]) -> i32 waits
+
+pub fn texture_bindless_id(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    tex: foreign.Ptr[gfx.TextureHandle], mip_or_all: u32) -> u32 waits
+
+pub fn upload_texture_u8(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], dst: foreign.Ptr[
+    gfx.TextureHandle], mip: u32, layer: u32, src: Bytes) -> i32 waits
+
+// --- 5. Frame Loop, Single-Loan Command Stream & Late-Latching ---
+// [6379-C5] upgrades `mut timing_out: Bytes` -> `mut timing_out: List[u64]`
+pub fn frame_begin(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    mut timing_out: Bytes) -> i32 waits
+
+pub fn frame_encode(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], cmd_bytes: Bytes) ->
+    i32 waits
+
+// [6379-C5] upgrades `camera_f32: Bytes` -> `camera_f32: List[f32]`
+pub fn frame_latch_and_submit(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    camera_ubo: foreign.Ptr[gfx.BufferHandle], camera_off: u64, camera_f32: Bytes) -> i32 waits
+
+pub fn wait_idle(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle]) -> i32 waits

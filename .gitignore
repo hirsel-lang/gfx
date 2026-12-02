@@ -1,0 +1,8 @@
+build/
+*.o
+*.a
+*.air
+*.metallib
+*.hpack
+.hirsel/
+.hirsel-core/
