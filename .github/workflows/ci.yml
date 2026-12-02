@@ -29,7 +29,7 @@ jobs:
         run: |
           SLANG_VER="2026.23"
           SLANG_URL="https://github.com/shader-slang/slang/releases/download/v${SLANG_VER}/slang-${SLANG_VER}-linux-x86_64.tar.gz"
-          SLANG_SHA="4ae4dd4a045ed65e8cff7ab81dc9d1eee60674e927627b360276f21b155c8a81"
+          SLANG_SHA="04b9bb43ec35431dac1d2edf3579885cdc2275be10b5d4e5f9581274f9243331"
           curl -fLsS "$SLANG_URL" -o /tmp/slang.tar.gz
           echo "${SLANG_SHA}  /tmp/slang.tar.gz" | sha256sum -c -
           mkdir -p /tmp/slang
