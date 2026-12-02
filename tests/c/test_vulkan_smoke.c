@@ -103,11 +103,11 @@ static void test_cmd_decoder_round_trip(void) {
         g_cmd_count = 0;
         int32_t hrc = hgfx_cmd_decode(hbytes, hlen, record_opcode_visitor, NULL);
         assert(hrc == HGFX_OK);
-        assert(g_cmd_count == 17);
-        for (uint16_t i = 0; i < 17u; ++i) {
+        assert(g_cmd_count == 18);
+        for (uint16_t i = 0; i < 18u; ++i) {
             assert(g_seen_opcodes[i] == (uint16_t)(i + 1u));
         }
-        printf("  cross-language Hirsel->C command stream verified (%zu bytes, 17 opcodes OK)\n", hlen);
+        printf("  cross-language Hirsel->C command stream verified (%zu bytes, 18 opcodes OK)\n", hlen);
         free(hbytes);
     }
 

@@ -1,0 +1,67 @@
+// Prints, as lowercase hex, the command stream law_command_stream_round_trip_all_opcodes
+// encodes: one packet of each of the 18 opcodes, in opcode order. tools/cmd-stream.sh builds
+// it beside gfx.hirsel and cmd.hirsel, and the C smoke test decodes its bytes
+// (HGFX_HIRSEL_CMD_BIN).
+const DIGITS: Inline[char, 16] =['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c',
+    'd', 'e', 'f']
+
+pub fn main(out: Stdout) -> Result[(), Exit] waits {
+    let mut enc = cmd.new_encoder(512)
+    cmd.barrier(mut enc, cmd.BARRIER_COMPUTE_TO_DRAW, 1, 2, 3, 4)
+    cmd.copy_buffer(mut enc, 1, 2, 64, 128, 256)
+    cmd.fill_zero(mut enc, 3, 16, 64)
+    cmd.bind_compute(mut enc, 7)
+    let mut pc_data: Bytes = list.new()
+    list.push(mut pc_data, 10)
+    list.push(mut pc_data, 20)
+    list.push(mut pc_data, 30)
+    list.push(mut pc_data, 40)
+    list.push(mut pc_data, 50)
+    if let Error(_) = cmd.push_const(mut enc, cmd.STAGE_COMPUTE, 4, pc_data) {
+        return Error(Exit(status: 1))
+    }
+    cmd.dispatch(mut enc, 8, 4, 2)
+    cmd.dispatch_indirect(mut enc, 9, 32)
+    let rflags = cmd.pack_render_flags(
+        cmd.LOAD_CLEAR,
+        cmd.STORE_RESOLVE,
+        cmd.LOAD_CLEAR,
+        cmd.STORE_DONT_CARE,
+        4,
+    )
+    cmd.begin_render(mut enc, 11, 12, 13, rflags, 0.25, 0.5, 0.75, 1.0, 1.0, 1280, 720)
+    cmd.set_dynamic_state(
+        mut enc,
+        cmd.DYN_VIEWPORT | cmd.DYN_SCISSOR | cmd.DYN_CULL_MODE,
+        0.0,
+        0.0,
+        1280.0,
+        720.0,
+        10,
+        20,
+        640,
+        360,
+        2,
+        0.5,
+    )
+    cmd.bind_graphics(mut enc, 14)
+    cmd.bind_index(mut enc, 15, 64, cmd.INDEX_U16)
+    cmd.draw_indexed(mut enc, 6, 64, 0, -2, 128)
+    cmd.draw_indexed_indirect(mut enc, 16, 40, 1, 20)
+    cmd.draw_indexed_indirect_count(mut enc, 16, 40, 17, 256, 8, 20)
+    cmd.end_render(mut enc)
+    cmd.timestamp(mut enc, 5)
+    cmd.copy_texture_to_buffer(mut enc, 12, 18, 1, 1024, 64, 64)
+    cmd.draw_sdf_decals(mut enc, 4, 19, 20, 21, 0, 15, 2, 16, -2.0, -1.5, 0)
+    let wire = cmd.finish(take enc)
+    let mut text = string.new()
+    for b in wire {
+        string.push_char(mut text, DIGITS[int.widen(b >> 4)])
+        string.push_char(mut text, DIGITS[int.widen(b & 15)])
+    }
+    string.push(mut text, "\n")
+    match stdout.write(out, text) {
+        Ok(()) => Ok(()),
+        Error(_) => Error(Exit(status: 1)),
+    }
+}

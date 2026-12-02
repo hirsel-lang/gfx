@@ -15,10 +15,10 @@
 /*
  * macOS Metal 3 smoke test:
  *   1. Verifies compile & link against libhgfx.a + Apple frameworks.
- *   2. Verifies 17-opcode command-stream round-trip.
+ *   2. Verifies 18-opcode command-stream round-trip.
  *   3. If a Metal device exists on the runner (MTLCreateSystemDefaultDevice != nil),
  *      runs headless Metal offscreen Quad8 vs CPU rasterizer + A6 late-latch proof.
- *      If the CI runner has no Metal GPU, reports that explicitly and exits 0.
+ *      If the CI runner has no Metal GPU, the test fails: a run without a device proves nothing.
  */
 
 static int g_cmd_count = 0;
@@ -75,9 +75,9 @@ int main(int argc, char **argv) {
 
         id<MTLDevice> probe = MTLCreateSystemDefaultDevice();
         if (!probe) {
-            printf("[darwin] No Metal GPU device available on this runner (virtualized CI); "
-                   "compile/link + FFI-3 + command-stream checks PASSED.\n");
-            return 0;
+            fprintf(stderr, "[darwin] FAIL: no Metal GPU device on this runner; the device "
+                    "tests did not run.\n");
+            return 1;
         }
         printf("[darwin] Metal device found: %s (unified=%d)\n",
                [[probe name] UTF8String], (int)[probe hasUnifiedMemory]);

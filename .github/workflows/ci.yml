@@ -5,7 +5,28 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  HIRSEL_VERSION: v0.4.2-pre
+  HIRSEL_TARGET_ARCHIVE: hirsel-v0.4.2-pre-x86_64-unknown-linux-gnu.tar.gz
+  HIRSEL_TARGET_ARCHIVE_SHA256: 13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272
+
 jobs:
+  laws:
+    name: Hirsel package laws
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Hirsel toolchain
+        run: tools/install-hirsel
+      - name: Run the package laws
+        run: hirsel test . --locked --rerun --test-timeout 300 -j 2
+
   linux:
     name: Linux Vulkan 1.3 + Slang + FFI-3
     runs-on: ubuntu-24.04
@@ -24,6 +45,15 @@ jobs:
             libxkbcommon-dev \
             lld \
             llvm
+
+      - name: Install the pinned Hirsel toolchain
+        run: tools/install-hirsel
+
+      - name: Encode the Hirsel command stream for the C decoder
+        run: |
+          mkdir -p "$RUNNER_TEMP/gfx"
+          tools/cmd-stream.sh hirsel "$RUNNER_TEMP/gfx/hirsel_cmd.bin"
+          printf 'HGFX_HIRSEL_CMD_BIN=%s\n' "$RUNNER_TEMP/gfx/hirsel_cmd.bin" >> "$GITHUB_ENV"
 
       - name: Install pinned slangc 2026.23
         run: |
