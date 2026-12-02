@@ -94,29 +94,17 @@ static void test_cmd_decoder_round_trip(void) {
     uint8_t bad[8] = { 99, 0, 8, 0, 0, 0, 0, 0 };
     assert(hgfx_cmd_decode(bad, sizeof(bad), record_opcode_visitor, NULL) == HGFX_ERR_INVALID_CMD);
 
-    /* Optional cross-language Hirsel encoder golden stream verification */
-    const char *hirsel_bin = getenv("HGFX_HIRSEL_CMD_BIN");
-    if (hirsel_bin && hirsel_bin[0] != '\0') {
-        size_t hlen = 0;
-        uint8_t *hbytes = oracle_read_file(hirsel_bin, &hlen);
-        assert(hbytes != NULL && hlen > 0);
-        g_cmd_count = 0;
-        int32_t hrc = hgfx_cmd_decode(hbytes, hlen, record_opcode_visitor, NULL);
-        assert(hrc == HGFX_OK);
-        assert(g_cmd_count == 18);
-        for (uint16_t i = 0; i < 18u; ++i) {
-            assert(g_seen_opcodes[i] == (uint16_t)(i + 1u));
-        }
-        printf("  cross-language Hirsel->C command stream verified (%zu bytes, 18 opcodes OK)\n", hlen);
-        free(hbytes);
-    }
-
     cmd_free(&cb);
     printf("  PASS\n");
 }
 
 int main(int argc, char **argv) {
-    const char *shader_dir = (argc > 1) ? argv[1] : "shaders/out";
+    if (argc != 3) {
+        fprintf(stderr, "usage: %s SHADER_DIR UI_FRAME_DIR\n", argv[0]);
+        return 2;
+    }
+    const char *shader_dir = argv[1];
+    const char *ui_dir = argv[2];
     char path[512];
 
     printf("=== hirsel.ai/gfx Linux Vulkan 1.3 Headless Smoke Suite ===\n");
@@ -157,21 +145,21 @@ int main(int argc, char **argv) {
 
     uint32_t g1x_desc[8] = {
         2u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 1u,
-        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 32u, 0u, 0u
+        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 40u, 0u, 0u
     };
     HgfxPipeline *pso_vox_1x = hgfx_create_graphics_pipeline(ctx, vs_spv, vs_len, fs_spv, fs_len, g1x_desc, 8u);
     assert(pso_vox_1x != NULL);
 
     uint32_t g4x_desc[8] = {
         3u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 4u,
-        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE | HGFX_PSO_ALPHA_TO_COVERAGE, 32u, 0u, 0u
+        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE | HGFX_PSO_ALPHA_TO_COVERAGE, 40u, 0u, 0u
     };
     HgfxPipeline *pso_vox_4x = hgfx_create_graphics_pipeline(ctx, vs_spv, vs_len, fs_cut_spv, fs_cut_len, g4x_desc, 8u);
     assert(pso_vox_4x != NULL);
 
     uint32_t g4x_op_desc[8] = {
         4u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 4u,
-        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 32u, 0u, 0u
+        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 40u, 0u, 0u
     };
     HgfxPipeline *pso_vox_4x_op = hgfx_create_graphics_pipeline(ctx, vs_spv, vs_len, fs_spv, fs_len, g4x_op_desc, 8u);
     assert(pso_vox_4x_op != NULL);
@@ -196,7 +184,9 @@ int main(int argc, char **argv) {
     HgfxBuffer *buf_ind  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_INDIRECT | HGFX_USAGE_HOST_RING);
     HgfxBuffer *buf_cam  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_UNIFORM | HGFX_USAGE_HOST_RING);
     HgfxBuffer *buf_rb   = hgfx_create_buffer(ctx, W * H * 4u, HGFX_USAGE_READBACK);
-    assert(buf_idx && buf_quad && buf_blk && buf_cull && buf_vis && buf_ind && buf_cam && buf_rb);
+    HgfxBuffer *buf_pal  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+    assert(buf_idx && buf_quad && buf_blk && buf_cull && buf_vis && buf_ind && buf_cam && buf_rb && buf_pal);
+    assert(hgfx_upload_u32(ctx, buf_pal, 0u, oracle_palette, ORACLE_PALETTE_LEN) == HGFX_OK);
 
     uint16_t quad_indices[6] = { 0u, 1u, 2u, 0u, 2u, 3u };
     assert(hgfx_upload_u8(ctx, buf_idx, 0u, (const uint8_t *)quad_indices, sizeof(quad_indices)) == HGFX_OK);
@@ -249,6 +239,7 @@ int main(int argc, char **argv) {
     uint32_t id_ind  = hgfx_buffer_bindless_id(ctx, buf_ind);
     uint32_t id_cam  = hgfx_buffer_bindless_id(ctx, buf_cam);
     uint32_t id_rb   = hgfx_buffer_bindless_id(ctx, buf_rb);
+    uint32_t id_pal  = hgfx_buffer_bindless_id(ctx, buf_pal);
     uint32_t id_c1x  = hgfx_texture_bindless_id(ctx, tex_c1x, 0u);
     uint32_t id_d1x  = hgfx_texture_bindless_id(ctx, tex_d1x, 0u);
     uint32_t id_c4x  = hgfx_texture_bindless_id(ctx, tex_c4x, 0u);
@@ -281,7 +272,7 @@ int main(int argc, char **argv) {
                      clear_col, 1.0f, (uint16_t)W, (uint16_t)H);
     cmd_set_viewport_scissor(&cb, W, H);
     cmd_bind_graphics(&cb, 2u);
-    OracleVoxelPush vpush = { id_vis, id_quad, id_cam, 0u, { sun_dir[0], sun_dir[1], sun_dir[2] }, ambient };
+    OracleVoxelPush vpush = { id_vis, id_quad, id_cam, 0u, { sun_dir[0], sun_dir[1], sun_dir[2] }, ambient, id_pal, 1.0f };
     cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &vpush, sizeof(vpush));
     cmd_bind_index(&cb, id_idx, 0u, HGFX_INDEX_U16);
     cmd_draw_indexed_indirect(&cb, id_ind, 0u, 1u, 20u);
@@ -298,7 +289,7 @@ int main(int argc, char **argv) {
     assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
 
     int32_t zero_origin[3] = { 0, 0, 0 };
-    oracle_rasterize_quads(quads, 3u, zero_origin, vp_a, sun_dir, ambient, clear_col, W, H, cpu_px);
+    oracle_rasterize_quads(quads, 3u, zero_origin, vp_a, sun_dir, ambient, oracle_palette, 1.0f, clear_col, W, H, cpu_px);
 
     uint32_t max_diff = 0u;
     uint32_t mismatched = 0u;
@@ -377,7 +368,7 @@ int main(int argc, char **argv) {
     assert(hgfx_wait_idle(ctx) == HGFX_OK);
 
     assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
-    oracle_rasterize_quads(quads, 3u, zero_origin, vp_right, sun_dir, ambient, clear_col, W, H, cpu_px);
+    oracle_rasterize_quads(quads, 3u, zero_origin, vp_right, sun_dir, ambient, oracle_palette, 1.0f, clear_col, W, H, cpu_px);
 
     uint32_t latch_mismatches = 0u;
     uint32_t left_lit = 0u, right_lit = 0u;
@@ -478,7 +469,7 @@ int main(int argc, char **argv) {
     uint8_t *cls_mask = (uint8_t *)malloc(W * H);
     oracle_rasterize_quads_and_sdf_decals(
         quads, 3u, zero_origin, decals, 3u, sdf_atlas, ATLAS_SZ, -4.0f,
-        vp_a, sun_dir, ambient, clear_col, W, H, cpu_px, cls_mask);
+        vp_a, sun_dir, ambient, oracle_palette, 1.0f, clear_col, W, H, cpu_px, cls_mask);
 
     uint32_t decal_interior_ok = 0u, surface_exterior_ok = 0u, interior_mismatches = 0u, edge_pixels = 0u;
     for (uint32_t i = 0; i < W * H; ++i) {
@@ -525,7 +516,7 @@ int main(int argc, char **argv) {
     assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
 
     /* With wrong (+4.0) depth bias sign, coplanar decals must fail depth test and match plain Quad8 */
-    oracle_rasterize_quads(quads, 3u, zero_origin, vp_a, sun_dir, ambient, clear_col, W, H, cpu_px);
+    oracle_rasterize_quads(quads, 3u, zero_origin, vp_a, sun_dir, ambient, oracle_palette, 1.0f, clear_col, W, H, cpu_px);
     uint32_t wrong_sign_leaks = 0u;
     for (uint32_t i = 0; i < W * H; ++i) {
         if (cls_mask[i] == 1u) {
@@ -547,6 +538,334 @@ int main(int argc, char **argv) {
     hgfx_destroy_pipeline(pso_vox_4x_op);
     hgfx_destroy_pipeline(pso_decal);
 
+    /* Test 7: ui_im frame through shaders/ui_im.slang. tools/ui-frame.sh writes a real
+     * hirsel.ai/ui_im frame (draw.pack_draw_list) and its bitmap atlas; the frame is drawn
+     * command by command and every pixel is checked against the widget's hand-derived image
+     * (tools/ui_frame/ui_frame.hirsel lists it). A wrong vertex stride moves or garbles the
+     * quads; a wrong flags decode turns the SDF step at texel 8 into a ramp. */
+    printf("[test 7] ui_im frame vertex layout through the UI shader...\n");
+    {
+        const uint32_t UW = 48u, UH = 16u;
+        char ui_path[512];
+        size_t frame_len = 0, atlas_len = 0;
+        snprintf(ui_path, sizeof(ui_path), "%s/ui_frame.bin", ui_dir);
+        uint8_t *frame = oracle_read_file(ui_path, &frame_len);
+        snprintf(ui_path, sizeof(ui_path), "%s/bitmap_atlas.bin", ui_dir);
+        uint8_t *atlas = oracle_read_file(ui_path, &atlas_len);
+        assert(frame && atlas && atlas_len == 128u * 64u * 4u && frame_len >= 32u);
+        uint32_t hdr[6];
+        memcpy(hdr, frame, sizeof(hdr));
+        const uint32_t nv = hdr[3], ni = hdr[4], nc = hdr[5];
+        assert(frame_len == 32u + nv * 24u + ni * 4u + nc * 32u);
+        const uint8_t *verts = frame + 32u;
+        const uint8_t *idx = verts + nv * 24u;
+        const uint8_t *cmds = idx + ni * 4u;
+
+        size_t uvs_len = 0, ufs_len = 0;
+        snprintf(path, sizeof(path), "%s/ui_vs.spv", shader_dir);
+        uint8_t *uvs = oracle_read_file(path, &uvs_len);
+        snprintf(path, sizeof(path), "%s/ui_fs.spv", shader_dir);
+        uint8_t *ufs = oracle_read_file(path, &ufs_len);
+        assert(uvs && ufs);
+        uint32_t ui_desc[8] = { 6u, HGFX_FORMAT_RGBA8_UNORM, 0u, 1u, HGFX_PSO_BLEND_ENABLE, 20u, 0u, 0u };
+        HgfxPipeline *pso_ui = hgfx_create_graphics_pipeline(ctx, uvs, uvs_len, ufs, ufs_len, ui_desc, 8u);
+        assert(pso_ui != NULL);
+        free(uvs); free(ufs);
+
+        /* ui_im texture ids: 0 = white pixel, 1 = bitmap atlas, 2 = 16x1 distance ramp i*17 */
+        uint8_t white[4] = { 255u, 255u, 255u, 255u };
+        uint8_t ramp[16 * 4];
+        for (uint32_t i = 0; i < 16u; ++i) {
+            ramp[i * 4 + 0] = ramp[i * 4 + 1] = ramp[i * 4 + 2] = (uint8_t)(i * 17u);
+            ramp[i * 4 + 3] = 255u;
+        }
+        uint32_t td_white[7] = { 1u, 1u, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_SAMPLED, 1u };
+        uint32_t td_bitmap[7] = { 128u, 64u, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_SAMPLED, 1u };
+        uint32_t td_ramp[7] = { 16u, 1u, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_SAMPLED, 1u };
+        uint32_t td_ui_rt[7] = { UW, UH, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_RT | HGFX_TEX_TRANSFER_SRC, 1u };
+        HgfxTexture *ui_tex[3] = {
+            hgfx_create_texture(ctx, td_white, 7u),
+            hgfx_create_texture(ctx, td_bitmap, 7u),
+            hgfx_create_texture(ctx, td_ramp, 7u),
+        };
+        HgfxTexture *ui_rt = hgfx_create_texture(ctx, td_ui_rt, 7u);
+        assert(ui_tex[0] && ui_tex[1] && ui_tex[2] && ui_rt);
+        assert(hgfx_upload_texture_u8(ctx, ui_tex[0], 0u, 0u, white, sizeof(white)) == HGFX_OK);
+        assert(hgfx_upload_texture_u8(ctx, ui_tex[1], 0u, 0u, atlas, atlas_len) == HGFX_OK);
+        assert(hgfx_upload_texture_u8(ctx, ui_tex[2], 0u, 0u, ramp, sizeof(ramp)) == HGFX_OK);
+        /* Nearest for the bitmap atlas, linear elsewhere (ramp texel centers land on pixel centers) */
+        const uint32_t ui_sampler[3] = { 0u, 1u, 0u };
+
+        HgfxBuffer *ui_vb = hgfx_create_buffer(ctx, 4096u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+        HgfxBuffer *ui_ib = hgfx_create_buffer(ctx, 4096u, HGFX_USAGE_INDEX | HGFX_USAGE_HOST_RING);
+        HgfxBuffer *ui_rb = hgfx_create_buffer(ctx, UW * UH * 4u, HGFX_USAGE_READBACK);
+        assert(ui_vb && ui_ib && ui_rb && nv * 24u <= 4096u && ni * 4u <= 4096u);
+        assert(hgfx_upload_u8(ctx, ui_vb, 0u, verts, nv * 24u) == HGFX_OK);
+        assert(hgfx_upload_u8(ctx, ui_ib, 0u, idx, ni * 4u) == HGFX_OK);
+
+        const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+        cmd_reset(&cb);
+        cmd_begin_render(&cb, hgfx_texture_bindless_id(ctx, ui_rt, 0u), HGFX_TEX_ID_NONE, HGFX_TEX_ID_NONE,
+                         hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, HGFX_LOAD_DONT_CARE, HGFX_STORE_DONT_CARE, 1u),
+                         black, 1.0f, (uint16_t)UW, (uint16_t)UH);
+        cmd_set_viewport_scissor(&cb, UW, UH);
+        cmd_bind_graphics(&cb, 6u);
+        cmd_bind_index(&cb, hgfx_buffer_bindless_id(ctx, ui_ib), 0u, HGFX_INDEX_U32);
+        for (uint32_t c = 0; c < nc; ++c) {
+            uint32_t rec[4];
+            memcpy(rec, cmds + c * 32u, sizeof(rec));
+            assert(rec[2] < 3u);
+            struct { uint32_t vb, tex, sampler; float inv_w, inv_h; } upush = {
+                hgfx_buffer_bindless_id(ctx, ui_vb), hgfx_texture_bindless_id(ctx, ui_tex[rec[2]], 0u),
+                ui_sampler[rec[2]], 1.0f / (float)UW, 1.0f / (float)UH };
+            cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &upush, sizeof(upush));
+            cmd_draw_indexed(&cb, rec[1], 1u, rec[0], 0, 0u);
+        }
+        cmd_end_render(&cb);
+        cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+        cmd_copy_tex_to_buf(&cb, hgfx_texture_bindless_id(ctx, ui_rt, 0u), hgfx_buffer_bindless_id(ctx, ui_rb), 0u, UW, UH);
+        assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+        assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_a, 16u) == HGFX_OK);
+        assert(hgfx_wait_idle(ctx) == HGFX_OK);
+        uint8_t ui_px[48 * 16 * 4];
+        assert(hgfx_internal_readback_buffer(ctx, ui_rb, 0u, ui_px, sizeof(ui_px)) == HGFX_OK);
+
+        /* Hand-derived image: red rect [1,7)x[1,7); '|' (font8x8 0x0018181800181818: columns
+         * 3 and 4, rows 0-2 and 4-6) at (8, 4) in green; SDF quad [16,32)x[0,16) samples ramp
+         * texel x-16 = (x-16)/15, px_range 64 gives w = 1/128, so texels 0-7 are clear and 8-15
+         * are white. Everything else stays the black clear color. */
+        uint32_t ui_bad = 0u;
+        for (uint32_t y = 0; y < UH; ++y) {
+            for (uint32_t x = 0; x < UW; ++x) {
+                uint8_t want[3] = { 0u, 0u, 0u };
+                if (x >= 1u && x < 7u && y >= 1u && y < 7u) {
+                    want[0] = 200u; want[1] = 40u; want[2] = 20u;
+                } else if (x >= 8u && x < 16u && y >= 4u && y < 12u) {
+                    uint32_t gx = x - 8u, gy = y - 4u;
+                    if ((gx == 3u || gx == 4u) && gy != 3u && gy != 7u) {
+                        want[0] = 40u; want[1] = 220u; want[2] = 90u;
+                    }
+                } else if (x >= 24u && x < 32u) {
+                    want[0] = want[1] = want[2] = 255u;
+                }
+                const uint8_t *got = ui_px + (y * UW + x) * 4u;
+                for (uint32_t ch = 0; ch < 3u; ++ch) {
+                    if (abs((int)got[ch] - (int)want[ch]) > 2) {
+                        if (ui_bad < 8u) {
+                            printf("  pixel (%u,%u) = (%u,%u,%u), want (%u,%u,%u)\n", x, y,
+                                   got[0], got[1], got[2], want[0], want[1], want[2]);
+                        }
+                        ui_bad++;
+                        break;
+                    }
+                }
+            }
+        }
+        printf("  ui pixels off the hand-derived image: %u of %u\n", ui_bad, UW * UH);
+        assert(ui_bad == 0u);
+        printf("  PASS\n");
+
+        free(frame); free(atlas);
+        hgfx_destroy_buffer(ui_vb); hgfx_destroy_buffer(ui_ib); hgfx_destroy_buffer(ui_rb);
+        for (uint32_t i = 0; i < 3u; ++i) hgfx_destroy_texture(ui_tex[i]);
+        hgfx_destroy_texture(ui_rt);
+        hgfx_destroy_pipeline(pso_ui);
+    }
+
+    /* Test 8: voxel size and palette. Two hand-packed Quad8 faces, drawn at voxel_size 0.5
+     * with a caller palette, seen from above through a hand-written top-down projection
+     * (world x -> column 16x, world z -> row 16z, depth 1 - y/10). Expected pixels come from
+     * the Quad8 layout alone: +Y corners are (x+u, y+1, z+v) and -Y corners (x+u, y, z+h-v)
+     * with u along x and v along z, all scaled by voxel_size.
+     *   +Y: x1 y3 z2 w3 h2 mat 9  -> world x [0.5,2.0) z [1.0,2.0) -> cols [8,32)  rows [16,32)
+     *       sun (0,1,0), ambient 0.35, sky 15, AO 3 -> light 1.0 -> palette[9] = (30,144,200)
+     *   -Y: x5 y1 z0 w2 h3 mat 10 -> world x [2.5,3.5) z [0.0,1.5) -> cols [40,56) rows [0,24)
+     *       ndotl 0 -> light 0.35 -> 0.35 * palette[10] (200,100,40) = (70,35,14) */
+    printf("[test 8] voxel_size 0.5 + caller palette vs hand-derived ±Y quads...\n");
+    {
+        const uint32_t quads8[4] = {
+            0x00110861u, 0x00F009FFu, /* +Y: x=1 y=3 z=2 w_m1=2 h_m1=1 dir=0 | AO 3333, mat 9, sky 15 */
+            0x02208025u, 0x00F00AFFu, /* -Y: x=5 y=1 z=0 w_m1=1 h_m1=2 dir=1 | AO 3333, mat 10, sky 15 */
+        };
+        uint32_t pal16[16] = {0};
+        pal16[9]  = 0xFFC8901Eu; /* (30, 144, 200) */
+        pal16[10] = 0xFF2864C8u; /* (200, 100, 40) */
+        const uint32_t vis_blk[8] = { 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u }; /* quad_offset, quad_count, chunk 0,0,0 */
+        HgfxBuffer *v_quads = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+        HgfxBuffer *v_pal   = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+        HgfxBuffer *v_vis   = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+        assert(v_quads && v_pal && v_vis);
+        assert(hgfx_upload_u32(ctx, v_quads, 0u, quads8, 4u) == HGFX_OK);
+        assert(hgfx_upload_u32(ctx, v_pal, 0u, pal16, 16u) == HGFX_OK);
+        assert(hgfx_upload_u32(ctx, v_vis, 0u, vis_blk, 8u) == HGFX_OK);
+
+        float vp_top[16] = {0};
+        vp_top[0] = 0.5f;  vp_top[12] = -1.0f;  /* clip.x = x/2 - 1 */
+        vp_top[9] = -0.5f; vp_top[13] = 1.0f;   /* clip.y = 1 - z/2 */
+        vp_top[6] = -0.1f; vp_top[14] = 1.0f;   /* clip.z = 1 - y/10 */
+        vp_top[15] = 1.0f;
+        const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        OracleVoxelPush tpush = { hgfx_buffer_bindless_id(ctx, v_vis), hgfx_buffer_bindless_id(ctx, v_quads),
+                                  id_cam, 0u, { 0.0f, 1.0f, 0.0f }, 0.35f,
+                                  hgfx_buffer_bindless_id(ctx, v_pal), 0.5f };
+        assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+        cmd_reset(&cb);
+        cmd_begin_render(&cb, id_c1x, HGFX_TEX_ID_NONE, id_d1x,
+                         hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 1u),
+                         black, 1.0f, (uint16_t)W, (uint16_t)H);
+        cmd_set_viewport_scissor(&cb, W, H);
+        cmd_bind_graphics(&cb, 2u);
+        cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &tpush, sizeof(tpush));
+        cmd_bind_index(&cb, id_idx, 0u, HGFX_INDEX_U16);
+        cmd_draw_indexed(&cb, 6u, 64u, 0u, 0, 0u); /* one 64-quad page */
+        cmd_end_render(&cb);
+        cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+        cmd_copy_tex_to_buf(&cb, id_c1x, id_rb, 0u, W, H);
+        assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+        assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_top, 16u) == HGFX_OK);
+        assert(hgfx_wait_idle(ctx) == HGFX_OK);
+        assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
+
+        uint32_t v_bad = 0u;
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                uint8_t want[3] = { 0u, 0u, 0u };
+                if (x >= 8u && x < 32u && y >= 16u && y < 32u) {
+                    want[0] = 30u; want[1] = 144u; want[2] = 200u;
+                } else if (x >= 40u && x < 56u && y < 24u) {
+                    want[0] = 70u; want[1] = 35u; want[2] = 14u;
+                }
+                const uint8_t *got = gpu_px + (y * W + x) * 4u;
+                for (uint32_t ch = 0; ch < 3u; ++ch) {
+                    if (abs((int)got[ch] - (int)want[ch]) > 2) {
+                        if (v_bad < 8u) {
+                            printf("  pixel (%u,%u) = (%u,%u,%u), want (%u,%u,%u)\n", x, y,
+                                   got[0], got[1], got[2], want[0], want[1], want[2]);
+                        }
+                        v_bad++;
+                        break;
+                    }
+                }
+            }
+        }
+        printf("  voxel pixels off the hand-derived image: %u of %u\n", v_bad, W * H);
+        assert(v_bad == 0u);
+        printf("  PASS\n");
+        hgfx_destroy_buffer(v_quads); hgfx_destroy_buffer(v_pal); hgfx_destroy_buffer(v_vis);
+    }
+
+    /* Test 9: instanced mesh through shaders/mesh_instanced.slang (docs/layouts.md#mesh). One
+     * tilted quad, corners p(u,v) = (u, v, v), face normal (0, 1, -1)/sqrt2, drawn twice from
+     * one indexed draw with the test 8 top-down projection, sun (0,1,0), ambient 0.2, so
+     * light = 0.2 + 0.8 * n.y for the transformed face normal n.
+     *   instance 0: scale (2, 1, 0.5), translate (0.5, 1, 0.25) -> x [0.5,2.5] z [0.25,0.75]
+     *     -> cols [8,40) rows [4,12). The face becomes y = 2z, normal (0,1,-2)/sqrt5, n.y 0.4472
+     *     -> light 0.5578 * (200,100,50) = (112,56,28). (Transforming n by M itself would give
+     *     (0,2,-1)/sqrt5 and light 0.9155.)
+     *   instance 1: mirror x, translate (3.5, 1, 1.5) -> x [2.5,3.5] z [1.5,2.5]
+     *     -> cols [40,56) rows [24,40). Mirroring keeps the outward normal (0,1,-1)/sqrt2,
+     *     n.y 0.7071 -> light 0.7657 * (40,180,240) = (31,138,184). (An unsigned cofactor
+     *     would flip it to n.y < 0 and light 0.2.) */
+    printf("[test 9] instanced mesh: per-instance affine + color, flat face normals...\n");
+    {
+        size_t mvs_len = 0, mfs_len = 0;
+        snprintf(path, sizeof(path), "%s/mesh_vs.spv", shader_dir);
+        uint8_t *mvs = oracle_read_file(path, &mvs_len);
+        snprintf(path, sizeof(path), "%s/mesh_fs.spv", shader_dir);
+        uint8_t *mfs = oracle_read_file(path, &mfs_len);
+        assert(mvs && mfs);
+        uint32_t mesh_desc[8] = {
+            7u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 1u,
+            HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 32u, 0u, 0u
+        };
+        HgfxPipeline *pso_mesh = hgfx_create_graphics_pipeline(ctx, mvs, mvs_len, mfs, mfs_len, mesh_desc, 8u);
+        assert(pso_mesh != NULL);
+        free(mvs); free(mfs);
+
+        const float s = 0.70710678f;
+        const float verts[24] = {
+            0.0f, 0.0f, 0.0f, 0.0f, s, -s,
+            1.0f, 0.0f, 0.0f, 0.0f, s, -s,
+            1.0f, 1.0f, 1.0f, 0.0f, s, -s,
+            0.0f, 1.0f, 1.0f, 0.0f, s, -s,
+        };
+        const uint16_t idx[6] = { 0u, 1u, 2u, 0u, 2u, 3u };
+        float inst[32] = {
+            2.0f, 0.0f, 0.0f, 0.5f,   0.0f, 1.0f, 0.0f, 1.0f,   0.0f, 0.0f, 0.5f, 0.25f,
+            0.0f, 0.0f, 0.0f, 0.0f,
+            -1.0f, 0.0f, 0.0f, 3.5f,  0.0f, 1.0f, 0.0f, 1.0f,   0.0f, 0.0f, 1.0f, 1.5f,
+            0.0f, 0.0f, 0.0f, 0.0f,
+        };
+        const uint32_t color0 = 0xFF3264C8u; /* (200, 100, 50) */
+        const uint32_t color1 = 0xFFF0B428u; /* (40, 180, 240) */
+        memcpy(&inst[12], &color0, 4u);
+        memcpy(&inst[28], &color1, 4u);
+        HgfxBuffer *m_vtx  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+        HgfxBuffer *m_inst = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+        HgfxBuffer *m_idx  = hgfx_create_buffer(ctx, 64u, HGFX_USAGE_INDEX | HGFX_USAGE_HOST_RING);
+        assert(m_vtx && m_inst && m_idx);
+        assert(hgfx_upload_f32(ctx, m_vtx, 0u, verts, 24u) == HGFX_OK);
+        assert(hgfx_upload_f32(ctx, m_inst, 0u, inst, 32u) == HGFX_OK);
+        assert(hgfx_upload_u8(ctx, m_idx, 0u, (const uint8_t *)idx, sizeof(idx)) == HGFX_OK);
+
+        struct { uint32_t vtx, inst, cam, cam_off; float sun[3]; float ambient; } mpush = {
+            hgfx_buffer_bindless_id(ctx, m_vtx), hgfx_buffer_bindless_id(ctx, m_inst), id_cam, 0u,
+            { 0.0f, 1.0f, 0.0f }, 0.2f
+        };
+        float vp_top[16] = {0};
+        vp_top[0] = 0.5f;  vp_top[12] = -1.0f;
+        vp_top[9] = -0.5f; vp_top[13] = 1.0f;
+        vp_top[6] = -0.1f; vp_top[14] = 1.0f;
+        vp_top[15] = 1.0f;
+        const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+        cmd_reset(&cb);
+        cmd_begin_render(&cb, id_c1x, HGFX_TEX_ID_NONE, id_d1x,
+                         hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 1u),
+                         black, 1.0f, (uint16_t)W, (uint16_t)H);
+        cmd_set_viewport_scissor(&cb, W, H);
+        cmd_bind_graphics(&cb, 7u);
+        cmd_push_const(&cb, HGFX_STAGE_VERTEX, 0u, &mpush, sizeof(mpush));
+        cmd_bind_index(&cb, hgfx_buffer_bindless_id(ctx, m_idx), 0u, HGFX_INDEX_U16);
+        cmd_draw_indexed(&cb, 6u, 2u, 0u, 0, 0u);
+        cmd_end_render(&cb);
+        cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+        cmd_copy_tex_to_buf(&cb, id_c1x, id_rb, 0u, W, H);
+        assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+        assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_top, 16u) == HGFX_OK);
+        assert(hgfx_wait_idle(ctx) == HGFX_OK);
+        assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
+
+        uint32_t m_bad = 0u;
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                uint8_t want[3] = { 0u, 0u, 0u };
+                if (x >= 8u && x < 40u && y >= 4u && y < 12u) {
+                    want[0] = 112u; want[1] = 56u; want[2] = 28u;
+                } else if (x >= 40u && x < 56u && y >= 24u && y < 40u) {
+                    want[0] = 31u; want[1] = 138u; want[2] = 184u;
+                }
+                const uint8_t *got = gpu_px + (y * W + x) * 4u;
+                for (uint32_t ch = 0; ch < 3u; ++ch) {
+                    if (abs((int)got[ch] - (int)want[ch]) > 2) {
+                        if (m_bad < 8u) {
+                            printf("  pixel (%u,%u) = (%u,%u,%u), want (%u,%u,%u)\n", x, y,
+                                   got[0], got[1], got[2], want[0], want[1], want[2]);
+                        }
+                        m_bad++;
+                        break;
+                    }
+                }
+            }
+        }
+        printf("  mesh pixels off the hand-derived image: %u of %u\n", m_bad, W * H);
+        assert(m_bad == 0u);
+        printf("  PASS\n");
+        hgfx_destroy_buffer(m_vtx); hgfx_destroy_buffer(m_inst); hgfx_destroy_buffer(m_idx);
+        hgfx_destroy_pipeline(pso_mesh);
+    }
+
     /* Verify ZERO Vulkan validation / SyncVal errors across entire run */
     uint32_t val_errs = hgfx_internal_validation_error_count(ctx);
     printf("[validation] VK_LAYER_KHRONOS_validation + SyncVal errors = %u\n", val_errs);
@@ -567,6 +886,7 @@ int main(int argc, char **argv) {
     hgfx_destroy_buffer(buf_ind);
     hgfx_destroy_buffer(buf_cam);
     hgfx_destroy_buffer(buf_rb);
+    hgfx_destroy_buffer(buf_pal);
     hgfx_destroy_pipeline(pso_cull);
     hgfx_destroy_pipeline(pso_vox_1x);
     hgfx_destroy_pipeline(pso_vox_4x);

@@ -49,11 +49,16 @@ jobs:
       - name: Install the pinned Hirsel toolchain
         run: tools/install-hirsel
 
-      - name: Encode the Hirsel command stream for the C decoder
+      - name: Hirsel command stream through the C decoder (docs/layouts.md)
         run: |
-          mkdir -p "$RUNNER_TEMP/gfx"
+          mkdir -p "$RUNNER_TEMP/gfx" build
           tools/cmd-stream.sh hirsel "$RUNNER_TEMP/gfx/hirsel_cmd.bin"
-          printf 'HGFX_HIRSEL_CMD_BIN=%s\n' "$RUNNER_TEMP/gfx/hirsel_cmd.bin" >> "$GITHUB_ENV"
+          cc -std=c11 -Wall -Wextra -Werror -Ic tests/c/test_cmd_stream.c c/hgfx_cmd.c \
+            -o build/test_cmd_stream
+          ./build/test_cmd_stream "$RUNNER_TEMP/gfx/hirsel_cmd.bin"
+
+      - name: Encode a ui_im frame for the UI shader smoke test
+        run: tools/ui-frame.sh hirsel "$RUNNER_TEMP/gfx/ui"
 
       - name: Install pinned slangc 2026.23
         run: |
@@ -79,7 +84,7 @@ jobs:
             -lvulkan -lwayland-client -lxkbcommon -lm -lpthread \
             -o build/test_vulkan_smoke
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
-            ./build/test_vulkan_smoke shaders/out
+            ./build/test_vulkan_smoke shaders/out "$RUNNER_TEMP/gfx/ui"
 
       - name: Run P4 Linux Vulkan benchmark
         run: |

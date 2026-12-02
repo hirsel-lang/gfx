@@ -19,14 +19,14 @@ compile_entry() {
         -stage "$stage" -entry "$entry" \
         -target spirv -profile spirv_1_6 \
         -fvk-use-scalar-layout -fvk-use-entrypoint-name \
-        -matrix-layout-column-major -O3 \
+        -matrix-layout-column-major -O3 -line-directive-mode none \
         -o "$OUT/${out_name}.spv"
 
     # Metal 3 MSL (runs on any host)
     "$SLANGC" "$DIR/$src" -I "$DIR" \
         -stage "$stage" -entry "$entry" \
         -target metal \
-        -matrix-layout-column-major -O3 \
+        -matrix-layout-column-major -O3 -line-directive-mode none \
         -o "$OUT/${out_name}.metal"
 }
 
@@ -38,6 +38,8 @@ compile_entry ui_im.slang         vertex   vs_ui           ui_vs
 compile_entry ui_im.slang         fragment fs_ui           ui_fs
 compile_entry sdf_decal.slang     vertex   vs_sdf_decal    sdf_decal_vs
 compile_entry sdf_decal.slang     fragment fs_sdf_decal    sdf_decal_fs
+compile_entry mesh_instanced.slang vertex  vs_mesh         mesh_vs
+compile_entry mesh_instanced.slang fragment fs_mesh        mesh_fs
 
 # Enforce the 4 Metal portability rules + A5 no-discard rule
 python3 "$DIR/check_metal_rules.py" "$DIR"

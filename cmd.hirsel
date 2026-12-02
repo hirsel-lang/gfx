@@ -83,23 +83,33 @@ pub type Encoder {
     buf: Bytes
 }
 
-pub type Packet = Barrier(flags: u32, src_stage: u32, dst_stage: u32, src_access: u32,
-    dst_access: u32) | CopyBuffer(src_buf: u32, dst_buf: u32, src_off: u64, dst_off: u64, size: u64)
-    | FillZero(dst_buf: u32, dst_off: u64, size: u64) | BindCompute(pso_id: u32) | PushConst(
-    stage_mask: u16, offset: u8, data: Bytes) | Dispatch(gx: u32, gy: u32, gz: u32)
-    | DispatchIndirect(buf_id: u32, offset: u64) | BeginRender(color_tex: u32, resolve_tex: u32,
-    depth_tex: u32, load_store_flags: u32, clear_r: f32, clear_g: f32, clear_b: f32, clear_a: f32,
-    clear_depth: f32, render_w: u16, render_h: u16) | SetDynamicState(state_mask: u32, vp_x: f32,
-    vp_y: f32, vp_w: f32, vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32,
-    cull_front_flags: u32, depth_bias_const: f32) | BindGraphics(pso_id: u32) | BindIndex(
-    buf_id: u32, offset: u64, index_type: u32) | DrawIndexed(index_count: u32, instance_count: u32,
-    first_index: u32, vertex_offset: i32, first_instance: u32) | DrawIndexedIndirect(buf_id: u32,
-    offset: u64, draw_count: u32, stride: u32) | DrawIndexedIndirectCount(draw_buf: u32,
-    draw_off: u64, count_buf: u32, max_draws: u32, count_off: u64, stride: u32) | EndRender
-    | Timestamp(query_slot: u32) | CopyTextureToBuffer(src_tex: u32, dst_buf: u32, mip_layer: u32,
-    dst_off: u64, width: u32, height: u32) | DrawSdfDecals(pso_id: u32, decal_buf_id: u32,
-    atlas_tex_id: u32, camera_ubo_id: u32, camera_ubo_off: u32, index_buf_id: u32, first_decal: u32,
-    decal_count: u32, depth_bias_const: f32, depth_bias_slope: f32, sampler_id: u32)
+pub type Packet =
+    Barrier(flags: u32, src_stage: u32, dst_stage: u32, src_access: u32, dst_access: u32)
+    | CopyBuffer(src_buf: u32, dst_buf: u32, src_off: u64, dst_off: u64, size: u64)
+    | FillZero(dst_buf: u32, dst_off: u64, size: u64)
+    | BindCompute(pso_id: u32)
+    | PushConst(stage_mask: u16, offset: u8, data: Bytes)
+    | Dispatch(gx: u32, gy: u32, gz: u32)
+    | DispatchIndirect(buf_id: u32, offset: u64)
+    | BeginRender(color_tex: u32, resolve_tex: u32, depth_tex: u32, load_store_flags: u32,
+        clear_r: f32, clear_g: f32, clear_b: f32, clear_a: f32, clear_depth: f32, render_w: u16,
+        render_h: u16)
+    | SetDynamicState(state_mask: u32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, sc_x: i32,
+        sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32, depth_bias_const: f32)
+    | BindGraphics(pso_id: u32)
+    | BindIndex(buf_id: u32, offset: u64, index_type: u32)
+    | DrawIndexed(index_count: u32, instance_count: u32, first_index: u32, vertex_offset: i32,
+        first_instance: u32)
+    | DrawIndexedIndirect(buf_id: u32, offset: u64, draw_count: u32, stride: u32)
+    | DrawIndexedIndirectCount(draw_buf: u32, draw_off: u64, count_buf: u32, max_draws: u32,
+        count_off: u64, stride: u32)
+    | EndRender
+    | Timestamp(query_slot: u32)
+    | CopyTextureToBuffer(src_tex: u32, dst_buf: u32, mip_layer: u32, dst_off: u64, width: u32,
+        height: u32)
+    | DrawSdfDecals(pso_id: u32, decal_buf_id: u32, atlas_tex_id: u32, camera_ubo_id: u32,
+        camera_ubo_off: u32, index_buf_id: u32, first_decal: u32, decal_count: u32,
+        depth_bias_const: f32, depth_bias_slope: f32, sampler_id: u32)
 
 pub fn pack_render_flags(color_load: u32, color_store: u32, depth_load: u32, depth_store: u32,
     sample_count: u32) -> u32 noalloc {
@@ -187,10 +197,10 @@ pub fn copy_buffer(mut enc: Encoder, src_buf: u32, dst_buf: u32, src_off: u64, d
     put_u16(mut enc.buf, 40)
     put_u32(mut enc.buf, src_buf)
     put_u32(mut enc.buf, dst_buf)
+    put_u32(mut enc.buf, 0)
     put_u64(mut enc.buf, src_off)
     put_u64(mut enc.buf, dst_off)
     put_u64(mut enc.buf, size)
-    put_u32(mut enc.buf, 0)
 }
 
 pub fn fill_zero(mut enc: Encoder, dst_buf: u32, dst_off: u64, size: u64) {
@@ -371,6 +381,31 @@ pub fn draw_sdf_decals(mut enc: Encoder, pso_id: u32, decal_buf_id: u32, atlas_t
     put_u32(mut enc.buf, sampler_id)
 }
 
+// One instanced draw of a static mesh through the mesh_instanced pipeline: binds `pso_id`, pushes
+// the 32-byte MeshPush (docs/layouts.md#mesh), binds the index buffer and draws `index_count`
+// indices for `instance_count` instances starting at `first_instance`.
+pub fn draw_mesh_instances(mut enc: Encoder, pso_id: u32, vertex_buf_id: u32, instance_buf_id: u32,
+    camera_ubo_buf_id: u32, camera_ubo_offset: u32, index_buf_id: u32, index_offset: u64,
+    index_type: u32, index_count: u32, instance_count: u32, first_instance: u32, sun_x: f32,
+    sun_y: f32, sun_z: f32, ambient: f32) {
+    bind_graphics(mut enc, pso_id)
+    put_u16(mut enc.buf, OP_PUSH_CONST)
+    put_u16(mut enc.buf, 40)
+    put_u16(mut enc.buf, STAGE_VERTEX)
+    list.push(mut enc.buf, 0)
+    list.push(mut enc.buf, 32)
+    put_u32(mut enc.buf, vertex_buf_id)
+    put_u32(mut enc.buf, instance_buf_id)
+    put_u32(mut enc.buf, camera_ubo_buf_id)
+    put_u32(mut enc.buf, camera_ubo_offset)
+    put_f32(mut enc.buf, sun_x)
+    put_f32(mut enc.buf, sun_y)
+    put_f32(mut enc.buf, sun_z)
+    put_f32(mut enc.buf, ambient)
+    bind_index(mut enc, index_buf_id, index_offset, index_type)
+    draw_indexed(mut enc, index_count, instance_count, 0, 0, first_instance)
+}
+
 pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
     let total = list.len(stream)
     let mut off: u64 = 0
@@ -402,9 +437,9 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
             list.push(mut out, CopyBuffer(
                 src_buf: get_u32(stream, off + 4),
                 dst_buf: get_u32(stream, off + 8),
-                src_off: get_u64(stream, off + 12),
-                dst_off: get_u64(stream, off + 20),
-                size: get_u64(stream, off + 28),
+                src_off: get_u64(stream, off + 16),
+                dst_off: get_u64(stream, off + 24),
+                size: get_u64(stream, off + 32),
             ))
         } else if op == OP_FILL_ZERO {
             if sz != 24 {

@@ -118,7 +118,7 @@ enum {
  *   [3] sample_count (1 or 4)
  *   [4] flags: bit0=blend_enable, bit1=depth_test, bit2=depth_write,
  *              bit3=alpha_to_coverage (A5 cutouts), bit4=reverse_z (GEQ else LEQ),
- *              bit5=cull_back, bit6=cull_front, bit7=ui_vertex_input
+ *              bit5=cull_back, bit6=cull_front, bit8=depth_bias (bit7 unused)
  *   [5] push_const_bytes (<= 128)
  *   [6] vs_entry_len (Metal: length in bytes of VS entry name; Vulkan: 0 -> "main")
  *   [7] fs_entry_len (Metal: length in bytes of FS entry name; Vulkan: 0 -> "main")
@@ -132,7 +132,6 @@ enum {
     HGFX_PSO_REVERSE_Z         = 1u << 4,
     HGFX_PSO_CULL_BACK         = 1u << 5,
     HGFX_PSO_CULL_FRONT        = 1u << 6,
-    HGFX_PSO_UI_VERTEX_INPUT   = 1u << 7,
     HGFX_PSO_DEPTH_BIAS        = 1u << 8,
 };
 

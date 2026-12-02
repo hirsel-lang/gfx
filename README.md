@@ -4,8 +4,9 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 
 - **Zero SDL3 / SDL_gpu**, **zero `dlopen`/`dlsym`**, **zero runtime shader compilers**, **zero callbacks into Hirsel (FFI-1)**, and **zero `CAMetalDisplayLink`**.
 - **Exact 27 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
-- **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 18 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, face-aligned instanced SDF decals (`HGFX_OP_DRAW_SDF_DECALS`), timestamps, and texture readback.
+- **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 18 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, face-aligned instanced SDF decals (`HGFX_OP_DRAW_SDF_DECALS`), timestamps, and texture readback. Every packet, vertex, instance and push-constant layout shared by Hirsel, C and the shaders is in [`docs/layouts.md`](docs/layouts.md).
 - **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, instanced face-aligned SDF decals with slope-scaled depth bias over memoryless depth (caller-supplied single-channel SDF atlas; zero shipped glyphs or icons), and buffer capacities.
+- **Pipelines**: paged voxel forward (caller `voxel_size` and RGBA8 material palette), hirsel.ai/ui_im immediate-mode UI (24-byte vertex with per-vertex mode flags), instanced SDF decals, and an instanced static-mesh pipeline (per-instance affine transform and color, flat face normals; `cmd.draw_mesh_instances`).
 - **Low-latency submission**: late-latched 64-byte view uniform (`hgfx_frame_latch_and_submit`) overwritten after encode and before submit, paired with a shared in-engine empty-queue pacer (`c/hgfx_pacer.h` / `pacer.hirsel`).
 - **Build-time Slang shader pipeline** (`shaders/`): pinned `slangc` `2026.23` emitting SPIR-V 1.6 and Metal 3.1 MSL, checked by `shaders/check_metal_rules.py` for Metal portability and opaque no-discard rules.
 
@@ -15,11 +16,13 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 | --- | --- |
 | `hirsel.hcfg`, `gfx.hirsel`, `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel`, `native.hirsel`, `tests.hirsel` | Hirsel 1.0.0 package, FFI scaffold, command-stream encoder/decoder, pacer, packed geometry helpers, and pure-Hirsel laws |
 | `c/hgfx.h` | Public 27-symbol C ABI |
-| `c/hgfx_cmd.h`, `c/hgfx_cmd.c` | Bounds-checked 17-opcode binary command-stream decoder |
+| `c/hgfx_cmd.h`, `c/hgfx_cmd.c` | Bounds-checked 18-opcode binary command-stream decoder |
 | `c/hgfx_pacer.h`, `c/hgfx_internal.h` | Shared empty-queue pacer and lock-free raw mouse/event ring |
 | `c/hgfx_vulkan.c`, `c/hgfx_win_wayland.c`, `c/wayland_gen/` | Direct Vulkan 1.3 (6 bootstrap symbols) + Wayland + `xkbcommon` backend |
 | `c/hgfx_metal.m`, `c/hgfx_win_macos.m` | Direct Metal 3 (Tier-2 argument buffer, `MTLBinaryArchive`, memoryless MSAA/depth) + Cocoa + `GCMouse` backend (zero `@implementation`, dynamic `objc_allocateClassPair`) |
-| `shaders/` | Slang sources (`common.slang`, `voxel_cull.slang`, `voxel_forward.slang`, `ui_im.slang`), `build_shaders.sh`, `check_metal_rules.py`, and precompiled `.spv`/`.metal` outputs |
+| `shaders/` | Slang sources (`common.slang`, `voxel_cull.slang`, `voxel_forward.slang`, `ui_im.slang`, `sdf_decal.slang`, `mesh_instanced.slang`), `build_shaders.sh`, `check_metal_rules.py`, and precompiled `.spv`/`.metal` outputs |
+| `docs/layouts.md` | The one binary layout table: command packets, UI vertex, Quad8, voxel and mesh push constants, mesh vertex and instance |
+| `tools/` | `cmd-stream.sh` (Hirsel command stream for `tests/c/test_cmd_stream.c`) and `ui-frame.sh` (a real ui_im frame for the UI shader smoke test) |
 | `tests/c/` | Headless Linux Vulkan + lavapipe + `VK_LAYER_KHRONOS_validation` + SyncVal smoke suite (with independent C99 CPU rasterizer oracle) and Darwin Metal smoke test |
 | `bench/bench_p4.c` | Linux Vulkan submission benchmark comparing paged single instanced draw vs indirect-count vs CPU draw loop |
 | `build.sh` | Reproducible static archive builder (`libhgfx.a`) with FFI-3 ELF/Mach-O symbol & section verification |
@@ -48,6 +51,13 @@ hirsel check . --frozen
 hirsel audit . --frozen
 hirsel test --locked
 hirsel pack . --frozen -o build/gfx.hpack
+
+# Cross-language layout checks (docs/layouts.md)
+tools/cmd-stream.sh hirsel build/hirsel_cmd.bin
+cc -std=c11 -Wall -Wextra -Werror -Ic tests/c/test_cmd_stream.c c/hgfx_cmd.c -o build/test_cmd_stream
+./build/test_cmd_stream build/hirsel_cmd.bin
+tools/ui-frame.sh hirsel build/ui
+./build/test_vulkan_smoke shaders/out build/ui
 ```
 
 ## P4 Linux Benchmark (Mesa lavapipe, 2,048 blocks / 65,536 quads, 256×256)

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Writes the Hirsel encoder's command stream (tools/cmd_stream.hirsel over the pure gfx and cmd
-# modules) as raw bytes to OUT, for the C decoder's cross-language check:
-#   tools/cmd-stream.sh HIRSEL OUT && HGFX_HIRSEL_CMD_BIN=OUT build/test_vulkan_smoke ...
+# modules) as raw bytes to OUT, for the C decoder's cross-language law tests/c/test_cmd_stream.c:
+#   tools/cmd-stream.sh HIRSEL OUT && build/test_cmd_stream OUT
 set -eu
 hirsel=$1
 out=$2

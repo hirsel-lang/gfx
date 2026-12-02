@@ -43,6 +43,8 @@ typedef struct {
     uint32_t camera_ubo_offset;
     float    sun_dir[3];
     float    ambient_scale;
+    uint32_t palette_buf_id;
+    float    voxel_size;
 } OracleVoxelPush;
 
 typedef struct {
@@ -90,17 +92,24 @@ static inline OracleQuad8 oracle_pack_quad8(
     return q;
 }
 
-static inline void oracle_albedo(uint32_t mat_id, float out[3]) {
-    switch (mat_id & 7u) {
-        case 1u: out[0] = 0.85f; out[1] = 0.20f; out[2] = 0.20f; break;
-        case 2u: out[0] = 0.20f; out[1] = 0.75f; out[2] = 0.30f; break;
-        case 3u: out[0] = 0.20f; out[1] = 0.40f; out[2] = 0.85f; break;
-        case 4u: out[0] = 0.85f; out[1] = 0.75f; out[2] = 0.25f; break;
-        case 5u: out[0] = 0.75f; out[1] = 0.75f; out[2] = 0.78f; break;
-        case 6u: out[0] = 0.60f; out[1] = 0.35f; out[2] = 0.20f; break;
-        case 7u: out[0] = 0.85f; out[1] = 0.30f; out[2] = 0.80f; break;
-        default: out[0] = 0.50f; out[1] = 0.50f; out[2] = 0.50f; break;
-    }
+/* Test palette: one RGBA8 word (byte 0 = R) per material id, uploaded as the voxel palette. */
+#define ORACLE_PALETTE_LEN 8u
+static const uint32_t oracle_palette[ORACLE_PALETTE_LEN] = {
+    0xFF808080u, /* 0 grey    */
+    0xFF3333D9u, /* 1 crimson */
+    0xFF4DBF33u, /* 2 green   */
+    0xFFD96633u, /* 3 cobalt  */
+    0xFF40BFD9u, /* 4 ochre   */
+    0xFFC7BFBFu, /* 5 concrete */
+    0xFF335999u, /* 6 timber  */
+    0xFFCC4DD9u, /* 7 magenta */
+};
+
+static inline void oracle_albedo(const uint32_t *palette, uint32_t mat_id, float out[3]) {
+    uint32_t c = palette[mat_id];
+    out[0] = (float)(c & 255u) / 255.0f;
+    out[1] = (float)((c >> 8) & 255u) / 255.0f;
+    out[2] = (float)((c >> 16) & 255u) / 255.0f;
 }
 
 static inline float oracle_clamp01(float x) {
@@ -132,7 +141,7 @@ static inline void oracle_mat4_mul_vec4(const float m[16], const float v[4], flo
 }
 
 static inline void oracle_unpack_corner(
-    OracleQuad8 q, const int32_t origin[3], uint32_t local_corner,
+    OracleQuad8 q, const int32_t origin[3], uint32_t local_corner, float voxel_size,
     float pos[3], float normal[3], float *out_ao, uint32_t *out_mat, float *out_sky)
 {
     uint32_t x   =  q.word0        & 31u;
@@ -180,6 +189,7 @@ static inline void oracle_unpack_corner(
         normal[0] = 0; normal[1] = 0; normal[2] = -1;
         pos[0] = bx + (float)w - u; pos[1] = by + v; pos[2] = bz;
     }
+    pos[0] *= voxel_size; pos[1] *= voxel_size; pos[2] *= voxel_size;
 }
 
 static inline float oracle_edge(float ax, float ay, float bx, float by, float px, float py) {
@@ -193,6 +203,7 @@ static inline float oracle_edge(float ax, float ay, float bx, float by, float px
 static inline void oracle_rasterize_quads(
     const OracleQuad8 *quads, uint32_t quad_count, const int32_t origin[3],
     const float view_proj[16], const float sun_dir[3], float ambient_scale,
+    const uint32_t *palette, float voxel_size,
     const float clear_rgba[4],
     uint32_t width, uint32_t height, uint8_t *rgba_out)
 {
@@ -218,7 +229,7 @@ static inline void oracle_rasterize_quads(
         for (uint32_t ci = 0; ci < 4; ++ci) {
             float pos[3], nrm[3], ao, sky;
             uint32_t mat_id;
-            oracle_unpack_corner(quads[qi], origin, ci, pos, nrm, &ao, &mat_id, &sky);
+            oracle_unpack_corner(quads[qi], origin, ci, voxel_size, pos, nrm, &ao, &mat_id, &sky);
             float v4[4] = { pos[0], pos[1], pos[2], 1.0f };
             float clip[4];
             oracle_mat4_mul_vec4(view_proj, v4, clip);
@@ -232,7 +243,7 @@ static inline void oracle_rasterize_quads(
             sz[ci] = ndcz;
 
             float alb[3];
-            oracle_albedo(mat_id, alb);
+            oracle_albedo(palette, mat_id, alb);
             float ndotl = nrm[0] * sn[0] + nrm[1] * sn[1] + nrm[2] * sn[2];
             if (ndotl < 0.0f) ndotl = 0.0f;
             float light = (ambient_scale * (0.5f + 0.5f * sky) + 0.65f * ndotl) * ao;
@@ -376,6 +387,12 @@ static inline void cmd_bind_index(OracleCmdBuf *b, uint32_t buf_id, uint64_t off
     cmd_u16(b, HGFX_OP_BIND_INDEX); cmd_u16(b, 24u);
     cmd_u32(b, buf_id); cmd_u64(b, off); cmd_u32(b, idx_type); cmd_u32(b, 0u);
 }
+static inline void cmd_draw_indexed(OracleCmdBuf *b, uint32_t index_count, uint32_t instance_count,
+                                    uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
+    cmd_u16(b, HGFX_OP_DRAW_INDEXED); cmd_u16(b, 24u);
+    cmd_u32(b, index_count); cmd_u32(b, instance_count); cmd_u32(b, first_index);
+    cmd_u32(b, (uint32_t)vertex_offset); cmd_u32(b, first_instance);
+}
 static inline void cmd_draw_indexed_indirect(OracleCmdBuf *b, uint32_t buf_id, uint64_t off, uint32_t count, uint32_t stride) {
     cmd_u16(b, HGFX_OP_DRAW_INDEXED_INDIRECT); cmd_u16(b, 24u);
     cmd_u32(b, buf_id); cmd_u64(b, off); cmd_u32(b, count); cmd_u32(b, stride);
@@ -488,6 +505,7 @@ static inline void oracle_rasterize_quads_and_sdf_decals(
     const uint8_t *sdf_atlas, uint32_t atlas_size,
     float depth_bias_const,
     const float view_proj[16], const float sun_dir[3], float ambient_scale,
+    const uint32_t *palette, float voxel_size,
     const float clear_rgba[4],
     uint32_t width, uint32_t height, uint8_t *rgba_out, uint8_t *cls_out)
 {
@@ -513,7 +531,7 @@ static inline void oracle_rasterize_quads_and_sdf_decals(
         for (uint32_t ci = 0; ci < 4; ++ci) {
             float pos[3], nrm[3], ao, sky;
             uint32_t mat_id;
-            oracle_unpack_corner(quads[qi], origin, ci, pos, nrm, &ao, &mat_id, &sky);
+            oracle_unpack_corner(quads[qi], origin, ci, voxel_size, pos, nrm, &ao, &mat_id, &sky);
             float v4[4] = { pos[0], pos[1], pos[2], 1.0f };
             float clip[4];
             oracle_mat4_mul_vec4(view_proj, v4, clip);
@@ -521,7 +539,7 @@ static inline void oracle_rasterize_quads_and_sdf_decals(
             sx[ci] = (clip[0] * invw * 0.5f + 0.5f) * (float)width;
             sy[ci] = (0.5f - clip[1] * invw * 0.5f) * (float)height;
             sz[ci] = clip[2] * invw;
-            float alb[3]; oracle_albedo(mat_id, alb);
+            float alb[3]; oracle_albedo(palette, mat_id, alb);
             float ndotl = nrm[0] * sn[0] + nrm[1] * sn[1] + nrm[2] * sn[2];
             if (ndotl < 0.0f) ndotl = 0.0f;
             float light = (ambient_scale * (0.5f + 0.5f * sky) + 0.65f * ndotl) * ao;

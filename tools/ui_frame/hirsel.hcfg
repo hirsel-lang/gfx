@@ -1,0 +1,14 @@
+pkg_v1.Package(
+    name: "local/gfx_ui_frame",
+    version: "0.1.0",
+    min_hirsel: "0.4.4",
+    charge: ChargeV1,
+    sources: [("ui_frame.hirsel", "ui_frame")],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: [])), ("ui_im", Published(
+        package: "hirsel.ai/ui_im", major: 1,
+        root: "sha256:ae4ba41636cdcd1a32ab609c6c9eb809b3e6f208b878b79eb88af824739180a6",
+        locator: Git(url: "https://github.com/hirsel-lang/ui_im",
+        rev: "6de392c69000541385a269df5fe7aa13534a99fc", reference: Some("refs/heads/main"),
+        dir: None), authority: []))],
+    program: Some(Program(module: Some("ui_frame"), grants: Some([Stdout]))),
+)

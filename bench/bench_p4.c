@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
 
     uint32_t gdesc[8] = {
         1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 1u,
-        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 32u, 0u, 0u
+        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 40u, 0u, 0u
     };
     HgfxPipeline *pso = hgfx_create_graphics_pipeline(ctx, vs_spv, vs_len, fs_spv, fs_len, gdesc, 8u);
     assert(pso != NULL);
@@ -80,6 +80,9 @@ int main(int argc, char **argv) {
     HgfxBuffer *buf_ind_many = hgfx_create_buffer(ctx, (uint64_t)total_blocks * 20u + 64u, HGFX_USAGE_STORAGE | HGFX_USAGE_INDIRECT | HGFX_USAGE_HOST_RING);
     HgfxBuffer *buf_cnt  = hgfx_create_buffer(ctx, 64u, HGFX_USAGE_STORAGE | HGFX_USAGE_INDIRECT | HGFX_USAGE_HOST_RING);
     HgfxBuffer *buf_cam  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_UNIFORM | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *buf_pal  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+    assert(buf_pal != NULL);
+    assert(hgfx_upload_u32(ctx, buf_pal, 0u, oracle_palette, ORACLE_PALETTE_LEN) == HGFX_OK);
     assert(buf_idx && buf_quad && buf_vis && buf_ind_p4 && buf_ind_many && buf_cnt && buf_cam);
 
     uint16_t quad_indices[6] = { 0u, 1u, 2u, 0u, 2u, 3u };
@@ -137,7 +140,8 @@ int main(int argc, char **argv) {
     float vp[16];
     oracle_mat4_ortho(0.0f, (float)(grid * 4u), 0.0f, (float)(grid * 4u), -10.0f, 40.0f, vp);
     float clr[4] = { 0.05f, 0.05f, 0.08f, 1.0f };
-    OracleVoxelPush vpush = { id_vis, id_quad, id_cam, 0u, { 0.3f, 0.7f, 0.65f }, 0.35f };
+    OracleVoxelPush vpush = { id_vis, id_quad, id_cam, 0u, { 0.3f, 0.7f, 0.65f }, 0.35f,
+                              hgfx_buffer_bindless_id(ctx, buf_pal), 1.0f };
 
     OracleCmdBuf cb;
     cmd_init(&cb, (size_t)total_blocks * 32u + 4096u);
@@ -203,6 +207,7 @@ int main(int argc, char **argv) {
     hgfx_destroy_buffer(buf_idx); hgfx_destroy_buffer(buf_quad); hgfx_destroy_buffer(buf_vis);
     hgfx_destroy_buffer(buf_ind_p4); hgfx_destroy_buffer(buf_ind_many); hgfx_destroy_buffer(buf_cnt);
     hgfx_destroy_buffer(buf_cam);
+    hgfx_destroy_buffer(buf_pal);
     hgfx_destroy_pipeline(pso);
     hgfx_destroy(ctx);
     return 0;

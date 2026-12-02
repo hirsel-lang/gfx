@@ -68,11 +68,12 @@ public struct DrawIndexedIndirectArgs {
     public uint first_instance;
 };
 
-// 20-byte immediate-mode UI vertex
+// 24-byte hirsel.ai/ui_im vertex record (docs/layouts.md#ui-vertex)
 public struct UiVertex {
     public float2 pos;
     public float2 uv;
     public uint   color_rgba;
+    public uint   flags;      // bits 0..1 pipeline mode, bits 16..31 SDF px_range (8.8)
 };
 
 // 80-byte face-aligned instanced SDF decal descriptor (drawn after opaque passes; depth stays memoryless)
@@ -148,15 +149,11 @@ public float3 unpack_quad8_corner(
     return pos;
 }
 
-// Deterministic material palette (shared with CPU rasterizer oracle)
-public float3 material_albedo(uint mat_id) {
-    uint m = mat_id & 7u;
-    if (m == 1u) return float3(0.85, 0.20, 0.20); // crimson brick
-    if (m == 2u) return float3(0.20, 0.75, 0.30); // moss green
-    if (m == 3u) return float3(0.20, 0.40, 0.85); // cobalt steel
-    if (m == 4u) return float3(0.85, 0.75, 0.25); // sand/ochre
-    if (m == 5u) return float3(0.75, 0.75, 0.78); // concrete
-    if (m == 6u) return float3(0.60, 0.35, 0.20); // timber
-    if (m == 7u) return float3(0.85, 0.30, 0.80); // marker magenta
-    return float3(0.50, 0.50, 0.50);
+// Unpacks a little-endian RGBA8 word (byte 0 = R) to normalized floats.
+public float4 unpack_rgba8(uint c) {
+    return float4(
+        float((c >>  0) & 255u) / 255.0,
+        float((c >>  8) & 255u) / 255.0,
+        float((c >> 16) & 255u) / 255.0,
+        float((c >> 24) & 255u) / 255.0);
 }

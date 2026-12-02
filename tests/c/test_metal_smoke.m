@@ -59,13 +59,27 @@ int main(int argc, char **argv) {
         const char *fs_name = "fs_voxel_opaque";
         uint32_t g1x_desc[8] = {
             2u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 1u,
-            HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 32u,
+            HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 40u,
             (uint32_t)strlen(vs_name), (uint32_t)strlen(fs_name)
         };
         HgfxPipeline *pso_vox = hgfx_create_graphics_pipeline(
             ctx, (const uint8_t *)vs_name, strlen(vs_name),
             (const uint8_t *)fs_name, strlen(fs_name), g1x_desc, 8u);
         assert(pso_vox != NULL);
+
+        /* Instanced-mesh pipeline (shaders/mesh_instanced.slang, docs/layouts.md#mesh). */
+        const char *mvs_name = "vs_mesh";
+        const char *mfs_name = "fs_mesh";
+        uint32_t mesh_desc[8] = {
+            7u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 1u,
+            HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 32u,
+            (uint32_t)strlen(mvs_name), (uint32_t)strlen(mfs_name)
+        };
+        HgfxPipeline *pso_mesh = hgfx_create_graphics_pipeline(
+            ctx, (const uint8_t *)mvs_name, strlen(mvs_name),
+            (const uint8_t *)mfs_name, strlen(mfs_name), mesh_desc, 8u);
+        assert(pso_mesh != NULL);
+        printf("[darwin] Metal instanced-mesh pipeline created\n");
 
         const uint32_t W = 64u, H = 64u;
         HgfxBuffer *buf_idx  = hgfx_create_buffer(ctx, 64u, HGFX_USAGE_INDEX | HGFX_USAGE_HOST_RING);
@@ -76,6 +90,9 @@ int main(int argc, char **argv) {
         HgfxBuffer *buf_ind  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_INDIRECT | HGFX_USAGE_HOST_RING);
         HgfxBuffer *buf_cam  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_UNIFORM | HGFX_USAGE_HOST_RING);
         HgfxBuffer *buf_rb   = hgfx_create_buffer(ctx, W * H * 4u, HGFX_USAGE_READBACK);
+        HgfxBuffer *buf_pal  = hgfx_create_buffer(ctx, 256u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+        assert(buf_pal != NULL);
+        hgfx_upload_u32(ctx, buf_pal, 0u, oracle_palette, ORACLE_PALETTE_LEN);
 
         uint16_t quad_indices[6] = { 0u, 1u, 2u, 0u, 2u, 3u };
         hgfx_upload_u8(ctx, buf_idx, 0u, (const uint8_t *)quad_indices, sizeof(quad_indices));
@@ -143,7 +160,8 @@ int main(int argc, char **argv) {
                          clear_col, 1.0f, (uint16_t)W, (uint16_t)H);
         cmd_set_viewport_scissor(&cb, W, H);
         cmd_bind_graphics(&cb, 2u);
-        OracleVoxelPush vpush = { id_vis, id_quad, id_cam, 0u, { sun_dir[0], sun_dir[1], sun_dir[2] }, ambient };
+        OracleVoxelPush vpush = { id_vis, id_quad, id_cam, 0u, { sun_dir[0], sun_dir[1], sun_dir[2] }, ambient,
+                                  hgfx_buffer_bindless_id(ctx, buf_pal), 1.0f };
         cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &vpush, sizeof(vpush));
         cmd_bind_index(&cb, id_idx, 0u, HGFX_INDEX_U16);
         cmd_draw_indexed_indirect(&cb, id_ind, 0u, 1u, 20u);
@@ -158,7 +176,7 @@ int main(int argc, char **argv) {
         uint8_t *cpu_px = (uint8_t *)malloc(W * H * 4u);
         assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
         int32_t zero_origin[3] = { 0, 0, 0 };
-        oracle_rasterize_quads(quads, 3u, zero_origin, vp, sun_dir, ambient, clear_col, W, H, cpu_px);
+        oracle_rasterize_quads(quads, 3u, zero_origin, vp, sun_dir, ambient, oracle_palette, 1.0f, clear_col, W, H, cpu_px);
 
         uint32_t mismatches = 0u;
         for (uint32_t i = 0; i < W * H * 4u; ++i) {
@@ -171,8 +189,8 @@ int main(int argc, char **argv) {
         hgfx_destroy_texture(tex_c); hgfx_destroy_texture(tex_d);
         hgfx_destroy_buffer(buf_idx); hgfx_destroy_buffer(buf_quad); hgfx_destroy_buffer(buf_blk);
         hgfx_destroy_buffer(buf_cull); hgfx_destroy_buffer(buf_vis); hgfx_destroy_buffer(buf_ind);
-        hgfx_destroy_buffer(buf_cam); hgfx_destroy_buffer(buf_rb);
-        hgfx_destroy_pipeline(pso_cull); hgfx_destroy_pipeline(pso_vox);
+        hgfx_destroy_buffer(buf_cam); hgfx_destroy_buffer(buf_rb); hgfx_destroy_buffer(buf_pal);
+        hgfx_destroy_pipeline(pso_cull); hgfx_destroy_pipeline(pso_vox); hgfx_destroy_pipeline(pso_mesh);
         hgfx_destroy(ctx);
         printf("ALL DARWIN METAL SMOKE TESTS PASSED.\n");
     }
