@@ -5,4 +5,9 @@ version = 2
 id = "hirsel.ai/gfx@1"
 version = "1.0.0"
 source = "member:."
+edges = ["std@1"]
+
+[[package]]
+id = "std@1"
+source = "toolchain"
 edges = []

@@ -265,51 +265,28 @@ pub fn error_for_code(code: i32) -> GfxError {
     }
 }
 
-fn read_u16_le(b: Bytes, off: u64) -> u16 {
-    list.word_le(b, off)
-}
-
-fn read_u32_le(b: Bytes, off: u64) -> u32 {
-    list.word_le(b, off)
-}
-
-fn read_u64_le(b: Bytes, off: u64) -> u64 {
-    list.word_le(b, off)
-}
-
-fn read_i64_le(b: Bytes, off: u64) -> i64 {
-    list.word_le(b, off)
-}
-
-fn push_u32_le(mut out: Bytes, v: u32) {
-    list.push(mut out, int.truncate(v & 255))
-    list.push(mut out, int.truncate((v >> 8) & 255))
-    list.push(mut out, int.truncate((v >> 16) & 255))
-    list.push(mut out, int.truncate((v >> 24) & 255))
-}
-
 pub fn encode_texture_desc(desc: TextureDesc) -> Bytes {
     let mut out: Bytes = list.with_capacity(28)
-    push_u32_le(mut out, desc.width)
-    push_u32_le(mut out, desc.height)
-    push_u32_le(mut out, desc.mips)
-    push_u32_le(mut out, desc.layers)
-    push_u32_le(mut out, desc.format)
-    push_u32_le(mut out, desc.usage)
-    push_u32_le(mut out, desc.sample_count)
+    list.put_word_le(mut out, desc.width)
+    list.put_word_le(mut out, desc.height)
+    list.put_word_le(mut out, desc.mips)
+    list.put_word_le(mut out, desc.layers)
+    list.put_word_le(mut out, desc.format)
+    list.put_word_le(mut out, desc.usage)
+    list.put_word_le(mut out, desc.sample_count)
     out
 }
 
 pub fn encode_graphics_pipeline_desc(desc: GraphicsPipelineDesc) -> Bytes {
     let mut out: Bytes = list.with_capacity(32)
-    push_u32_le(mut out, desc.slot_id)
-    push_u32_le(mut out, desc.color_format)
-    push_u32_le(mut out, desc.depth_format)
-    push_u32_le(mut out, desc.sample_count)
-    push_u32_le(mut out, desc.flags)
-    push_u32_le(mut out, desc.push_const_bytes)
-    push_u32_le(mut out, desc.vs_entry_len)
-    push_u32_le(mut out, desc.fs_entry_len)
+    list.put_word_le(mut out, desc.slot_id)
+    list.put_word_le(mut out, desc.color_format)
+    list.put_word_le(mut out, desc.depth_format)
+    list.put_word_le(mut out, desc.sample_count)
+    list.put_word_le(mut out, desc.flags)
+    list.put_word_le(mut out, desc.push_const_bytes)
+    list.put_word_le(mut out, desc.vs_entry_len)
+    list.put_word_le(mut out, desc.fs_entry_len)
     out
 }
 
@@ -318,12 +295,12 @@ pub fn decode_surface_info(raw: Bytes) -> Result[SurfaceInfo, GfxError] {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     Ok(SurfaceInfo(
-        pixel_w: read_u32_le(raw, 0),
-        pixel_h: read_u32_le(raw, 4),
-        scale_x120: read_u32_le(raw, 8),
-        refresh_mhz: read_u32_le(raw, 12),
-        backend_id: read_u32_le(raw, 16),
-        caps_bits: read_u32_le(raw, 20),
+        pixel_w: list.word_le(raw, 0),
+        pixel_h: list.word_le(raw, 4),
+        scale_x120: list.word_le(raw, 8),
+        refresh_mhz: list.word_le(raw, 12),
+        backend_id: list.word_le(raw, 16),
+        caps_bits: list.word_le(raw, 20),
     ))
 }
 
@@ -332,13 +309,13 @@ pub fn decode_frame_timing(raw: Bytes) -> Result[FrameTiming, GfxError] {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     Ok(FrameTiming(
-        frame_id: read_u64_le(raw, 0),
-        now_ns: read_u64_le(raw, 8),
-        target_present_ns: read_u64_le(raw, 16),
-        last_on_glass_ns: read_u64_le(raw, 24),
-        last_gpu_ns: read_u64_le(raw, 32),
-        refresh_period_ns: read_u64_le(raw, 40),
-        flags: read_u64_le(raw, 48),
+        frame_id: list.word_le(raw, 0),
+        now_ns: list.word_le(raw, 8),
+        target_present_ns: list.word_le(raw, 16),
+        last_on_glass_ns: list.word_le(raw, 24),
+        last_gpu_ns: list.word_le(raw, 32),
+        refresh_period_ns: list.word_le(raw, 40),
+        flags: list.word_le(raw, 48),
     ))
 }
 
@@ -347,12 +324,12 @@ pub fn decode_raw_mouse(raw: Bytes) -> Result[RawMouse, GfxError] {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     Ok(RawMouse(
-        dx_fp16: read_i64_le(raw, 0),
-        dy_fp16: read_i64_le(raw, 8),
-        wheel_x_fp16: read_i64_le(raw, 16),
-        wheel_y_fp16: read_i64_le(raw, 24),
-        buttons_mask: read_i64_le(raw, 32),
-        last_event_ns: read_i64_le(raw, 40),
+        dx_fp16: list.word_le(raw, 0),
+        dy_fp16: list.word_le(raw, 8),
+        wheel_x_fp16: list.word_le(raw, 16),
+        wheel_y_fp16: list.word_le(raw, 24),
+        buttons_mask: list.word_le(raw, 32),
+        last_event_ns: list.word_le(raw, 40),
     ))
 }
 
@@ -361,11 +338,11 @@ pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] 
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     Ok(InputEvent(
-        kind: read_u16_le(raw, off),
-        flags: read_u16_le(raw, off + 2),
-        code: read_u32_le(raw, off + 4),
-        value: read_u32_le(raw, off + 8),
-        time_ms: read_u32_le(raw, off + 12),
+        kind: list.word_le(raw, off),
+        flags: list.word_le(raw, off + 2),
+        code: list.word_le(raw, off + 4),
+        value: list.word_le(raw, off + 8),
+        time_ms: list.word_le(raw, off + 12),
     ))
 }
 

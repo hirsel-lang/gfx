@@ -95,34 +95,26 @@ pub fn quad8_flip_diagonal(q: Quad8) -> bool noalloc {
     (ao0 + ao2) < (ao1 + ao3)
 }
 
-fn push_u32_le(mut out: Bytes, v: u32) {
-    list.push(mut out, int.truncate(v & 255))
-    list.push(mut out, int.truncate((v >> 8) & 255))
-    list.push(mut out, int.truncate((v >> 16) & 255))
-    list.push(mut out, int.truncate((v >> 24) & 255))
-}
-
 pub fn append_sdf_decal(mut out: Bytes, d: SdfDecal) {
-    push_u32_le(mut out, float.to_bits32(d.origin_x))
-    push_u32_le(mut out, float.to_bits32(d.origin_y))
-    push_u32_le(mut out, float.to_bits32(d.origin_z))
-    push_u32_le(mut out, float.to_bits32(d.normal_offset))
-    push_u32_le(mut out, float.to_bits32(d.edge_ux))
-    push_u32_le(mut out, float.to_bits32(d.edge_uy))
-    push_u32_le(mut out, float.to_bits32(d.edge_uz))
-    push_u32_le(mut out, d.color_rgba)
-    push_u32_le(mut out, float.to_bits32(d.edge_vx))
-    push_u32_le(mut out, float.to_bits32(d.edge_vy))
-    push_u32_le(mut out, float.to_bits32(d.edge_vz))
-    push_u32_le(mut out, float.to_bits32(d.edge_threshold))
-    push_u32_le(mut out, float.to_bits32(d.u0))
-    push_u32_le(mut out, float.to_bits32(d.v0))
-    push_u32_le(mut out, float.to_bits32(d.u1))
-    push_u32_le(mut out, float.to_bits32(d.v1))
-    push_u32_le(mut out, float.to_bits32(d.edge_softness))
-    push_u32_le(mut out, d.flags)
-    push_u32_le(mut out, 0)
-    push_u32_le(mut out, 0)
+    std.codec.put_f32(mut out, d.origin_x)
+    std.codec.put_f32(mut out, d.origin_y)
+    std.codec.put_f32(mut out, d.origin_z)
+    std.codec.put_f32(mut out, d.normal_offset)
+    std.codec.put_f32(mut out, d.edge_ux)
+    std.codec.put_f32(mut out, d.edge_uy)
+    std.codec.put_f32(mut out, d.edge_uz)
+    list.put_word_le(mut out, d.color_rgba)
+    std.codec.put_f32(mut out, d.edge_vx)
+    std.codec.put_f32(mut out, d.edge_vy)
+    std.codec.put_f32(mut out, d.edge_vz)
+    std.codec.put_f32(mut out, d.edge_threshold)
+    std.codec.put_f32(mut out, d.u0)
+    std.codec.put_f32(mut out, d.v0)
+    std.codec.put_f32(mut out, d.u1)
+    std.codec.put_f32(mut out, d.v1)
+    std.codec.put_f32(mut out, d.edge_softness)
+    list.put_word_le(mut out, d.flags)
+    list.put_word_le(mut out, 0u64)
 }
 
 pub fn decode_sdf_decal(raw: Bytes, off: u64) -> Result[SdfDecal, gfx.GfxError] {

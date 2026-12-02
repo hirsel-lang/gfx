@@ -10,7 +10,7 @@ pkg_v1.Package(
         ("voxel.hirsel", "voxel"),
         ("native.hirsel", "native"),
     ],
-    dependencies: [],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
         sources: [("tests.hirsel", "tests")],
         root_limit: Some(67108864),
@@ -19,7 +19,7 @@ pkg_v1.Package(
     )),
     // Waiting on Compiler 6379:
     //   - L1: `system: Some(["vulkan", "wayland-client", "xkbcommon"])` on Linux
-    //         and `system: Some(["Metal", "QuartzCore", "Cocoa", "GameController"])` on macOS
+    //         and the corresponding framework libraries on macOS
     //   - L2: `thread: Some(Initial)` for OS Thread 0 window/swapchain pinning
     //   - archives: prebuilt `libhgfx.a` pinned per target once L1/L2 land
     foreign: Some([

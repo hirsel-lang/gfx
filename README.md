@@ -27,13 +27,11 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 | `bench/bench_p4.c` | Linux Vulkan submission benchmark comparing paged single instanced draw vs indirect-count vs CPU draw loop |
 | `build.sh` | Reproducible static archive builder (`libhgfx.a`) with FFI-3 ELF/Mach-O symbol & section verification |
 
-## Declarations Waiting on Compiler 6379
+## Native package support
 
-`hirsel check . --frozen`, `hirsel audit . --frozen`, `hirsel test --locked`, and `hirsel pack . --frozen` pass on Hirsel `0.4.4`. The following package/FFI declarations upgrade once Compiler 6379 lands:
-
-1. **`hirsel.hcfg` (`6379` L1 — system dynamic libraries):** `Native.system` to link `["vulkan", "wayland-client", "xkbcommon"]` on Linux and `["Metal", "QuartzCore", "Cocoa", "GameController"]` on macOS, plus pinning prebuilt `libhgfx.a` in `Native.archives`.
-2. **`hirsel.hcfg` / `native.hirsel` (`6379` L2 — OS Thread 0 pinning):** `thread: Some(Initial)` for lifecycle, windowing, `poll_input`, and `frame_begin`.
-3. **`native.hirsel` (`6379` C5 — typed slice loans):** the 10 functions currently declared with `Bytes` / `mut Bytes` (`get_surface_info`, `poll_input`, `drain_raw_mouse`, `create_compute_pipeline`, `create_graphics_pipeline`, `upload_u32`, `upload_f32`, `create_texture`, `frame_begin`, `frame_latch_and_submit`) upgrade directly to `List[u32]`, `List[f32]`, `mut List[u32]`, `mut List[i64]`, and `mut List[u64]`.
+Publishing `libhgfx.a` as a native Hirsel package requires scalar-list loan
+checking, per-target system-library linking, and initial-thread foreign
+dispatch. The current toolchain accepts `Bytes` loans.
 
 ## Building & Testing
 
