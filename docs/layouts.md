@@ -28,7 +28,7 @@ counts the header, is a multiple of 8 and is at least 8. Pad bytes are written a
 | 6 | `DISPATCH` | 16 | 4: u32 groups_x, 8: u32 groups_y, 12: u32 groups_z |
 | 7 | `DISPATCH_INDIRECT` | 16 | 4: u32 buf, 8: u64 offset |
 | 8 | `BEGIN_RENDER` | 48 | 4: u32 color_tex, 8: u32 resolve_tex, 12: u32 depth_tex, 16: u32 load_store_flags, 20: f32 clear_rgba[4], 36: f32 clear_depth, 40: u16 width, 42: u16 height, 44: u32 pad |
-| 9 | `SET_DYNAMIC_STATE` | 48 | 4: u32 state_mask, 8: f32 vp_x, 12: f32 vp_y, 16: f32 vp_w, 20: f32 vp_h, 24: i32 sc_x, 28: i32 sc_y, 32: u32 sc_w, 36: u32 sc_h, 40: u32 cull_front_flags, 44: f32 depth_bias_const |
+| 9 | `SET_DYNAMIC_STATE` | 48 or 56 | 4: u32 state_mask, 8: f32 vp_x, 12: f32 vp_y, 16: f32 vp_w, 20: f32 vp_h, 24: i32 sc_x, 28: i32 sc_y, 32: u32 sc_w, 36: u32 sc_h, 40: u32 cull_front_flags, 44: f32 depth_bias_const, 48: f32 min_depth and 52: f32 max_depth (56-byte form only) |
 | 10 | `BIND_GRAPHICS` | 8 | 4: u32 pso_id |
 | 11 | `BIND_INDEX` | 24 | 4: u32 buf, 8: u64 offset, 16: u32 index_type, 20: u32 pad |
 | 12 | `DRAW_INDEXED` | 24 | 4: u32 index_count, 8: u32 instance_count, 12: u32 first_index, 16: i32 vertex_offset, 20: u32 first_instance |
@@ -40,6 +40,17 @@ counts the header, is a multiple of 8 and is at least 8. Pad bytes are written a
 | 18 | `DRAW_SDF_DECALS` | 48 | 4: u32 pso_id, 8: u32 decal_buf, 12: u32 atlas_tex, 16: u32 camera_ubo, 20: u32 camera_ubo_off, 24: u32 index_buf, 28: u32 first_decal, 32: u32 decal_count, 36: f32 depth_bias_const, 40: f32 depth_bias_slope, 44: u32 sampler_id |
 
 Every u64 starts on an 8-byte boundary of the packet.
+
+A 48-byte `SET_DYNAMIC_STATE` sets viewport depth to `[0, 1]` when the viewport
+bit is set. The 56-byte form requires that bit and finite values satisfying
+`0 <= min_depth <= max_depth <= 1`.
+
+`BARRIER_RENDER_TO_SAMPLED` follows `END_RENDER` and publishes the most recent
+completed pass's stored color image for fragment sampling. With `STORE_RESOLVE`,
+the resolve target is the stored image. A publish consumes the pending image,
+and a new completed render pass replaces it. Only sampleable, non-memoryless
+textures with a color store or resolve are eligible.
+
 
 | Enum | Values |
 | --- | --- |

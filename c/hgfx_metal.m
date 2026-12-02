@@ -110,6 +110,9 @@ struct HgfxContext {
     id<MTLComputeCommandEncoder> compute_enc;
     id<MTLRenderCommandEncoder>  render_enc;
     id<MTLBlitCommandEncoder>    blit_enc;
+    uint32_t                     active_stored_color;
+    uint32_t                     last_stored_color;
+    uint8_t                      unpublished_color[HGFX_MAX_TEXTURES];
     id<MTLBuffer>                bound_index_buf;
     uint64_t                     bound_index_off;
     MTLIndexType                 bound_index_type;
@@ -194,7 +197,8 @@ static void mark_residency_render(HgfxContext *ctx, id<MTLRenderCommandEncoder> 
         }
     }
     for (uint32_t i = 1; i < HGFX_MAX_TEXTURES; ++i) {
-        if (ctx->textures[i] && (ctx->textures[i]->usage_flags & HGFX_TEX_SAMPLED)) {
+        if (ctx->textures[i] && !ctx->unpublished_color[i] &&
+            hgfx_color_can_publish(ctx->textures[i]->usage_flags)) {
             [enc useResource:ctx->textures[i]->texture
                        usage:MTLResourceUsageRead
                       stages:MTLRenderStageFragment];
@@ -715,6 +719,9 @@ void *hgfx_create_texture(void *ctx_handle, const uint32_t *desc_u32, uint64_t d
         if (uflags & HGFX_TEX_STORAGE) mu |= MTLTextureUsageShaderWrite;
         if (uflags & (HGFX_TEX_RT | HGFX_TEX_DEPTH)) mu |= MTLTextureUsageRenderTarget;
         td.usage = mu;
+        if ((uflags & HGFX_TEX_RT) && hgfx_color_can_publish(uflags)) {
+            td.hazardTrackingMode = MTLHazardTrackingModeTracked;
+        }
 
         id<MTLTexture> tex = [ctx->device newTextureWithDescriptor:td];
         [td release];
@@ -879,7 +886,15 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
 
     switch (c->opcode) {
     case HGFX_OP_BARRIER:
-        /* Metal synchronizes automatically across separate command encoders */
+        if (c->u.barrier.flags & HGFX_BARRIER_RENDER_TO_SAMPLED) {
+            if (ctx->render_enc) return HGFX_ERR_INVALID_CMD;
+            uint32_t id = ctx->last_stored_color;
+            ctx->last_stored_color = HGFX_TEX_ID_NONE;
+            /* The producer ended at END_RENDER. Declaring the texture with useResource
+             * in later encoders lets Metal track the attachment write-to-sample hazard. */
+            if (id < HGFX_MAX_TEXTURES) ctx->unpublished_color[id] = 0;
+            if (c->u.barrier.flags == HGFX_BARRIER_RENDER_TO_SAMPLED) return HGFX_OK;
+        }
         if (ctx->compute_enc) {
             [ctx->compute_enc memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
         }
@@ -998,6 +1013,17 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
 
         ctx->render_enc = [[ctx->current_cmd renderCommandEncoderWithDescriptor:rpd] retain];
         if (!ctx->render_enc) return HGFX_ERR_DEVICE_LOST;
+        MTLRenderPassColorAttachmentDescriptor *color = rpd.colorAttachments[0];
+        if (color.texture && br->color_tex_id < HGFX_MAX_TEXTURES) {
+            ctx->unpublished_color[br->color_tex_id] = 1;
+        }
+        if (color.resolveTexture && br->resolve_tex_id < HGFX_MAX_TEXTURES) {
+            ctx->unpublished_color[br->resolve_tex_id] = 1;
+        }
+        uint32_t id = color.texture ? hgfx_stored_color_id(br) : HGFX_TEX_ID_NONE;
+        HgfxTexture *stored = id < HGFX_MAX_TEXTURES ? ctx->textures[id] : NULL;
+        ctx->active_stored_color = stored && hgfx_color_can_publish(stored->usage_flags)
+            ? id : HGFX_TEX_ID_NONE;
         mark_residency_render(ctx, ctx->render_enc);
         [ctx->render_enc setVertexBuffer:ctx->bindless_buf offset:0 atIndex:1];
         [ctx->render_enc setFragmentBuffer:ctx->bindless_buf offset:0 atIndex:1];
@@ -1008,7 +1034,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (!ctx->render_enc) return HGFX_ERR_INVALID_CMD;
         const HgfxCmdDynamicState *ds = &c->u.dynamic_state;
         if (ds->state_mask & HGFX_DYN_VIEWPORT) {
-            MTLViewport vp = { (double)ds->vp_x, (double)ds->vp_y, (double)ds->vp_w, (double)ds->vp_h, 0.0, 1.0 };
+            MTLViewport vp = { ds->vp_x, ds->vp_y, ds->vp_w, ds->vp_h, ds->min_depth, ds->max_depth };
             [ctx->render_enc setViewport:vp];
         }
         if (ds->state_mask & HGFX_DYN_SCISSOR) {
@@ -1090,6 +1116,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         return HGFX_ERR_UNSUPPORTED;
 
     case HGFX_OP_END_RENDER:
+        if (ctx->render_enc) ctx->last_stored_color = ctx->active_stored_color;
         end_active_encoders(ctx);
         return HGFX_OK;
 
@@ -1168,6 +1195,8 @@ int32_t hgfx_frame_encode(void *ctx_handle, const uint8_t *cmd_bytes, uint64_t c
         ctx->current_cmd = [[ctx->queue commandBuffer] retain];
         if (!ctx->current_cmd) return HGFX_ERR_DEVICE_LOST;
         ctx->push_const_len = 0;
+        ctx->last_stored_color = HGFX_TEX_ID_NONE;
+        memset(ctx->unpublished_color, 0, sizeof(ctx->unpublished_color));
 
         int32_t rc = hgfx_cmd_decode(cmd_bytes, cmd_len, mtl_exec_cmd, ctx);
         end_active_encoders(ctx);

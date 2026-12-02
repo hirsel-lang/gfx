@@ -170,3 +170,73 @@ fn law_quad8_round_trip_and_ao_flip() -> Result[(), gfx.GfxError] {
     }
     Ok(())
 }
+
+fn viewport_depth_packet(size: u16, mask: u32, min_bits: u32, max_bits: u32) -> Bytes {
+    let mut wire: Bytes = list.new()
+    list.put_word_le(mut wire, 9u16)
+    list.put_word_le(mut wire, size)
+    list.put_word_le(mut wire, mask)
+    list.fill(mut wire, 40, 0)
+    list.put_word_le(mut wire, min_bits)
+    list.put_word_le(mut wire, max_bits)
+    list.fill(mut wire, 8, 0)
+    list.truncate(mut wire, int.widen(size))
+    take wire
+}
+
+@test
+fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
+    let cases: List[(u16, u32, u32, u32, bool)] = [
+        (48, 1, 0, 0, true),
+        (48, 2, 0, 0, true),
+        (56, 1, 0, 0x3f000000, true),
+        (56, 1, 0x3f000000, 0x3f800000, true),
+        (56, 1, 0x3f000000, 0x3f000000, true),
+        (56, 1, 0x7fc00000, 0x3f800000, false),
+        (56, 1, 0, 0x7fc00000, false),
+        (56, 1, 0, 0x7f800000, false),
+        (56, 1, 0xff800000, 0x3f800000, false),
+        (56, 1, 0xbf000000, 0x3f800000, false),
+        (56, 1, 0, 0x40000000, false),
+        (56, 1, 0x3f800000, 0x3f000000, false),
+        (56, 2, 0, 0x3f800000, false),
+        (40, 1, 0, 0, false),
+        (52, 1, 0, 0, false),
+        (64, 1, 0, 0, false),
+    ]
+    for (size, mask, min_bits, max_bits, valid) in cases {
+        match cmd.decode_all(viewport_depth_packet(size, mask, min_bits, max_bits)) {
+            Error(e) => if valid || e.code != gfx.ERR_INVALID_CMD {
+                fail("viewport depth packet was refused unexpectedly")
+            },
+            Ok(packets) => {
+                if !valid {
+                    fail("invalid viewport depth packet was accepted")
+                }
+                match packets[0] {
+                    SetDynamicState(state_mask: decoded_mask, ..) => if size != 48 || mask !=
+                        decoded_mask {
+                        fail("wrong viewport packet variant or mask")
+                    },
+                    SetDynamicStateWithDepthRange(state_mask: decoded_mask, min_depth: low,
+                        max_depth: high, ..) => if size != 56 || mask != decoded_mask ||
+                        float.to_bits32(low) != min_bits || float.to_bits32(high) != max_bits {
+                        fail("wrong explicit viewport depth range")
+                    },
+                    _ => fail("wrong viewport opcode"),
+                }
+            },
+        }
+        if size == 56 && !valid {
+            let mut enc = cmd.new_encoder(56)
+            match cmd.set_dynamic_state_with_depth_range(mut enc, mask, 0.0, 0.0, 1.0, 1.0, 0, 0, 1,
+                1, 0, 0.0, float.from_bits32(min_bits), float.from_bits32(max_bits)) {
+                Error(e) => if e.code != gfx.ERR_INVALID_ARG || cmd.byte_len(enc) != 0 {
+                    fail("refusing the depth range must leave the encoder unchanged")
+                },
+                Ok(()) => fail("encoder accepted an invalid viewport depth range"),
+            }
+        }
+    }
+    Ok(())
+}

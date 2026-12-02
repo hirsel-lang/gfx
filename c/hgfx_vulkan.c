@@ -275,9 +275,8 @@ struct HgfxContext {
 
     /* Active render pass state during hgfx_frame_encode */
     int              in_render_pass;
-    uint32_t         active_color_tex;
-    uint32_t         active_resolve_tex;
-    uint32_t         active_depth_tex;
+    uint32_t         active_stored_color;
+    uint32_t         last_stored_color;
     VkCommandBuffer  active_cmd;
 
     /* Shared input + A6 pacer */
@@ -2120,6 +2119,21 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         memset(&mb, 0, sizeof(mb));
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
         uint32_t f = c->u.barrier.flags;
+        if (f & HGFX_BARRIER_RENDER_TO_SAMPLED) {
+            if (ctx->in_render_pass) return HGFX_ERR_INVALID_CMD;
+            uint32_t id = ctx->last_stored_color;
+            ctx->last_stored_color = HGFX_TEX_ID_NONE;
+            HgfxTexture *tex = id < HGFX_MAX_TEXTURES ? ctx->textures[id] : NULL;
+            if (tex) {
+                int from_color = tex->layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                vk_transition_image(ctx, cmd, tex->image, VK_IMAGE_ASPECT_COLOR_BIT,
+                    tex->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    from_color ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                    from_color ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                tex->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            }
+        }
         if (f & HGFX_BARRIER_COMPUTE_TO_DRAW) {
             mb.srcStageMask  |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             mb.srcAccessMask |= VK_ACCESS_2_SHADER_WRITE_BIT;
@@ -2145,6 +2159,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
             mb.dstAccessMask |= VK_ACCESS_2_TRANSFER_READ_BIT;
         }
         if (mb.srcStageMask == 0) {
+            if (f & HGFX_BARRIER_RENDER_TO_SAMPLED) return HGFX_OK;
             mb.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
             mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
             mb.dstStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -2327,10 +2342,11 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         ri.pDepthAttachment     = has_depth ? &depth_att : NULL;
 
         ctx->fn.vkCmdBeginRendering(cmd, &ri);
-        ctx->in_render_pass     = 1;
-        ctx->active_color_tex   = br->color_tex_id;
-        ctx->active_resolve_tex = br->resolve_tex_id;
-        ctx->active_depth_tex   = br->depth_tex_id;
+        ctx->in_render_pass = 1;
+        uint32_t id = has_color ? hgfx_stored_color_id(br) : HGFX_TEX_ID_NONE;
+        HgfxTexture *stored = id < HGFX_MAX_TEXTURES ? ctx->textures[id] : NULL;
+        ctx->active_stored_color = stored && hgfx_color_can_publish(stored->usage_flags)
+            ? id : HGFX_TEX_ID_NONE;
         return HGFX_OK;
     }
 
@@ -2343,8 +2359,8 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
             vp.y        = ds->vp_y + ds->vp_h;
             vp.width    = ds->vp_w;
             vp.height   = -ds->vp_h;
-            vp.minDepth = 0.0f;
-            vp.maxDepth = 1.0f;
+            vp.minDepth = ds->min_depth;
+            vp.maxDepth = ds->max_depth;
             ctx->fn.vkCmdSetViewport(cmd, 0, 1, &vp);
         }
         if (ds->state_mask & HGFX_DYN_SCISSOR) {
@@ -2417,6 +2433,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (ctx->in_render_pass) {
             ctx->fn.vkCmdEndRendering(cmd);
             ctx->in_render_pass = 0;
+            ctx->last_stored_color = ctx->active_stored_color;
         }
         return HGFX_OK;
 
@@ -2435,7 +2452,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (!st || !db) return HGFX_ERR_INVALID_CMD;
         vk_transition_image(ctx, cmd, st->image, VK_IMAGE_ASPECT_COLOR_BIT,
             st->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         st->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 
@@ -2551,6 +2568,7 @@ int32_t hgfx_frame_encode(void *ctx_handle, const uint8_t *cmd_bytes, uint64_t c
 
     ctx->active_cmd     = cmd;
     ctx->in_render_pass = 0;
+    ctx->last_stored_color = HGFX_TEX_ID_NONE;
     int32_t rc = hgfx_cmd_decode(cmd_bytes, cmd_len, vk_exec_cmd, ctx);
     if (ctx->in_render_pass) {
         ctx->fn.vkCmdEndRendering(cmd);

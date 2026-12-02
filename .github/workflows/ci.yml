@@ -95,6 +95,10 @@ jobs:
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
             ./build/test_vulkan_smoke shaders/out "$RUNNER_TEMP/gfx/ui"
 
+      - name: Verify render-to-sampled and viewport depth bands under Vulkan validation
+        run: |
+          ./tests/c/render-targets.sh
+
       - name: Run Linux Vulkan context-vs-child lifecycle test under ASan
         run: |
           cc -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer \

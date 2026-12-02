@@ -62,6 +62,17 @@ and fills the initialized bytes of the caller's destination from the given
 offset. A buffer from another context, a buffer without readback usage, or
 an out-of-range byte span returns `ERR_INVALID_ARG`.
 
+### Render targets and viewport depth
+
+Emit `cmd.BARRIER_RENDER_TO_SAMPLED` after `cmd.end_render` to make the just-written
+color image available to fragment shaders in later passes. Create the stored
+color or MSAA resolve target with `gfx.TEX_SAMPLED`.
+
+`cmd.set_dynamic_state_with_depth_range` writes a 56-byte packet to set an explicit
+viewport depth range. It requires `cmd.DYN_VIEWPORT` and finite endpoints ordered
+within `[0, 1]`. `cmd.set_dynamic_state` keeps its 48-byte format and uses `[0, 1]`
+when setting a viewport.
+
 ### Native threads in the shipped archives
 
 - **Linux (`Vulkan 1.3 + Wayland`):** The archive creates no native threads and registers no background callbacks. Wayland events are polled synchronously inside `hgfx_poll_input`.

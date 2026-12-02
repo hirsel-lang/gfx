@@ -96,6 +96,9 @@ pub type Packet =
         render_h: u16)
     | SetDynamicState(state_mask: u32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, sc_x: i32,
         sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32, depth_bias_const: f32)
+    | SetDynamicStateWithDepthRange(state_mask: u32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32,
+        sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32, depth_bias_const: f32,
+        min_depth: f32, max_depth: f32)
     | BindGraphics(pso_id: u32)
     | BindIndex(buf_id: u32, offset: u64, index_type: u32)
     | DrawIndexed(index_count: u32, instance_count: u32, first_index: u32, vertex_offset: i32,
@@ -232,8 +235,34 @@ pub fn begin_render(mut enc: Encoder, color_tex: u32, resolve_tex: u32, depth_te
 pub fn set_dynamic_state(mut enc: Encoder, state_mask: u32, vp_x: f32, vp_y: f32, vp_w: f32,
     vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32,
     depth_bias_const: f32) {
+    write_dynamic_state(mut enc, 48, state_mask, vp_x, vp_y, vp_w, vp_h, sc_x, sc_y, sc_w, sc_h,
+        cull_front_flags, depth_bias_const)
+}
+
+pub fn set_dynamic_state_with_depth_range(mut enc: Encoder, state_mask: u32, vp_x: f32, vp_y: f32,
+    vp_w: f32, vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32,
+    depth_bias_const: f32, min_depth: f32, max_depth: f32) -> Result[(), gfx.GfxError] {
+    if !valid_viewport_depth_range(state_mask, min_depth, max_depth) {
+        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    }
+    write_dynamic_state(mut enc, 56, state_mask, vp_x, vp_y, vp_w, vp_h, sc_x, sc_y, sc_w, sc_h,
+        cull_front_flags, depth_bias_const)
+    std.codec.put_f32(mut enc.buf, min_depth)
+    std.codec.put_f32(mut enc.buf, max_depth)
+    Ok(())
+}
+
+fn valid_viewport_depth_range(state_mask: u32, min_depth: f32, max_depth: f32) -> bool noalloc {
+    // Ordered comparisons reject NaNs and infinities as well as inverted or out-of-range bands.
+    (state_mask & DYN_VIEWPORT) != 0 && float.le(0.0, min_depth) && float.le(min_depth,
+        max_depth) && float.le(max_depth, 1.0)
+}
+
+fn write_dynamic_state(mut enc: Encoder, size: u16, state_mask: u32, vp_x: f32, vp_y: f32,
+    vp_w: f32, vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32,
+    depth_bias_const: f32) {
     list.put_word_le(mut enc.buf, OP_SET_DYNAMIC_STATE)
-    list.put_word_le(mut enc.buf, 48u16)
+    list.put_word_le(mut enc.buf, size)
     list.put_word_le(mut enc.buf, state_mask)
     std.codec.put_f32(mut enc.buf, vp_x)
     std.codec.put_f32(mut enc.buf, vp_y)
@@ -463,22 +492,35 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
                 render_h: list.word_le(stream, off + 42),
             ))
         } else if op == OP_SET_DYNAMIC_STATE {
-            if sz != 48 {
+            if sz != 48 && sz != 56 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, SetDynamicState(
-                state_mask: list.word_le(stream, off + 4),
-                vp_x: get_f32(stream, off + 8),
-                vp_y: get_f32(stream, off + 12),
-                vp_w: get_f32(stream, off + 16),
-                vp_h: get_f32(stream, off + 20),
-                sc_x: list.word_le(stream, off + 24),
-                sc_y: list.word_le(stream, off + 28),
-                sc_w: list.word_le(stream, off + 32),
-                sc_h: list.word_le(stream, off + 36),
-                cull_front_flags: list.word_le(stream, off + 40),
-                depth_bias_const: get_f32(stream, off + 44),
-            ))
+            let state_mask: u32 = list.word_le(stream, off + 4)
+            let vp_x = get_f32(stream, off + 8)
+            let vp_y = get_f32(stream, off + 12)
+            let vp_w = get_f32(stream, off + 16)
+            let vp_h = get_f32(stream, off + 20)
+            let sc_x: i32 = list.word_le(stream, off + 24)
+            let sc_y: i32 = list.word_le(stream, off + 28)
+            let sc_w: u32 = list.word_le(stream, off + 32)
+            let sc_h: u32 = list.word_le(stream, off + 36)
+            let cull_front_flags: u32 = list.word_le(stream, off + 40)
+            let depth_bias_const = get_f32(stream, off + 44)
+            if sz == 48 {
+                list.push(mut out, SetDynamicState(state_mask: state_mask, vp_x: vp_x, vp_y: vp_y,
+                    vp_w: vp_w, vp_h: vp_h, sc_x: sc_x, sc_y: sc_y, sc_w: sc_w, sc_h: sc_h,
+                    cull_front_flags: cull_front_flags, depth_bias_const: depth_bias_const))
+            } else {
+                let min_depth = get_f32(stream, off + 48)
+                let max_depth = get_f32(stream, off + 52)
+                if !valid_viewport_depth_range(state_mask, min_depth, max_depth) {
+                    return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+                }
+                list.push(mut out, SetDynamicStateWithDepthRange(state_mask: state_mask, vp_x: vp_x,
+                    vp_y: vp_y, vp_w: vp_w, vp_h: vp_h, sc_x: sc_x, sc_y: sc_y, sc_w: sc_w,
+                    sc_h: sc_h, cull_front_flags: cull_front_flags,
+                    depth_bias_const: depth_bias_const, min_depth: min_depth, max_depth: max_depth))
+            }
         } else if op == OP_BIND_GRAPHICS {
             if sz != 8 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))

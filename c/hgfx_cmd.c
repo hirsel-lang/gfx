@@ -141,7 +141,7 @@ int32_t hgfx_cmd_decode(
             break;
 
         case HGFX_OP_SET_DYNAMIC_STATE:
-            if (sz != 48u) return HGFX_ERR_INVALID_CMD;
+            if (sz != 48u && sz != 56u) return HGFX_ERR_INVALID_CMD;
             cmd.u.dynamic_state.state_mask       = rd_u32(p + 4);
             cmd.u.dynamic_state.vp_x             = rd_f32(p + 8);
             cmd.u.dynamic_state.vp_y             = rd_f32(p + 12);
@@ -153,6 +153,19 @@ int32_t hgfx_cmd_decode(
             cmd.u.dynamic_state.sc_h             = rd_u32(p + 36);
             cmd.u.dynamic_state.cull_front_flags = rd_u32(p + 40);
             cmd.u.dynamic_state.depth_bias_const = rd_f32(p + 44);
+            cmd.u.dynamic_state.min_depth        = 0.0f;
+            cmd.u.dynamic_state.max_depth        = 1.0f;
+            if (sz == 56u) {
+                float min_depth = rd_f32(p + 48);
+                float max_depth = rd_f32(p + 52);
+                /* These ordered comparisons also reject both NaNs and infinities. */
+                if (!(cmd.u.dynamic_state.state_mask & HGFX_DYN_VIEWPORT) ||
+                    !(0.0f <= min_depth && min_depth <= max_depth && max_depth <= 1.0f)) {
+                    return HGFX_ERR_INVALID_CMD;
+                }
+                cmd.u.dynamic_state.min_depth = min_depth;
+                cmd.u.dynamic_state.max_depth = max_depth;
+            }
             break;
 
         case HGFX_OP_BIND_INDEX:

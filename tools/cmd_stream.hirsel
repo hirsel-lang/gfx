@@ -1,5 +1,5 @@
 // Prints, as lowercase hex, a command stream of one packet of each of the 18 opcodes in opcode
-// order, then one instanced-mesh draw. Every field carries a distinct non-zero value, and every
+// order, then one instanced-mesh draw and extended viewport packet. Every
 // u64 field has a non-zero high word. tests/c/test_cmd_stream.c decodes these bytes with the C
 // decoder and checks each field against the same hand-placed values (docs/layouts.md is the
 // layout both sides follow). tools/cmd-stream.sh builds this beside gfx.hirsel and cmd.hirsel.
@@ -59,6 +59,10 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
         2.25, -1.25, 0x1209)
     cmd.draw_mesh_instances(mut enc, 0x1301, 0x1302, 0x1303, 0x1304, 0x1305, 0x1306, 0xc00001307,
         cmd.INDEX_U16, 0x1308, 0x1309, 0x130a, 0.5, -2.0, 0.25, 0.375)
+    if let Error(_) = cmd.set_dynamic_state_with_depth_range(mut enc, cmd.DYN_VIEWPORT |
+        cmd.DYN_SCISSOR, 2.0, 4.0, 64.0, 32.0, 3, 5, 61, 27, 0, 0.0, 0.25, 0.75) {
+        return Error(Exit(status: 1))
+    }
     let wire = cmd.finish(take enc)
     let mut text = string.new()
     for b in wire {

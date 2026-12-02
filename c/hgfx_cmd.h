@@ -121,6 +121,18 @@ typedef struct HgfxCmdBeginRender {
     uint16_t render_h;
 } HgfxCmdBeginRender;
 
+/* The wire format has one color attachment. Resolve discards its MSAA source. */
+static inline uint32_t hgfx_stored_color_id(const HgfxCmdBeginRender *br) {
+    uint32_t store = (br->load_store_flags >> 2) & 3u;
+    if (store == HGFX_STORE_STORE) return br->color_tex_id;
+    if (store == HGFX_STORE_RESOLVE) return br->resolve_tex_id;
+    return HGFX_TEX_ID_NONE;
+}
+
+static inline int hgfx_color_can_publish(uint32_t usage_flags) {
+    return (usage_flags & (HGFX_TEX_SAMPLED | HGFX_TEX_MEMORYLESS)) == HGFX_TEX_SAMPLED;
+}
+
 typedef struct HgfxCmdDynamicState {
     uint32_t state_mask;
     float    vp_x, vp_y, vp_w, vp_h;
@@ -128,6 +140,7 @@ typedef struct HgfxCmdDynamicState {
     uint32_t sc_w, sc_h;
     uint32_t cull_front_flags; /* bit0..1: cull(0=none,1=front,2=back), bit2: cw */
     float    depth_bias_const;
+    float    min_depth, max_depth;
 } HgfxCmdDynamicState;
 
 typedef struct HgfxCmdBindIndex {

@@ -115,6 +115,7 @@ static int32_t check_packet(void *user, const HgfxCmdDecoded *cmd) {
         EXPECT(cmd->u.dynamic_state.sc_h == 361u);
         EXPECT(cmd->u.dynamic_state.cull_front_flags == 6u);
         EXPECT(cmd->u.dynamic_state.depth_bias_const == -0.75f);
+        EXPECT(cmd->u.dynamic_state.min_depth == 0.0f && cmd->u.dynamic_state.max_depth == 1.0f);
         break;
     case 9:
         EXPECT(cmd->opcode == HGFX_OP_BIND_GRAPHICS && cmd->byte_size == 8u);
@@ -215,6 +216,17 @@ static int32_t check_packet(void *user, const HgfxCmdDecoded *cmd) {
         EXPECT(cmd->u.draw_indexed.vertex_offset == 0);
         EXPECT(cmd->u.draw_indexed.first_instance == 0x130Au);
         break;
+    case 22:
+        EXPECT(cmd->opcode == HGFX_OP_SET_DYNAMIC_STATE && cmd->byte_size == 56u);
+        EXPECT(cmd->u.dynamic_state.state_mask == (HGFX_DYN_VIEWPORT | HGFX_DYN_SCISSOR));
+        EXPECT(cmd->u.dynamic_state.vp_x == 2.0f && cmd->u.dynamic_state.vp_y == 4.0f);
+        EXPECT(cmd->u.dynamic_state.vp_w == 64.0f && cmd->u.dynamic_state.vp_h == 32.0f);
+        EXPECT(cmd->u.dynamic_state.sc_x == 3 && cmd->u.dynamic_state.sc_y == 5);
+        EXPECT(cmd->u.dynamic_state.sc_w == 61u && cmd->u.dynamic_state.sc_h == 27u);
+        EXPECT(cmd->u.dynamic_state.cull_front_flags == 0u);
+        EXPECT(cmd->u.dynamic_state.depth_bias_const == 0.0f);
+        EXPECT(cmd->u.dynamic_state.min_depth == 0.25f && cmd->u.dynamic_state.max_depth == 0.75f);
+        break;
     default:
         EXPECT(!"unexpected extra packet");
         break;
@@ -223,7 +235,66 @@ static int32_t check_packet(void *user, const HgfxCmdDecoded *cmd) {
     return HGFX_OK;
 }
 
+typedef struct DepthPacketResult {
+    unsigned count;
+    float min_depth, max_depth;
+} DepthPacketResult;
+
+static int32_t capture_dynamic_state(void *user, const HgfxCmdDecoded *cmd) {
+    DepthPacketResult *result = user;
+    if (cmd->opcode != HGFX_OP_SET_DYNAMIC_STATE) return HGFX_ERR_INVALID_CMD;
+    ++result->count;
+    result->min_depth = cmd->u.dynamic_state.min_depth;
+    result->max_depth = cmd->u.dynamic_state.max_depth;
+    return HGFX_OK;
+}
+
+static void test_viewport_depth_packets(void) {
+    const struct {
+        uint8_t size, mask;
+        uint32_t min_bits, max_bits;
+        int valid;
+    } cases[] = {
+        {48, HGFX_DYN_VIEWPORT, 0, 0, 1},
+        {48, HGFX_DYN_SCISSOR, 0, 0, 1},
+        {56, HGFX_DYN_VIEWPORT, 0, 0x3f000000, 1},
+        {56, HGFX_DYN_VIEWPORT, 0x3f000000, 0x3f800000, 1},
+        {56, HGFX_DYN_VIEWPORT, 0x3f000000, 0x3f000000, 1},
+        {56, HGFX_DYN_VIEWPORT, 0x7fc00000, 0x3f800000, 0},
+        {56, HGFX_DYN_VIEWPORT, 0, 0x7fc00000, 0},
+        {56, HGFX_DYN_VIEWPORT, 0, 0x7f800000, 0},
+        {56, HGFX_DYN_VIEWPORT, 0xff800000, 0x3f800000, 0},
+        {56, HGFX_DYN_VIEWPORT, 0xbf000000, 0x3f800000, 0},
+        {56, HGFX_DYN_VIEWPORT, 0, 0x40000000, 0},
+        {56, HGFX_DYN_VIEWPORT, 0x3f800000, 0x3f000000, 0},
+        {56, HGFX_DYN_SCISSOR, 0, 0x3f800000, 0},
+        {40, HGFX_DYN_VIEWPORT, 0, 0, 0},
+        {52, HGFX_DYN_VIEWPORT, 0, 0, 0},
+        {64, HGFX_DYN_VIEWPORT, 0, 0, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t packet[64] = { HGFX_OP_SET_DYNAMIC_STATE, 0, cases[i].size, 0, cases[i].mask };
+        for (unsigned j = 0; j < 4; ++j) {
+            packet[48 + j] = (uint8_t)(cases[i].min_bits >> (8u * j));
+            packet[52 + j] = (uint8_t)(cases[i].max_bits >> (8u * j));
+        }
+        DepthPacketResult result = {0};
+        int rc = hgfx_cmd_decode(packet, cases[i].size, capture_dynamic_state, &result);
+        float min_depth = cases[i].size == 48 ? 0.0f : rd_f32(packet + 48);
+        float max_depth = cases[i].size == 48 ? 1.0f : rd_f32(packet + 52);
+        if (rc != (cases[i].valid ? HGFX_OK : HGFX_ERR_INVALID_CMD) ||
+            result.count != (unsigned)cases[i].valid ||
+            (cases[i].valid && (result.min_depth != min_depth || result.max_depth != max_depth))) {
+            fprintf(stderr, "viewport depth packet case %zu returned %d, visited %u packets, depth [%g, %g]\n",
+                    i, rc, result.count, result.min_depth, result.max_depth);
+            ++g_failures;
+        }
+    }
+}
+
 int main(int argc, char **argv) {
+    test_viewport_depth_packets();
+    if (argc == 1) return g_failures != 0;
     if (argc != 2) {
         fprintf(stderr, "usage: %s HIRSEL_CMD_BIN\n", argv[0]);
         return 2;
@@ -242,14 +313,14 @@ int main(int argc, char **argv) {
         fprintf(stderr, "hgfx_cmd_decode rejected the Hirsel stream at packet %d: %d\n", g_index, rc);
         return 1;
     }
-    if (g_index != 22) {
-        fprintf(stderr, "decoded %d packets, expected 22\n", g_index);
+    if (g_index != 23) {
+        fprintf(stderr, "decoded %d packets, expected 23\n", g_index);
         g_failures++;
     }
     if (g_failures != 0) {
         fprintf(stderr, "FAIL: %d field mismatches between the Hirsel encoder and the C decoder\n", g_failures);
         return 1;
     }
-    printf("PASS: %zu bytes, 22 packets (18 opcodes, then one instanced-mesh draw), every field matches\n", len);
+    printf("PASS: %zu bytes, 23 packets (18 opcodes, one instanced-mesh draw, and extended viewport state), every field matches\n", len);
     return 0;
 }
