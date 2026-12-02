@@ -15,63 +15,15 @@
 /*
  * macOS Metal 3 smoke test:
  *   1. Verifies compile & link against libhgfx.a + Apple frameworks.
- *   2. Verifies 18-opcode command-stream round-trip.
- *   3. If a Metal device exists on the runner (MTLCreateSystemDefaultDevice != nil),
+ *   2. If a Metal device exists on the runner (MTLCreateSystemDefaultDevice != nil),
  *      runs headless Metal offscreen Quad8 vs CPU rasterizer + A6 late-latch proof.
  *      If the CI runner has no Metal GPU, the test fails: a run without a device proves nothing.
  */
-
-static int g_cmd_count = 0;
-static uint16_t g_seen_opcodes[32];
-
-static int32_t record_opcode_visitor(void *user, const HgfxCmdDecoded *cmd) {
-    (void)user;
-    if (g_cmd_count < 32) g_seen_opcodes[g_cmd_count] = cmd->opcode;
-    g_cmd_count++;
-    return HGFX_OK;
-}
-
-static void test_cmd_decoder(void) {
-    OracleCmdBuf cb;
-    cmd_init(&cb, 4096);
-    cmd_barrier(&cb, HGFX_BARRIER_COMPUTE_TO_DRAW);
-    cmd_u16(&cb, HGFX_OP_COPY_BUFFER); cmd_u16(&cb, 40u);
-    cmd_u32(&cb, 1u); cmd_u32(&cb, 2u); cmd_u64(&cb, 0u); cmd_u64(&cb, 0u); cmd_u64(&cb, 64u); cmd_u32(&cb, 0u);
-    cmd_fill_zero(&cb, 3u, 0u, 64u);
-    cmd_bind_compute(&cb, 1u);
-    uint32_t pc[4] = {1, 2, 3, 4};
-    cmd_push_const(&cb, HGFX_STAGE_COMPUTE, 0u, pc, 16u);
-    cmd_dispatch(&cb, 1u, 1u, 1u);
-    cmd_u16(&cb, HGFX_OP_DISPATCH_INDIRECT); cmd_u16(&cb, 16u); cmd_u32(&cb, 4u); cmd_u64(&cb, 0u);
-    float clr[4] = {0.1f, 0.2f, 0.3f, 1.0f};
-    cmd_begin_render(&cb, 1u, HGFX_TEX_ID_NONE, 2u,
-                     hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 1u),
-                     clr, 1.0f, 64u, 64u);
-    cmd_set_viewport_scissor(&cb, 64u, 64u);
-    cmd_bind_graphics(&cb, 2u);
-    cmd_bind_index(&cb, 5u, 0u, HGFX_INDEX_U16);
-    cmd_u16(&cb, HGFX_OP_DRAW_INDEXED); cmd_u16(&cb, 24u);
-    cmd_u32(&cb, 6u); cmd_u32(&cb, 1u); cmd_u32(&cb, 0u); cmd_u32(&cb, 0u); cmd_u32(&cb, 0u);
-    cmd_draw_indexed_indirect(&cb, 6u, 0u, 1u, 20u);
-    cmd_draw_indexed_indirect_count(&cb, 6u, 0u, 7u, 16u, 0u, 20u);
-    cmd_end_render(&cb);
-    cmd_u16(&cb, HGFX_OP_TIMESTAMP); cmd_u16(&cb, 8u); cmd_u32(&cb, 0u);
-    cmd_copy_tex_to_buf(&cb, 1u, 8u, 0u, 64u, 64u);
-    cmd_draw_sdf_decals(&cb, 4u, 9u, 10u, 11u, 0u, 5u, 0u, 8u, -2.0f, -1.5f, 0u);
-
-    g_cmd_count = 0;
-    assert(hgfx_cmd_decode(cb.buf, cb.len, record_opcode_visitor, NULL) == HGFX_OK);
-    assert(g_cmd_count == 18);
-    for (uint16_t i = 0; i < 18u; ++i) assert(g_seen_opcodes[i] == (uint16_t)(i + 1u));
-    cmd_free(&cb);
-    printf("[darwin] Command-stream decoder round-trip: PASS (18 opcodes)\n");
-}
 
 int main(int argc, char **argv) {
     @autoreleasepool {
         const char *metallib_path = (argc > 1) ? argv[1] : "shaders/out/hgfx_shaders.metallib";
         printf("=== hirsel.ai/gfx Darwin Metal 3 Smoke Suite ===\n");
-        test_cmd_decoder();
 
         id<MTLDevice> probe = MTLCreateSystemDefaultDevice();
         if (!probe) {

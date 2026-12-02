@@ -1,5 +1,5 @@
-// Prints, as lowercase hex, the command stream law_command_stream_round_trip_all_opcodes
-// encodes: one packet of each of the 18 opcodes, in opcode order. tools/cmd-stream.sh builds
+// Prints, as lowercase hex, a command stream of one packet of each of the 18 opcodes, in
+// opcode order, with the field values the C smoke test expects. tools/cmd-stream.sh builds
 // it beside gfx.hirsel and cmd.hirsel, and the C smoke test decodes its bytes
 // (HGFX_HIRSEL_CMD_BIN).
 const DIGITS: Inline[char, 16] =['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c',
