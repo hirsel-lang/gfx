@@ -8,7 +8,7 @@ pkg_v1.Package(
         package: "hirsel.ai/ui_im", major: 1,
         root: "sha256:8409d1217e062450f397b8701918e5d7b5ac7e7d99cd4cb5a2ddf760a7046688",
         locator: Git(url: "https://github.com/hirsel-lang/ui_im",
-        rev: "2bb57c4e43127d312efac6a0cd8d5a2c4adc6cf5", reference: None, dir: None),
+        rev: "b91d2b9201fd77c07143c3c59458686166800bf2", reference: None, dir: None),
         authority: []))],
     program: Some(Program(module: Some("ui_frame"), grants: Some([Stdout]))),
 )
