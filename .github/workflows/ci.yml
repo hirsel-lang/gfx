@@ -61,8 +61,8 @@ jobs:
             ./build/bench_p4 shaders/out 2048 3
 
   darwin:
-    name: Darwin Metal 3 + Cocoa + FFI-3 (macos-26 aarch64)
-    runs-on: macos-26
+    name: Darwin Metal 3 + Cocoa + FFI-3 (macos-15 aarch64)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
