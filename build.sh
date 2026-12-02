@@ -171,7 +171,7 @@ _hgfx_frame_latch_and_submit
 _hgfx_wait_idle
 EOF
 
-    ld -r -unexported_symbols_list /dev/null -exported_symbols_list "$EXPORTS_FILE" \
+    ld -r -exported_symbols_list "$EXPORTS_FILE" \
         "$OUT_DIR/obj/hgfx_cmd.o" \
         "$OUT_DIR/obj/hgfx_win_macos.o" \
         "$OUT_DIR/obj/hgfx_metal.o" \
