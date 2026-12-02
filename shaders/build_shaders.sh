@@ -36,6 +36,8 @@ compile_entry voxel_forward.slang fragment fs_voxel_opaque voxel_fs_opaque
 compile_entry voxel_forward.slang fragment fs_voxel_cutout voxel_fs_cutout
 compile_entry ui_im.slang         vertex   vs_ui           ui_vs
 compile_entry ui_im.slang         fragment fs_ui           ui_fs
+compile_entry sdf_decal.slang     vertex   vs_sdf_decal    sdf_decal_vs
+compile_entry sdf_decal.slang     fragment fs_sdf_decal    sdf_decal_fs
 
 # Enforce the 4 Metal portability rules + A5 no-discard rule
 python3 "$DIR/check_metal_rules.py" "$DIR"

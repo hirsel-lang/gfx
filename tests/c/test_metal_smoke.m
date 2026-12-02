@@ -57,13 +57,14 @@ static void test_cmd_decoder(void) {
     cmd_end_render(&cb);
     cmd_u16(&cb, HGFX_OP_TIMESTAMP); cmd_u16(&cb, 8u); cmd_u32(&cb, 0u);
     cmd_copy_tex_to_buf(&cb, 1u, 8u, 0u, 64u, 64u);
+    cmd_draw_sdf_decals(&cb, 4u, 9u, 10u, 11u, 0u, 5u, 0u, 8u, -2.0f, -1.5f, 0u);
 
     g_cmd_count = 0;
     assert(hgfx_cmd_decode(cb.buf, cb.len, record_opcode_visitor, NULL) == HGFX_OK);
-    assert(g_cmd_count == 17);
-    for (uint16_t i = 0; i < 17u; ++i) assert(g_seen_opcodes[i] == (uint16_t)(i + 1u));
+    assert(g_cmd_count == 18);
+    for (uint16_t i = 0; i < 18u; ++i) assert(g_seen_opcodes[i] == (uint16_t)(i + 1u));
     cmd_free(&cb);
-    printf("[darwin] Command-stream decoder round-trip: PASS (17 opcodes)\n");
+    printf("[darwin] Command-stream decoder round-trip: PASS (18 opcodes)\n");
 }
 
 int main(int argc, char **argv) {

@@ -32,7 +32,7 @@ static int32_t record_opcode_visitor(void *user, const HgfxCmdDecoded *cmd) {
 }
 
 static void test_cmd_decoder_round_trip(void) {
-    printf("[test 5] Command-stream decoder round-trip (all 17 opcodes)...\n");
+    printf("[test 5] Command-stream decoder round-trip (all 18 opcodes)...\n");
     OracleCmdBuf cb;
     cmd_init(&cb, 4096);
 
@@ -76,12 +76,14 @@ static void test_cmd_decoder_round_trip(void) {
     cmd_u16(&cb, HGFX_OP_TIMESTAMP); cmd_u16(&cb, 8u); cmd_u32(&cb, 3u);
     /* 17. COPY_TEXTURE_TO_BUFFER */
     cmd_copy_tex_to_buf(&cb, 1u, 8u, 0u, 64u, 64u);
+    /* 18. DRAW_SDF_DECALS */
+    cmd_draw_sdf_decals(&cb, 4u, 9u, 10u, 11u, 0u, 5u, 0u, 8u, -2.0f, -1.5f, 0u);
 
     g_cmd_count = 0;
     int32_t rc = hgfx_cmd_decode(cb.buf, cb.len, record_opcode_visitor, NULL);
     assert(rc == HGFX_OK);
-    assert(g_cmd_count == 17);
-    for (uint16_t i = 0; i < 17u; ++i) {
+    assert(g_cmd_count == 18);
+    for (uint16_t i = 0; i < 18u; ++i) {
         assert(g_seen_opcodes[i] == (uint16_t)(i + 1u));
     }
 
@@ -133,7 +135,7 @@ int main(int argc, char **argv) {
     printf("  surface: %ux%u backend=%u caps=0x%x\n", sinfo[0], sinfo[1], sinfo[4], sinfo[5]);
 
     /* Load SPIR-V shaders compiled by pinned slangc */
-    size_t cull_len = 0, vs_len = 0, fs_len = 0, fs_cut_len = 0;
+    size_t cull_len = 0, vs_len = 0, fs_len = 0, fs_cut_len = 0, dvs_len = 0, dfs_len = 0;
     snprintf(path, sizeof(path), "%s/voxel_cull.spv", shader_dir);
     uint8_t *cull_spv = oracle_read_file(path, &cull_len);
     snprintf(path, sizeof(path), "%s/voxel_vs.spv", shader_dir);
@@ -142,7 +144,11 @@ int main(int argc, char **argv) {
     uint8_t *fs_spv = oracle_read_file(path, &fs_len);
     snprintf(path, sizeof(path), "%s/voxel_fs_cutout.spv", shader_dir);
     uint8_t *fs_cut_spv = oracle_read_file(path, &fs_cut_len);
-    assert(cull_spv && vs_spv && fs_spv && fs_cut_spv);
+    snprintf(path, sizeof(path), "%s/sdf_decal_vs.spv", shader_dir);
+    uint8_t *dvs_spv = oracle_read_file(path, &dvs_len);
+    snprintf(path, sizeof(path), "%s/sdf_decal_fs.spv", shader_dir);
+    uint8_t *dfs_spv = oracle_read_file(path, &dfs_len);
+    assert(cull_spv && vs_spv && fs_spv && fs_cut_spv && dvs_spv && dfs_spv);
 
     /* Create pipelines */
     uint32_t c_spec[1] = { 1u };
@@ -163,7 +169,22 @@ int main(int argc, char **argv) {
     HgfxPipeline *pso_vox_4x = hgfx_create_graphics_pipeline(ctx, vs_spv, vs_len, fs_cut_spv, fs_cut_len, g4x_desc, 8u);
     assert(pso_vox_4x != NULL);
 
-    free(cull_spv); free(vs_spv); free(fs_spv); free(fs_cut_spv);
+    uint32_t g4x_op_desc[8] = {
+        4u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 4u,
+        HGFX_PSO_DEPTH_TEST | HGFX_PSO_DEPTH_WRITE, 32u, 0u, 0u
+    };
+    HgfxPipeline *pso_vox_4x_op = hgfx_create_graphics_pipeline(ctx, vs_spv, vs_len, fs_spv, fs_len, g4x_op_desc, 8u);
+    assert(pso_vox_4x_op != NULL);
+
+    /* SDF decal PSO: 4x MSAA, depth test ON, depth write OFF, alpha-to-coverage ON, slope-scaled depth bias ON */
+    uint32_t decal_desc[8] = {
+        5u, HGFX_FORMAT_RGBA8_UNORM, HGFX_FORMAT_D32_FLOAT, 4u,
+        HGFX_PSO_DEPTH_TEST | HGFX_PSO_ALPHA_TO_COVERAGE | HGFX_PSO_DEPTH_BIAS, 32u, 0u, 0u
+    };
+    HgfxPipeline *pso_decal = hgfx_create_graphics_pipeline(ctx, dvs_spv, dvs_len, dfs_spv, dfs_len, decal_desc, 8u);
+    assert(pso_decal != NULL);
+
+    free(cull_spv); free(vs_spv); free(fs_spv); free(fs_cut_spv); free(dvs_spv); free(dfs_spv);
 
     /* Create GPU buffers */
     const uint32_t W = 64u, H = 64u;
@@ -376,8 +397,155 @@ int main(int argc, char **argv) {
     assert(latch_mismatches == 0u);
     printf("  PASS\n");
 
-    /* Test 5: Command-stream decoder round-trip */
+    /* Test 5: Command-stream decoder round-trip (all 18 opcodes) */
     test_cmd_decoder_round_trip();
+
+    /* Test 6: SDF decal law (4x MSAA alpha-to-coverage, slope-scaled depth bias, no discard,
+     * drawn after opaque Quad8 in the same render pass so depth stays memoryless).
+     * Catches wrong atlas UV, wrong depth-bias sign, and missing decal-over-surface ordering. */
+    printf("[test 6] SDF decal pass on Quad8 scene vs CPU rasterizer oracle...\n");
+    const uint32_t ATLAS_SZ = 64u;
+    uint8_t *sdf_atlas = (uint8_t *)malloc(ATLAS_SZ * ATLAS_SZ);
+    oracle_generate_sdf_atlas(sdf_atlas, ATLAS_SZ);
+
+    uint32_t td_atlas[7] = { ATLAS_SZ, ATLAS_SZ, 1u, 1u, HGFX_FORMAT_R8_UNORM, HGFX_TEX_SAMPLED, 1u };
+    HgfxTexture *tex_atlas = hgfx_create_texture(ctx, td_atlas, 7u);
+    assert(tex_atlas != NULL);
+    assert(hgfx_upload_texture_u8(ctx, tex_atlas, 0u, 0u, sdf_atlas, ATLAS_SZ * ATLAS_SZ) == HGFX_OK);
+    uint32_t id_atlas = hgfx_texture_bindless_id(ctx, tex_atlas, 0u);
+
+    HgfxBuffer *buf_decals = hgfx_create_buffer(ctx, 4096u, HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+    assert(buf_decals != NULL);
+    uint32_t id_decals = hgfx_buffer_bindless_id(ctx, buf_decals);
+
+    /* Three face-aligned decals (normal_offset = 0.0f so depth bias sign is directly exercised):
+     *   0: Disk SDF (quadrant [0..0.5, 0..0.5]) coplanar on Quad 0 (+Z at z=4.0), bright yellow
+     *   1: Box SDF  (quadrant [0.5..1, 0.5..1]) coplanar on Quad 1 (+Z at z=6.0), bright cyan
+     *   2: Occluded disk SDF behind Quad 0 (z=5.0), magenta — must NOT bleed over Quad 0 */
+    OracleSdfDecal decals[3];
+    memset(decals, 0, sizeof(decals));
+    /* Decal 0 on Quad 0 [1..5]x[1..5] at z=4 */
+    decals[0].origin[0] = 1.0f; decals[0].origin[1] = 1.0f; decals[0].origin[2] = 4.0f;
+    decals[0].normal_offset = 0.0f;
+    decals[0].edge_u[0] = 4.0f; decals[0].edge_v[1] = 4.0f;
+    decals[0].color_rgba = 0xFF20F0F8u; /* R=248, G=240, B=32, A=255 */
+    decals[0].edge_threshold = 0.5f;
+    decals[0].uv_rect[0] = 0.0f; decals[0].uv_rect[1] = 0.0f; decals[0].uv_rect[2] = 0.5f; decals[0].uv_rect[3] = 0.5f;
+    decals[0].edge_softness = 0.02f;
+
+    /* Decal 1 on Quad 1 [3..7]x[3..7] at z=6 (visible region x in [5..7] or y in [5..7]) */
+    decals[1].origin[0] = 3.0f; decals[1].origin[1] = 3.0f; decals[1].origin[2] = 6.0f;
+    decals[1].normal_offset = 0.0f;
+    decals[1].edge_u[0] = 4.0f; decals[1].edge_v[1] = 4.0f;
+    decals[1].color_rgba = 0xFFF8E820u; /* R=32, G=232, B=248, A=255 */
+    decals[1].edge_threshold = 0.5f;
+    decals[1].uv_rect[0] = 0.5f; decals[1].uv_rect[1] = 0.5f; decals[1].uv_rect[2] = 1.0f; decals[1].uv_rect[3] = 1.0f;
+    decals[1].edge_softness = 0.02f;
+
+    /* Decal 2 occluded behind Quad 0 (z=5.0 > z=4.0) */
+    decals[2].origin[0] = 1.5f; decals[2].origin[1] = 1.5f; decals[2].origin[2] = 5.0f;
+    decals[2].normal_offset = 0.0f;
+    decals[2].edge_u[0] = 3.0f; decals[2].edge_v[1] = 3.0f;
+    decals[2].color_rgba = 0xFFF020F0u; /* magenta */
+    decals[2].edge_threshold = 0.5f;
+    decals[2].uv_rect[0] = 0.0f; decals[2].uv_rect[1] = 0.0f; decals[2].uv_rect[2] = 0.5f; decals[2].uv_rect[3] = 0.5f;
+    decals[2].edge_softness = 0.02f;
+
+    assert(hgfx_upload_u8(ctx, buf_decals, 0u, (const uint8_t *)decals, sizeof(decals)) == HGFX_OK);
+
+    /* Render pass: opaque Quad8 first, then HGFX_OP_DRAW_SDF_DECALS in the SAME 4x MSAA pass */
+    assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+    cmd_reset(&cb);
+    cmd_begin_render(&cb, id_c4x, id_c1x, id_d4x,
+                     hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_RESOLVE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 4u),
+                     clear_col, 1.0f, (uint16_t)W, (uint16_t)H);
+    cmd_set_viewport_scissor(&cb, W, H);
+    cmd_bind_graphics(&cb, 4u); /* opaque 4x MSAA voxel PSO */
+    cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &vpush, sizeof(vpush));
+    cmd_bind_index(&cb, id_idx, 0u, HGFX_INDEX_U16);
+    cmd_draw_indexed_indirect(&cb, id_ind, 0u, 1u, 20u);
+    /* SDF decal pass drawn after opaque pass, depth stays memoryless, negative bias for LEQ depth */
+    cmd_draw_sdf_decals(&cb, 5u, id_decals, id_atlas, id_cam, 0u, id_idx, 0u, 3u, -4.0f, -1.5f, 0u);
+    cmd_end_render(&cb);
+    cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+    cmd_copy_tex_to_buf(&cb, id_c1x, id_rb, 0u, W, H);
+
+    assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+    assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_a, 16u) == HGFX_OK);
+    assert(hgfx_wait_idle(ctx) == HGFX_OK);
+    assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
+
+    uint8_t *cls_mask = (uint8_t *)malloc(W * H);
+    oracle_rasterize_quads_and_sdf_decals(
+        quads, 3u, zero_origin, decals, 3u, sdf_atlas, ATLAS_SZ, -4.0f,
+        vp_a, sun_dir, ambient, clear_col, W, H, cpu_px, cls_mask);
+
+    uint32_t decal_interior_ok = 0u, surface_exterior_ok = 0u, interior_mismatches = 0u, edge_pixels = 0u;
+    for (uint32_t i = 0; i < W * H; ++i) {
+        if (cls_mask[i] == 2u) {
+            edge_pixels++;
+            continue; /* 4x MSAA subpixel dithering transition boundary */
+        }
+        int bad = 0;
+        for (uint32_t c = 0; c < 3u; ++c) {
+            if (abs((int)gpu_px[i * 4 + c] - (int)cpu_px[i * 4 + c]) > 3) bad = 1;
+        }
+        if (bad) {
+            interior_mismatches++;
+        } else if (cls_mask[i] == 1u) {
+            decal_interior_ok++;
+        } else {
+            surface_exterior_ok++;
+        }
+    }
+    printf("  decal_interior_ok=%u surface_exterior_ok=%u edge_pixels=%u mismatches=%u\n",
+           decal_interior_ok, surface_exterior_ok, edge_pixels, interior_mismatches);
+    assert(decal_interior_ok > 350u);   /* both yellow disk + cyan box decals rendered */
+    assert(surface_exterior_ok > 3000u); /* underlying Quad8 surface & background intact */
+    assert(interior_mismatches == 0u);   /* exact match to CPU SDF + depth-bias oracle */
+
+    /* Negative control: flip depth-bias sign (+4.0f pushes coplanar decals behind LEQ surface) */
+    assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+    cmd_reset(&cb);
+    cmd_begin_render(&cb, id_c4x, id_c1x, id_d4x,
+                     hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_RESOLVE, HGFX_LOAD_CLEAR, HGFX_STORE_DONT_CARE, 4u),
+                     clear_col, 1.0f, (uint16_t)W, (uint16_t)H);
+    cmd_set_viewport_scissor(&cb, W, H);
+    cmd_bind_graphics(&cb, 4u);
+    cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &vpush, sizeof(vpush));
+    cmd_bind_index(&cb, id_idx, 0u, HGFX_INDEX_U16);
+    cmd_draw_indexed_indirect(&cb, id_ind, 0u, 1u, 20u);
+    cmd_draw_sdf_decals(&cb, 5u, id_decals, id_atlas, id_cam, 0u, id_idx, 0u, 3u, +4.0f, +1.5f, 0u);
+    cmd_end_render(&cb);
+    cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+    cmd_copy_tex_to_buf(&cb, id_c1x, id_rb, 0u, W, H);
+    assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+    assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_a, 16u) == HGFX_OK);
+    assert(hgfx_wait_idle(ctx) == HGFX_OK);
+    assert(hgfx_internal_readback_buffer(ctx, buf_rb, 0u, gpu_px, W * H * 4u) == HGFX_OK);
+
+    /* With wrong (+4.0) depth bias sign, coplanar decals must fail depth test and match plain Quad8 */
+    oracle_rasterize_quads(quads, 3u, zero_origin, vp_a, sun_dir, ambient, clear_col, W, H, cpu_px);
+    uint32_t wrong_sign_leaks = 0u;
+    for (uint32_t i = 0; i < W * H; ++i) {
+        if (cls_mask[i] == 1u) {
+            if (abs((int)gpu_px[i * 4 + 0] - (int)cpu_px[i * 4 + 0]) > 3 ||
+                abs((int)gpu_px[i * 4 + 1] - (int)cpu_px[i * 4 + 1]) > 3 ||
+                abs((int)gpu_px[i * 4 + 2] - (int)cpu_px[i * 4 + 2]) > 3) {
+                wrong_sign_leaks++;
+            }
+        }
+    }
+    printf("  wrong_bias_sign_leaks=%u (expected 0)\n", wrong_sign_leaks);
+    assert(wrong_sign_leaks == 0u);
+    printf("  PASS\n");
+
+    free(cls_mask);
+    free(sdf_atlas);
+    hgfx_destroy_texture(tex_atlas);
+    hgfx_destroy_buffer(buf_decals);
+    hgfx_destroy_pipeline(pso_vox_4x_op);
+    hgfx_destroy_pipeline(pso_decal);
 
     /* Verify ZERO Vulkan validation / SyncVal errors across entire run */
     uint32_t val_errs = hgfx_internal_validation_error_count(ctx);

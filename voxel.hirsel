@@ -30,6 +30,27 @@ pub type UiVertex {
     color_rgba: u32
 }
 
+pub type SdfDecal {
+    origin_x: f32,
+    origin_y: f32,
+    origin_z: f32,
+    normal_offset: f32,
+    edge_ux: f32,
+    edge_uy: f32,
+    edge_uz: f32,
+    color_rgba: u32,
+    edge_vx: f32,
+    edge_vy: f32,
+    edge_vz: f32,
+    edge_threshold: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    edge_softness: f32,
+    flags: u32
+}
+
 pub fn pack_quad8(f: Quad8Fields) -> Quad8 noalloc {
     let w_m1 = if f.width > 0 {
         f.width - 1
@@ -107,5 +128,54 @@ pub fn decode_ui_vertex(raw: Bytes, off: u64) -> Result[UiVertex, gfx.GfxError] 
         u: float.from_bits32(list.word_le(raw, off + 8)),
         v: float.from_bits32(list.word_le(raw, off + 12)),
         color_rgba: list.word_le(raw, off + 16),
+    ))
+}
+
+pub fn append_sdf_decal(mut out: Bytes, d: SdfDecal) {
+    push_u32_le(mut out, float.to_bits32(d.origin_x))
+    push_u32_le(mut out, float.to_bits32(d.origin_y))
+    push_u32_le(mut out, float.to_bits32(d.origin_z))
+    push_u32_le(mut out, float.to_bits32(d.normal_offset))
+    push_u32_le(mut out, float.to_bits32(d.edge_ux))
+    push_u32_le(mut out, float.to_bits32(d.edge_uy))
+    push_u32_le(mut out, float.to_bits32(d.edge_uz))
+    push_u32_le(mut out, d.color_rgba)
+    push_u32_le(mut out, float.to_bits32(d.edge_vx))
+    push_u32_le(mut out, float.to_bits32(d.edge_vy))
+    push_u32_le(mut out, float.to_bits32(d.edge_vz))
+    push_u32_le(mut out, float.to_bits32(d.edge_threshold))
+    push_u32_le(mut out, float.to_bits32(d.u0))
+    push_u32_le(mut out, float.to_bits32(d.v0))
+    push_u32_le(mut out, float.to_bits32(d.u1))
+    push_u32_le(mut out, float.to_bits32(d.v1))
+    push_u32_le(mut out, float.to_bits32(d.edge_softness))
+    push_u32_le(mut out, d.flags)
+    push_u32_le(mut out, 0)
+    push_u32_le(mut out, 0)
+}
+
+pub fn decode_sdf_decal(raw: Bytes, off: u64) -> Result[SdfDecal, gfx.GfxError] {
+    if off + 80 > list.len(raw) {
+        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    }
+    Ok(SdfDecal(
+        origin_x: float.from_bits32(list.word_le(raw, off)),
+        origin_y: float.from_bits32(list.word_le(raw, off + 4)),
+        origin_z: float.from_bits32(list.word_le(raw, off + 8)),
+        normal_offset: float.from_bits32(list.word_le(raw, off + 12)),
+        edge_ux: float.from_bits32(list.word_le(raw, off + 16)),
+        edge_uy: float.from_bits32(list.word_le(raw, off + 20)),
+        edge_uz: float.from_bits32(list.word_le(raw, off + 24)),
+        color_rgba: list.word_le(raw, off + 28),
+        edge_vx: float.from_bits32(list.word_le(raw, off + 32)),
+        edge_vy: float.from_bits32(list.word_le(raw, off + 36)),
+        edge_vz: float.from_bits32(list.word_le(raw, off + 40)),
+        edge_threshold: float.from_bits32(list.word_le(raw, off + 44)),
+        u0: float.from_bits32(list.word_le(raw, off + 48)),
+        v0: float.from_bits32(list.word_le(raw, off + 52)),
+        u1: float.from_bits32(list.word_le(raw, off + 56)),
+        v1: float.from_bits32(list.word_le(raw, off + 60)),
+        edge_softness: float.from_bits32(list.word_le(raw, off + 64)),
+        flags: list.word_le(raw, off + 68),
     ))
 }

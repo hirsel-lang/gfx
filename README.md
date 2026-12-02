@@ -4,8 +4,8 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 
 - **Zero SDL3 / SDL_gpu**, **zero `dlopen`/`dlsym`**, **zero runtime shader compilers**, **zero callbacks into Hirsel (FFI-1)**, and **zero `CAMetalDisplayLink`**.
 - **Exact 27 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
-- **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 17 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, timestamps, and texture readback.
-- **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, and buffer capacities.
+- **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 18 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, face-aligned instanced SDF decals (`HGFX_OP_DRAW_SDF_DECALS`), timestamps, and texture readback.
+- **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, instanced face-aligned SDF decals with slope-scaled depth bias over memoryless depth (caller-supplied single-channel SDF atlas; zero shipped glyphs or icons), and buffer capacities.
 - **Low-latency submission**: late-latched 64-byte view uniform (`hgfx_frame_latch_and_submit`) overwritten after encode and before submit, paired with a shared in-engine empty-queue pacer (`c/hgfx_pacer.h` / `pacer.hirsel`).
 - **Build-time Slang shader pipeline** (`shaders/`): pinned `slangc` `2026.23` emitting SPIR-V 1.6 and Metal 3.1 MSL, checked by `shaders/check_metal_rules.py` for Metal portability and opaque no-discard rules.
 

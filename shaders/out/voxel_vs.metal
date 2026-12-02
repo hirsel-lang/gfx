@@ -11,7 +11,7 @@ struct Quad8_0
 };
 
 
-#line 79
+#line 94
 float3 unpack_quad8_corner_0(const Quad8_0 thread* q_0, int3 chunk_origin_0, uint local_corner_0, float3 thread* out_normal_0, float thread* out_ao_0, uint thread* out_mat_id_0, float thread* out_sky_0)
 {
 
@@ -23,7 +23,7 @@ float3 unpack_quad8_corner_0(const Quad8_0 thread* q_0, int3 chunk_origin_0, uin
     uint h_0 = (((q_0->word0_0) >> 20U) & 31U) + 1U;
     uint dir_0 = ((q_0->word0_0) >> 25U) & 7U;
 
-#line 88
+#line 103
     uint _S1 = q_0->word1_0;
 
     uint ao0_0 = (q_0->word1_0) & 3U;
@@ -34,259 +34,259 @@ float3 unpack_quad8_corner_0(const Quad8_0 thread* q_0, int3 chunk_origin_0, uin
 
     *out_sky_0 = float((_S1 >> 20U) & 15U) / 15.0f;
 
-#line 96
+#line 111
     uint flip_0;
 
 
     if((ao0_0 + ao2_0) < (ao1_0 + ao3_0))
     {
 
-#line 99
+#line 114
         flip_0 = 1U;
 
-#line 99
+#line 114
     }
     else
     {
 
-#line 99
+#line 114
         flip_0 = 0U;
 
-#line 99
+#line 114
     }
     uint c_0 = (local_corner_0 + flip_0) & 3U;
 
     bool _S2 = c_0 == 1U;
 
-#line 102
+#line 117
     bool _S3;
 
-#line 102
+#line 117
     if(_S2)
     {
 
-#line 102
+#line 117
         _S3 = true;
 
-#line 102
+#line 117
     }
     else
     {
 
-#line 102
+#line 117
         _S3 = c_0 == 2U;
 
-#line 102
+#line 117
     }
 
-#line 102
+#line 117
     float u_0;
 
-#line 102
+#line 117
     if(_S3)
     {
 
-#line 102
+#line 117
         u_0 = float(w_0);
 
-#line 102
+#line 117
     }
     else
     {
 
-#line 102
+#line 117
         u_0 = 0.0f;
 
-#line 102
+#line 117
     }
     bool _S4 = c_0 == 2U;
 
-#line 103
+#line 118
     if(_S4)
     {
 
-#line 103
+#line 118
         _S3 = true;
 
-#line 103
+#line 118
     }
     else
     {
 
-#line 103
+#line 118
         _S3 = c_0 == 3U;
 
-#line 103
+#line 118
     }
 
-#line 103
+#line 118
     float v_0;
 
-#line 103
+#line 118
     if(_S3)
     {
 
-#line 103
+#line 118
         v_0 = float(h_0);
 
-#line 103
+#line 118
     }
     else
     {
 
-#line 103
+#line 118
         v_0 = 0.0f;
 
-#line 103
+#line 118
     }
 
-#line 103
+#line 118
     uint ao_val_0;
 
     if(c_0 == 0U)
     {
 
-#line 105
+#line 120
         ao_val_0 = ao0_0;
 
-#line 105
+#line 120
     }
     else
     {
 
-#line 105
+#line 120
         if(_S2)
         {
 
-#line 105
+#line 120
             flip_0 = ao1_0;
 
-#line 105
+#line 120
         }
         else
         {
 
-#line 105
+#line 120
             if(_S4)
             {
 
-#line 105
+#line 120
                 flip_0 = ao2_0;
 
-#line 105
+#line 120
             }
             else
             {
 
-#line 105
+#line 120
                 flip_0 = ao3_0;
 
-#line 105
+#line 120
             }
 
-#line 105
+#line 120
         }
 
-#line 105
+#line 120
         ao_val_0 = flip_0;
 
-#line 105
+#line 120
     }
     *out_ao_0 = 0.25f + 0.25f * float(ao_val_0);
 
     float3 base_0 = float3(float(chunk_origin_0.x) + float(x_0), float(chunk_origin_0.y) + float(y_0), float(chunk_origin_0.z) + float(z_0));
 
-#line 108
+#line 123
     float3 pos_0;
 
-#line 114
+#line 129
     if(dir_0 == 0U)
     {
 
-#line 115
+#line 130
         *out_normal_0 = float3(0.0f, 1.0f, 0.0f);
 
-#line 115
+#line 130
         pos_0 = base_0 + float3(u_0, 1.0f, v_0);
 
-#line 114
+#line 129
     }
     else
     {
         if(dir_0 == 1U)
         {
 
-#line 118
+#line 133
             *out_normal_0 = float3(0.0f, -1.0f, 0.0f);
 
-#line 118
+#line 133
             pos_0 = base_0 + float3(u_0, 0.0f, float(h_0) - v_0);
 
-#line 117
+#line 132
         }
         else
         {
             if(dir_0 == 2U)
             {
 
-#line 121
+#line 136
                 *out_normal_0 = float3(1.0f, 0.0f, 0.0f);
 
-#line 121
+#line 136
                 pos_0 = base_0 + float3(1.0f, v_0, u_0);
 
-#line 120
+#line 135
             }
             else
             {
                 if(dir_0 == 3U)
                 {
 
-#line 124
+#line 139
                     *out_normal_0 = float3(-1.0f, 0.0f, 0.0f);
 
-#line 124
+#line 139
                     pos_0 = base_0 + float3(0.0f, v_0, float(w_0) - u_0);
 
-#line 123
+#line 138
                 }
                 else
                 {
                     if(dir_0 == 4U)
                     {
 
-#line 127
+#line 142
                         *out_normal_0 = float3(0.0f, 0.0f, 1.0f);
 
-#line 127
+#line 142
                         pos_0 = base_0 + float3(u_0, v_0, 1.0f);
 
-#line 126
+#line 141
                     }
                     else
                     {
 
                         *out_normal_0 = float3(0.0f, 0.0f, -1.0f);
 
-#line 130
+#line 145
                         pos_0 = base_0 + float3(float(w_0) - u_0, v_0, 0.0f);
 
-#line 126
+#line 141
                     }
 
-#line 123
+#line 138
                 }
 
-#line 120
+#line 135
             }
 
-#line 117
+#line 132
         }
 
-#line 114
+#line 129
     }
 
-#line 133
+#line 148
     return pos_0;
 }
 
@@ -294,64 +294,64 @@ float3 unpack_quad8_corner_0(const Quad8_0 thread* q_0, int3 chunk_origin_0, uin
 float3 material_albedo_0(uint mat_id_0)
 {
 
-#line 138
+#line 153
     uint m_0 = mat_id_0 & 7U;
     if(m_0 == 1U)
     {
 
-#line 139
+#line 154
         return float3(0.85000002384185791f, 0.20000000298023224f, 0.20000000298023224f);
     }
 
-#line 140
+#line 155
     if(m_0 == 2U)
     {
 
-#line 140
+#line 155
         return float3(0.20000000298023224f, 0.75f, 0.30000001192092896f);
     }
 
-#line 141
+#line 156
     if(m_0 == 3U)
     {
 
-#line 141
+#line 156
         return float3(0.20000000298023224f, 0.40000000596046448f, 0.85000002384185791f);
     }
 
-#line 142
+#line 157
     if(m_0 == 4U)
     {
 
-#line 142
+#line 157
         return float3(0.85000002384185791f, 0.75f, 0.25f);
     }
 
-#line 143
+#line 158
     if(m_0 == 5U)
     {
 
-#line 143
+#line 158
         return float3(0.75f, 0.75f, 0.77999997138977051f);
     }
 
-#line 144
+#line 159
     if(m_0 == 6U)
     {
 
-#line 144
+#line 159
         return float3(0.60000002384185791f, 0.34999999403953552f, 0.20000000298023224f);
     }
 
-#line 145
+#line 160
     if(m_0 == 7U)
     {
 
-#line 145
+#line 160
         return float3(0.85000002384185791f, 0.30000001192092896f, 0.80000001192092896f);
     }
 
-#line 146
+#line 161
     return float3(0.5f, 0.5f, 0.5f);
 }
 

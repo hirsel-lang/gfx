@@ -133,6 +133,7 @@ enum {
     HGFX_PSO_CULL_BACK         = 1u << 5,
     HGFX_PSO_CULL_FRONT        = 1u << 6,
     HGFX_PSO_UI_VERTEX_INPUT   = 1u << 7,
+    HGFX_PSO_DEPTH_BIAS        = 1u << 8,
 };
 
 /* Special texture IDs for HGFX_OP_BEGIN_RENDER */
@@ -181,6 +182,7 @@ enum {
     HGFX_OP_END_RENDER                  = 15u,
     HGFX_OP_TIMESTAMP                   = 16u,
     HGFX_OP_COPY_TEXTURE_TO_BUFFER      = 17u,
+    HGFX_OP_DRAW_SDF_DECALS             = 18u,
 };
 
 /* --- 1. Lifecycle & Windowing (OS Thread 0 / L2 pinned) --- */

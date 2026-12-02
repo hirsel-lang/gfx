@@ -46,9 +46,9 @@ def check_slang(path: pathlib.Path) -> list[str]:
     if re.search(r"\bInterlockedAdd\s*\([^;]*\buint64_t\b", raw):
         errors.append(f"{path}: Rule 4 violation: 64-bit InterlockedAdd is unsupported on Metal")
 
-    # Rule 5 (A5): No discard in opaque voxel shader
-    if "voxel" in path.name and re.search(r"\bdiscard\b", raw):
-        errors.append(f"{path}: A5 violation: `discard` forbidden in voxel shaders (use alpha-to-coverage)")
+    # Rule 5: No discard in voxel or SDF decal shaders (use alpha-to-coverage)
+    if ("voxel" in path.name or "sdf_decal" in path.name) and re.search(r"\bdiscard\b", raw):
+        errors.append(f"{path}: no-discard violation: `discard` forbidden in voxel/decal shaders (use alpha-to-coverage)")
 
     return errors
 
@@ -65,9 +65,9 @@ def check_metal(path: pathlib.Path) -> list[str]:
     if re.search(r"atomic_ulong|atomic_long", raw):
         errors.append(f"{path}: Rule 4 violation in generated MSL: 64-bit atomic detected")
 
-    # Rule 5 (A5): No discard_fragment in voxel MSL
-    if "voxel" in path.name and re.search(r"\bdiscard_fragment\b", raw):
-        errors.append(f"{path}: A5 violation in generated MSL: discard_fragment in voxel shader")
+    # Rule 5: No discard_fragment in voxel or SDF decal MSL
+    if ("voxel" in path.name or "sdf_decal" in path.name) and re.search(r"\bdiscard_fragment\b", raw):
+        errors.append(f"{path}: no-discard violation in generated MSL: discard_fragment in voxel/decal shader")
 
     return errors
 

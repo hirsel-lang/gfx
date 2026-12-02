@@ -37,6 +37,8 @@ pub const OP_TIMESTAMP: u16 = 16
 
 pub const OP_COPY_TEXTURE_TO_BUFFER: u16 = 17
 
+pub const OP_DRAW_SDF_DECALS: u16 = 18
+
 pub const BARRIER_COMPUTE_TO_DRAW: u32 = 1
 
 pub const BARRIER_TRANSFER_TO_SHADER: u32 = 2
@@ -95,7 +97,9 @@ pub type Packet = Barrier(flags: u32, src_stage: u32, dst_stage: u32, src_access
     offset: u64, draw_count: u32, stride: u32) | DrawIndexedIndirectCount(draw_buf: u32,
     draw_off: u64, count_buf: u32, max_draws: u32, count_off: u64, stride: u32) | EndRender
     | Timestamp(query_slot: u32) | CopyTextureToBuffer(src_tex: u32, dst_buf: u32, mip_layer: u32,
-    dst_off: u64, width: u32, height: u32)
+    dst_off: u64, width: u32, height: u32) | DrawSdfDecals(pso_id: u32, decal_buf_id: u32,
+    atlas_tex_id: u32, camera_ubo_id: u32, camera_ubo_off: u32, index_buf_id: u32, first_decal: u32,
+    decal_count: u32, depth_bias_const: f32, depth_bias_slope: f32, sampler_id: u32)
 
 pub fn pack_render_flags(color_load: u32, color_store: u32, depth_load: u32, depth_store: u32,
     sample_count: u32) -> u32 noalloc {
@@ -349,6 +353,24 @@ pub fn copy_texture_to_buffer(mut enc: Encoder, src_tex: u32, dst_buf: u32, mip_
     put_u32(mut enc.buf, height)
 }
 
+pub fn draw_sdf_decals(mut enc: Encoder, pso_id: u32, decal_buf_id: u32, atlas_tex_id: u32,
+    camera_ubo_id: u32, camera_ubo_off: u32, index_buf_id: u32, first_decal: u32, decal_count: u32,
+    depth_bias_const: f32, depth_bias_slope: f32, sampler_id: u32) {
+    put_u16(mut enc.buf, OP_DRAW_SDF_DECALS)
+    put_u16(mut enc.buf, 48)
+    put_u32(mut enc.buf, pso_id)
+    put_u32(mut enc.buf, decal_buf_id)
+    put_u32(mut enc.buf, atlas_tex_id)
+    put_u32(mut enc.buf, camera_ubo_id)
+    put_u32(mut enc.buf, camera_ubo_off)
+    put_u32(mut enc.buf, index_buf_id)
+    put_u32(mut enc.buf, first_decal)
+    put_u32(mut enc.buf, decal_count)
+    put_f32(mut enc.buf, depth_bias_const)
+    put_f32(mut enc.buf, depth_bias_slope)
+    put_u32(mut enc.buf, sampler_id)
+}
+
 pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
     let total = list.len(stream)
     let mut off: u64 = 0
@@ -532,6 +554,23 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
                 dst_off: get_u64(stream, off + 16),
                 width: get_u32(stream, off + 24),
                 height: get_u32(stream, off + 28),
+            ))
+        } else if op == OP_DRAW_SDF_DECALS {
+            if sz != 48 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
+            list.push(mut out, DrawSdfDecals(
+                pso_id: get_u32(stream, off + 4),
+                decal_buf_id: get_u32(stream, off + 8),
+                atlas_tex_id: get_u32(stream, off + 12),
+                camera_ubo_id: get_u32(stream, off + 16),
+                camera_ubo_off: get_u32(stream, off + 20),
+                index_buf_id: get_u32(stream, off + 24),
+                first_decal: get_u32(stream, off + 28),
+                decal_count: get_u32(stream, off + 32),
+                depth_bias_const: get_f32(stream, off + 36),
+                depth_bias_slope: get_f32(stream, off + 40),
+                sampler_id: get_u32(stream, off + 44),
             ))
         } else {
             return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))

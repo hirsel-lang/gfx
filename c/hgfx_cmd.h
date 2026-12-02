@@ -173,6 +173,20 @@ typedef struct HgfxCmdCopyTextureToBuffer {
     uint32_t height;
 } HgfxCmdCopyTextureToBuffer;
 
+typedef struct HgfxCmdDrawSdfDecals {
+    uint32_t pso_id;
+    uint32_t decal_buf_id;
+    uint32_t atlas_tex_id;
+    uint32_t camera_ubo_id;
+    uint32_t camera_ubo_off;
+    uint32_t index_buf_id;
+    uint32_t first_decal;
+    uint32_t decal_count;
+    float    depth_bias_const;
+    float    depth_bias_slope;
+    uint32_t sampler_id;
+} HgfxCmdDrawSdfDecals;
+
 typedef struct HgfxCmdDecoded {
     uint16_t opcode;
     uint16_t byte_size;
@@ -192,6 +206,7 @@ typedef struct HgfxCmdDecoded {
         HgfxCmdDrawIndexedIndirectCount draw_indexed_indirect_count;
         HgfxCmdTimestamp                timestamp;
         HgfxCmdCopyTextureToBuffer      copy_texture_to_buffer;
+        HgfxCmdDrawSdfDecals            draw_sdf_decals;
     } u;
 } HgfxCmdDecoded;
 

@@ -1042,6 +1042,40 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         return HGFX_OK;
     }
 
+    case HGFX_OP_DRAW_SDF_DECALS: {
+        const HgfxCmdDrawSdfDecals *d = &c->u.draw_sdf_decals;
+        if (!ctx->render_enc || d->pso_id >= HGFX_MAX_PIPELINES ||
+            d->index_buf_id >= HGFX_MAX_BUFFERS || d->decal_buf_id >= HGFX_MAX_BUFFERS ||
+            d->camera_ubo_id >= HGFX_MAX_BUFFERS || d->atlas_tex_id >= HGFX_MAX_TEXTURES) {
+            return HGFX_ERR_INVALID_CMD;
+        }
+        HgfxPipeline *pso = ctx->pipelines[d->pso_id];
+        HgfxBuffer   *ib  = ctx->buffers[d->index_buf_id];
+        if (!pso || pso->is_compute || !ib) return HGFX_ERR_INVALID_CMD;
+        if (d->decal_count == 0u) return HGFX_OK;
+
+        [ctx->render_enc setRenderPipelineState:pso->render_pso];
+        if (pso->depth_state) [ctx->render_enc setDepthStencilState:pso->depth_state];
+        [ctx->render_enc setDepthBias:d->depth_bias_const slopeScale:d->depth_bias_slope clamp:0.0f];
+
+        uint32_t pc[8] = {
+            d->decal_buf_id, d->atlas_tex_id, d->sampler_id, d->camera_ubo_id,
+            d->camera_ubo_off, d->first_decal, 0u, 0u
+        };
+        [ctx->render_enc setVertexBytes:pc length:sizeof(pc) atIndex:0];
+        [ctx->render_enc setFragmentBytes:pc length:sizeof(pc) atIndex:0];
+        [ctx->render_enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                    indexCount:6u
+                                     indexType:MTLIndexTypeUInt16
+                                   indexBuffer:ib->buffer
+                             indexBufferOffset:0u
+                                 instanceCount:d->decal_count
+                                    baseVertex:0
+                                  baseInstance:d->first_decal];
+        [ctx->render_enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+        return HGFX_OK;
+    }
+
     default:
         return HGFX_ERR_INVALID_CMD;
     }

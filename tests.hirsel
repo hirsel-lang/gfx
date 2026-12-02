@@ -1,7 +1,7 @@
 // Laws for hirsel.ai/gfx: command-stream wire round-trip, empty-queue pacer,
 // Quad8 bit-packing and AO flip, UI vertex packing, and ABI struct decoding.
 @test
-fn law_command_stream_round_trip_all_17_opcodes() -> Result[(), gfx.GfxError] {
+fn law_command_stream_round_trip_all_opcodes() -> Result[(), gfx.GfxError] {
     let mut enc = cmd.new_encoder(512)
     cmd.barrier(mut enc, cmd.BARRIER_COMPUTE_TO_DRAW, 1, 2, 3, 4)
     cmd.copy_buffer(mut enc, 1, 2, 64, 128, 256)
@@ -59,13 +59,14 @@ fn law_command_stream_round_trip_all_17_opcodes() -> Result[(), gfx.GfxError] {
     cmd.end_render(mut enc)
     cmd.timestamp(mut enc, 5)
     cmd.copy_texture_to_buffer(mut enc, 12, 18, 1, 1024, 64, 64)
+    cmd.draw_sdf_decals(mut enc, 4, 19, 20, 21, 0, 15, 2, 16, -2.0, -1.5, 0)
     let wire = cmd.finish(take enc)
     if (list.len(wire) & 7) != 0 {
         fail("command stream length must be 8-byte aligned")
     }
     let pkts = cmd.decode_all(wire)?
-    if list.len(pkts) != 17 {
-        fail("expected 17 decoded command packets")
+    if list.len(pkts) != 18 {
+        fail("expected 18 decoded command packets")
     }
     match pkts[0] {
         Barrier(flags: f, src_stage: ss, dst_stage: ds, src_access: sa, dst_access: da) => {
@@ -109,6 +110,53 @@ fn law_command_stream_round_trip_all_17_opcodes() -> Result[(), gfx.GfxError] {
             }
         },
         _ => fail("packet 16 must be CopyTextureToBuffer"),
+    }
+    match pkts[17] {
+        DrawSdfDecals(pso_id: pso, decal_buf_id: db, atlas_tex_id: at, camera_ubo_id: cu,
+            camera_ubo_off: co, index_buf_id: ib, first_decal: fd, decal_count: dc,
+            depth_bias_const: dbc, depth_bias_slope: dbs, sampler_id: sm) => {
+            if pso != 4 || db != 19 || at != 20 || cu != 21 || co != 0 || ib != 15 || fd != 2 ||
+                dc != 16 || !float.eq(dbc, -2.0) || !float.eq(dbs, -1.5) || sm != 0 {
+                fail("DrawSdfDecals fields drifted")
+            }
+        },
+        _ => fail("packet 17 must be DrawSdfDecals"),
+    }
+    Ok(())
+}
+
+@test
+fn law_sdf_decal_80_byte_pack() -> Result[(), gfx.GfxError] {
+    let mut buf: Bytes = list.new()
+    let d = voxel.SdfDecal(
+        origin_x: 1.5,
+        origin_y: 2.0,
+        origin_z: 4.0,
+        normal_offset: 0.0,
+        edge_ux: 3.0,
+        edge_uy: 0.0,
+        edge_uz: 0.0,
+        color_rgba: 4278255615,
+        edge_vx: 0.0,
+        edge_vy: 3.0,
+        edge_vz: 0.0,
+        edge_threshold: 0.5,
+        u0: 0.0,
+        v0: 0.0,
+        u1: 0.5,
+        v1: 0.5,
+        edge_softness: 0.05,
+        flags: 1,
+    )
+    voxel.append_sdf_decal(mut buf, d)
+    if list.len(buf) != 80 {
+        fail("SdfDecal must be exactly 80 bytes")
+    }
+    let dec = voxel.decode_sdf_decal(buf, 0)?
+    if !float.eq(dec.origin_x, 1.5) || !float.eq(dec.origin_z, 4.0) || !float.eq(dec.edge_ux,
+        3.0) || dec.color_rgba != 4278255615 || !float.eq(dec.edge_threshold, 0.5) || !float.eq(
+        dec.u1, 0.5) || !float.eq(dec.edge_softness, 0.05) || dec.flags != 1 {
+        fail("SdfDecal did not round-trip")
     }
     Ok(())
 }

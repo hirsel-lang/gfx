@@ -121,7 +121,7 @@ EOF
 elif [ "$OS" = "Darwin" ]; then
     CC="${CC:-clang}"
     OBJCFLAGS=(
-        -std=c11 -O2 -fPIC -fvisibility=hidden
+        -std=c11 -O2 -fPIC
         -fno-objc-arc
         -fno-objc-msgsend-selector-stubs
         -Wall -Wextra -Werror
@@ -129,7 +129,7 @@ elif [ "$OS" = "Darwin" ]; then
         -I"$ROOT/c"
     )
     CFLAGS=(
-        -std=c11 -O2 -fPIC -fvisibility=hidden
+        -std=c11 -O2 -fPIC
         -Wall -Wextra -Werror
         -Wno-unused-parameter
         -I"$ROOT/c"

@@ -1394,8 +1394,9 @@ HgfxPipeline *hgfx_create_graphics_pipeline(
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode    = (flags & HGFX_PSO_CULL_BACK)  ? VK_CULL_MODE_BACK_BIT :
                      (flags & HGFX_PSO_CULL_FRONT) ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
-    rs.frontFace   = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    rs.lineWidth   = 1.0f;
+    rs.frontFace       = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.depthBiasEnable = (flags & HGFX_PSO_DEPTH_BIAS) ? VK_TRUE : VK_FALSE;
+    rs.lineWidth       = 1.0f;
 
     VkPipelineMultisampleStateCreateInfo ms;
     memset(&ms, 0, sizeof(ms));
@@ -2382,6 +2383,35 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         dep.memoryBarrierCount = 1;
         dep.pMemoryBarriers    = &mb;
         ctx->fn.vkCmdPipelineBarrier2(cmd, &dep);
+        return HGFX_OK;
+    }
+
+    case HGFX_OP_DRAW_SDF_DECALS: {
+        const HgfxCmdDrawSdfDecals *d = &c->u.draw_sdf_decals;
+        if (d->pso_id >= HGFX_MAX_PIPELINES || d->index_buf_id >= HGFX_MAX_BUFFERS ||
+            d->decal_buf_id >= HGFX_MAX_BUFFERS || d->camera_ubo_id >= HGFX_MAX_BUFFERS ||
+            d->atlas_tex_id >= HGFX_MAX_TEXTURES) {
+            return HGFX_ERR_INVALID_CMD;
+        }
+        HgfxPipeline *pso = ctx->pipelines[d->pso_id];
+        HgfxBuffer   *ib  = ctx->buffers[d->index_buf_id];
+        if (!pso || pso->is_compute || !ib) return HGFX_ERR_INVALID_CMD;
+        if (d->decal_count == 0u) return HGFX_OK;
+
+        ctx->fn.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso->pipeline);
+        ctx->fn.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+            ctx->pipe_layout, 0, 1, &ctx->desc_set, 0, NULL);
+        ctx->fn.vkCmdSetDepthBias(cmd, d->depth_bias_const, 0.0f, d->depth_bias_slope);
+
+        uint32_t pc[8] = {
+            d->decal_buf_id, d->atlas_tex_id, d->sampler_id, d->camera_ubo_id,
+            d->camera_ubo_off, d->first_decal, 0u, 0u
+        };
+        ctx->fn.vkCmdPushConstants(cmd, ctx->pipe_layout,
+            VK_SHADER_STAGE_ALL, 0u, sizeof(pc), pc);
+        ctx->fn.vkCmdBindIndexBuffer(cmd, ib->buffer, 0u, VK_INDEX_TYPE_UINT16);
+        ctx->fn.vkCmdDrawIndexed(cmd, 6u, d->decal_count, 0u, 0, d->first_decal);
+        ctx->fn.vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
         return HGFX_OK;
     }
 

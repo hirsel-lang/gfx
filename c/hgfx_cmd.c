@@ -211,6 +211,21 @@ int32_t hgfx_cmd_decode(
             cmd.u.copy_texture_to_buffer.height     = rd_u32(p + 28);
             break;
 
+        case HGFX_OP_DRAW_SDF_DECALS:
+            if (sz != 48u) return HGFX_ERR_INVALID_CMD;
+            cmd.u.draw_sdf_decals.pso_id           = rd_u32(p + 4);
+            cmd.u.draw_sdf_decals.decal_buf_id     = rd_u32(p + 8);
+            cmd.u.draw_sdf_decals.atlas_tex_id     = rd_u32(p + 12);
+            cmd.u.draw_sdf_decals.camera_ubo_id    = rd_u32(p + 16);
+            cmd.u.draw_sdf_decals.camera_ubo_off   = rd_u32(p + 20);
+            cmd.u.draw_sdf_decals.index_buf_id     = rd_u32(p + 24);
+            cmd.u.draw_sdf_decals.first_decal      = rd_u32(p + 28);
+            cmd.u.draw_sdf_decals.decal_count      = rd_u32(p + 32);
+            cmd.u.draw_sdf_decals.depth_bias_const = rd_f32(p + 36);
+            cmd.u.draw_sdf_decals.depth_bias_slope = rd_f32(p + 40);
+            cmd.u.draw_sdf_decals.sampler_id       = rd_u32(p + 44);
+            break;
+
         default:
             return HGFX_ERR_INVALID_CMD;
         }

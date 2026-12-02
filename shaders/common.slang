@@ -68,11 +68,26 @@ public struct DrawIndexedIndirectArgs {
     public uint first_instance;
 };
 
-// 20-byte immediate-mode UI vertex (hirsel.ai/ui_im)
+// 20-byte immediate-mode UI vertex
 public struct UiVertex {
     public float2 pos;
     public float2 uv;
     public uint   color_rgba;
+};
+
+// 80-byte face-aligned instanced SDF decal descriptor (drawn after opaque passes; depth stays memoryless)
+public struct SdfDecal {
+    public float3 origin;         // world-space quad corner (su=0, sv=0)
+    public float  normal_offset;  // caller offset along face normal
+    public float3 edge_u;         // world-space U axis scaled by quad width
+    public uint   color_rgba;     // packed RGBA8 tint (r in low byte)
+    public float3 edge_v;         // world-space V axis scaled by quad height
+    public float  edge_threshold; // SDF edge threshold in [0, 1] (typically 0.5)
+    public float4 uv_rect;        // caller atlas sub-rectangle [u0, v0, u1, v1]
+    public float  edge_softness;  // SDF half-width softness (>0 explicit, <=0 auto fwidth)
+    public uint   flags;
+    public uint   pad0;
+    public uint   pad1;
 };
 
 // Decode Quad8 corner position in world space (exact match to CPU rasterizer oracle)

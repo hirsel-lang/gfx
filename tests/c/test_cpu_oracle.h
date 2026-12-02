@@ -54,6 +54,20 @@ typedef struct {
     uint32_t pad[3];
 } OracleCullPush;
 
+typedef struct {
+    float    origin[3];
+    float    normal_offset;
+    float    edge_u[3];
+    uint32_t color_rgba;
+    float    edge_v[3];
+    float    edge_threshold;
+    float    uv_rect[4];
+    float    edge_softness;
+    uint32_t flags;
+    uint32_t pad0;
+    uint32_t pad1;
+} OracleSdfDecal;
+
 static inline OracleQuad8 oracle_pack_quad8(
     uint32_t x, uint32_t y, uint32_t z,
     uint32_t w, uint32_t h, uint32_t dir,
@@ -384,6 +398,240 @@ static inline void cmd_copy_tex_to_buf(
     cmd_u16(b, HGFX_OP_COPY_TEXTURE_TO_BUFFER); cmd_u16(b, 32u);
     cmd_u32(b, tex_id); cmd_u32(b, buf_id); cmd_u32(b, 0u);
     cmd_u64(b, off); cmd_u32(b, w); cmd_u32(b, h);
+}
+static inline void cmd_draw_sdf_decals(
+    OracleCmdBuf *b, uint32_t pso_id, uint32_t decal_buf_id, uint32_t atlas_tex_id,
+    uint32_t camera_ubo_id, uint32_t camera_ubo_off, uint32_t index_buf_id,
+    uint32_t first_decal, uint32_t decal_count,
+    float depth_bias_const, float depth_bias_slope, uint32_t sampler_id)
+{
+    cmd_u16(b, HGFX_OP_DRAW_SDF_DECALS); cmd_u16(b, 48u);
+    cmd_u32(b, pso_id); cmd_u32(b, decal_buf_id); cmd_u32(b, atlas_tex_id);
+    cmd_u32(b, camera_ubo_id); cmd_u32(b, camera_ubo_off); cmd_u32(b, index_buf_id);
+    cmd_u32(b, first_decal); cmd_u32(b, decal_count);
+    cmd_f32(b, depth_bias_const); cmd_f32(b, depth_bias_slope); cmd_u32(b, sampler_id);
+}
+
+/*
+ * Generate a test-only 64x64 single-channel R8_UNORM procedural SDF atlas
+ * (no glyphs or icons shipped):
+ *   - Quadrant (0..0.5, 0..0.5): analytical disk SDF (inside > 0.5, outside < 0.5)
+ *   - Quadrant (0.5..1, 0.5..1): analytical axis-aligned box SDF (inside > 0.5, outside < 0.5)
+ *   - Other quadrants: 0 (empty)
+ */
+static inline void oracle_generate_sdf_atlas(uint8_t *atlas_out, uint32_t size) {
+    memset(atlas_out, 0, (size_t)size * (size_t)size);
+    uint32_t half = size / 2u;
+    for (uint32_t y = 0; y < size; ++y) {
+        for (uint32_t x = 0; x < size; ++x) {
+            float sdf = 0.0f;
+            if (x < half && y < half) {
+                /* Quadrant 0: disk centered at (0.5, 0.5) of radius 0.34 */
+                float lx = ((float)x + 0.5f) / (float)half - 0.5f;
+                float ly = ((float)y + 0.5f) / (float)half - 0.5f;
+                float dist = sqrtf(lx * lx + ly * ly) - 0.34f;
+                sdf = oracle_clamp01(0.5f - dist * 2.0f);
+            } else if (x >= half && y >= half) {
+                /* Quadrant 3: box centered at (0.5, 0.5) with half-extents (0.30, 0.22) */
+                float lx = fabsf(((float)(x - half) + 0.5f) / (float)half - 0.5f) - 0.30f;
+                float ly = fabsf(((float)(y - half) + 0.5f) / (float)half - 0.5f) - 0.22f;
+                float ox = lx > 0.0f ? lx : 0.0f;
+                float oy = ly > 0.0f ? ly : 0.0f;
+                float outside = sqrtf(ox * ox + oy * oy);
+                float inside  = (lx > ly ? lx : ly);
+                float dist = outside + (inside < 0.0f ? inside : 0.0f);
+                sdf = oracle_clamp01(0.5f - dist * 2.0f);
+            }
+            atlas_out[y * size + x] = (uint8_t)lroundf(sdf * 255.0f);
+        }
+    }
+}
+
+static inline float oracle_sample_r8_bilinear(const uint8_t *tex, uint32_t size, float u, float v) {
+    float fu = oracle_clamp01(u) * (float)size - 0.5f;
+    float fv = oracle_clamp01(v) * (float)size - 0.5f;
+    int x0 = (int)floorf(fu), y0 = (int)floorf(fv);
+    float tx = fu - (float)x0, ty = fv - (float)y0;
+    int x1 = x0 + 1, y1 = y0 + 1;
+    if (x0 < 0) x0 = 0;
+    if (x0 >= (int)size) x0 = (int)size - 1;
+    if (x1 < 0) x1 = 0;
+    if (x1 >= (int)size) x1 = (int)size - 1;
+    if (y0 < 0) y0 = 0;
+    if (y0 >= (int)size) y0 = (int)size - 1;
+    if (y1 < 0) y1 = 0;
+    if (y1 >= (int)size) y1 = (int)size - 1;
+    float s00 = (float)tex[y0 * (int)size + x0] / 255.0f;
+    float s10 = (float)tex[y0 * (int)size + x1] / 255.0f;
+    float s01 = (float)tex[y1 * (int)size + x0] / 255.0f;
+    float s11 = (float)tex[y1 * (int)size + x1] / 255.0f;
+    float s0 = s00 + (s10 - s00) * tx;
+    float s1 = s01 + (s11 - s01) * tx;
+    return s0 + (s1 - s0) * ty;
+}
+
+static inline float oracle_smoothstep(float e0, float e1, float x) {
+    float t = oracle_clamp01((x - e0) / (e1 - e0));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+/*
+ * Independent C99 CPU rasterizer for opaque Quad8 + instanced face-aligned SDF decals
+ * (evaluates depth test with depth bias sign, bilinear SDF atlas sampling, smoothstep
+ * coverage, and alpha-to-coverage without discard).
+ * Writes resolved RGBA8 pixels AND an optional per-pixel classification mask:
+ *   0 = background / opaque surface, 1 = decal interior (cov >= 0.95), 2 = decal transition edge.
+ */
+static inline void oracle_rasterize_quads_and_sdf_decals(
+    const OracleQuad8 *quads, uint32_t quad_count, const int32_t origin[3],
+    const OracleSdfDecal *decals, uint32_t decal_count,
+    const uint8_t *sdf_atlas, uint32_t atlas_size,
+    float depth_bias_const,
+    const float view_proj[16], const float sun_dir[3], float ambient_scale,
+    const float clear_rgba[4],
+    uint32_t width, uint32_t height, uint8_t *rgba_out, uint8_t *cls_out)
+{
+    float *zbuf = (float *)malloc((size_t)width * (size_t)height * sizeof(float));
+    uint8_t cr = (uint8_t)lroundf(oracle_clamp01(clear_rgba[0]) * 255.0f);
+    uint8_t cg = (uint8_t)lroundf(oracle_clamp01(clear_rgba[1]) * 255.0f);
+    uint8_t cb = (uint8_t)lroundf(oracle_clamp01(clear_rgba[2]) * 255.0f);
+    uint8_t ca = (uint8_t)lroundf(oracle_clamp01(clear_rgba[3]) * 255.0f);
+    for (uint32_t i = 0; i < width * height; ++i) {
+        rgba_out[i * 4 + 0] = cr; rgba_out[i * 4 + 1] = cg;
+        rgba_out[i * 4 + 2] = cb; rgba_out[i * 4 + 3] = ca;
+        zbuf[i] = 1.0f;
+        if (cls_out) cls_out[i] = 0u;
+    }
+
+    float slen = sqrtf(sun_dir[0] * sun_dir[0] + sun_dir[1] * sun_dir[1] + sun_dir[2] * sun_dir[2]);
+    float sn[3] = { sun_dir[0] / slen, sun_dir[1] / slen, sun_dir[2] / slen };
+    static const uint32_t kIdx[6] = { 0, 1, 2, 0, 2, 3 };
+
+    /* Pass 1: Opaque Quad8 pass (writes color + depth) */
+    for (uint32_t qi = 0; qi < quad_count; ++qi) {
+        float sx[4], sy[4], sz[4], col[4][3];
+        for (uint32_t ci = 0; ci < 4; ++ci) {
+            float pos[3], nrm[3], ao, sky;
+            uint32_t mat_id;
+            oracle_unpack_corner(quads[qi], origin, ci, pos, nrm, &ao, &mat_id, &sky);
+            float v4[4] = { pos[0], pos[1], pos[2], 1.0f };
+            float clip[4];
+            oracle_mat4_mul_vec4(view_proj, v4, clip);
+            float invw = 1.0f / clip[3];
+            sx[ci] = (clip[0] * invw * 0.5f + 0.5f) * (float)width;
+            sy[ci] = (0.5f - clip[1] * invw * 0.5f) * (float)height;
+            sz[ci] = clip[2] * invw;
+            float alb[3]; oracle_albedo(mat_id, alb);
+            float ndotl = nrm[0] * sn[0] + nrm[1] * sn[1] + nrm[2] * sn[2];
+            if (ndotl < 0.0f) ndotl = 0.0f;
+            float light = (ambient_scale * (0.5f + 0.5f * sky) + 0.65f * ndotl) * ao;
+            col[ci][0] = oracle_clamp01(alb[0] * light);
+            col[ci][1] = oracle_clamp01(alb[1] * light);
+            col[ci][2] = oracle_clamp01(alb[2] * light);
+        }
+        for (uint32_t tri = 0; tri < 2; ++tri) {
+            uint32_t i0 = kIdx[tri * 3 + 0], i1 = kIdx[tri * 3 + 1], i2 = kIdx[tri * 3 + 2];
+            float area = oracle_edge(sx[i0], sy[i0], sx[i1], sy[i1], sx[i2], sy[i2]);
+            if (fabsf(area) < 1e-6f) continue;
+            float sign = area > 0.0f ? 1.0f : -1.0f, inv_area = 1.0f / area;
+            for (uint32_t py = 0; py < height; ++py) {
+                for (uint32_t px = 0; px < width; ++px) {
+                    float fx = (float)px + 0.5f, fy = (float)py + 0.5f;
+                    float e0 = oracle_edge(sx[i1], sy[i1], sx[i2], sy[i2], fx, fy);
+                    float e1 = oracle_edge(sx[i2], sy[i2], sx[i0], sy[i0], fx, fy);
+                    float e2 = oracle_edge(sx[i0], sy[i0], sx[i1], sy[i1], fx, fy);
+                    if (e0 * sign >= 0.0f && e1 * sign >= 0.0f && e2 * sign >= 0.0f) {
+                        float w0 = e0 * inv_area, w1 = e1 * inv_area, w2 = e2 * inv_area;
+                        float z = w0 * sz[i0] + w1 * sz[i1] + w2 * sz[i2];
+                        uint32_t pidx = py * width + px;
+                        if (z >= 0.0f && z <= zbuf[pidx]) {
+                            zbuf[pidx] = z;
+                            rgba_out[pidx * 4 + 0] = (uint8_t)lroundf(oracle_clamp01(w0 * col[i0][0] + w1 * col[i1][0] + w2 * col[i2][0]) * 255.0f);
+                            rgba_out[pidx * 4 + 1] = (uint8_t)lroundf(oracle_clamp01(w0 * col[i0][1] + w1 * col[i1][1] + w2 * col[i2][1]) * 255.0f);
+                            rgba_out[pidx * 4 + 2] = (uint8_t)lroundf(oracle_clamp01(w0 * col[i0][2] + w1 * col[i1][2] + w2 * col[i2][2]) * 255.0f);
+                            rgba_out[pidx * 4 + 3] = 255u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Pass 2: Face-aligned SDF decals (depth test LEQ with bias, depth write OFF, alpha-to-coverage) */
+    const float r_ulp = 1.0f / 16777216.0f; /* 24-bit / float32 depth ULP unit */
+    for (uint32_t di = 0; di < decal_count; ++di) {
+        const OracleSdfDecal *d = &decals[di];
+        float nx = d->edge_u[1] * d->edge_v[2] - d->edge_u[2] * d->edge_v[1];
+        float ny = d->edge_u[2] * d->edge_v[0] - d->edge_u[0] * d->edge_v[2];
+        float nz = d->edge_u[0] * d->edge_v[1] - d->edge_u[1] * d->edge_v[0];
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        if (nl > 1e-6f) { nx /= nl; ny /= nl; nz /= nl; }
+
+        float sx[4], sy[4], sz[4], uvx[4], uvy[4];
+        for (uint32_t ci = 0; ci < 4; ++ci) {
+            float su = (ci == 1u || ci == 2u) ? 1.0f : 0.0f;
+            float sv = (ci == 2u || ci == 3u) ? 1.0f : 0.0f;
+            float wp[4] = {
+                d->origin[0] + d->edge_u[0] * su + d->edge_v[0] * sv + nx * d->normal_offset,
+                d->origin[1] + d->edge_u[1] * su + d->edge_v[1] * sv + ny * d->normal_offset,
+                d->origin[2] + d->edge_u[2] * su + d->edge_v[2] * sv + nz * d->normal_offset,
+                1.0f
+            };
+            float clip[4];
+            oracle_mat4_mul_vec4(view_proj, wp, clip);
+            float invw = 1.0f / clip[3];
+            sx[ci]  = (clip[0] * invw * 0.5f + 0.5f) * (float)width;
+            sy[ci]  = (0.5f - clip[1] * invw * 0.5f) * (float)height;
+            sz[ci]  = clip[2] * invw;
+            uvx[ci] = d->uv_rect[0] + (d->uv_rect[2] - d->uv_rect[0]) * su;
+            uvy[ci] = d->uv_rect[1] + (d->uv_rect[3] - d->uv_rect[1]) * sv;
+        }
+        float dr = (float)( d->color_rgba        & 255u) / 255.0f;
+        float dg = (float)((d->color_rgba >>  8) & 255u) / 255.0f;
+        float db = (float)((d->color_rgba >> 16) & 255u) / 255.0f;
+        float da = (float)((d->color_rgba >> 24) & 255u) / 255.0f;
+
+        for (uint32_t tri = 0; tri < 2; ++tri) {
+            uint32_t i0 = kIdx[tri * 3 + 0], i1 = kIdx[tri * 3 + 1], i2 = kIdx[tri * 3 + 2];
+            float area = oracle_edge(sx[i0], sy[i0], sx[i1], sy[i1], sx[i2], sy[i2]);
+            if (fabsf(area) < 1e-6f) continue;
+            float sign = area > 0.0f ? 1.0f : -1.0f, inv_area = 1.0f / area;
+            for (uint32_t py = 0; py < height; ++py) {
+                for (uint32_t px = 0; px < width; ++px) {
+                    float fx = (float)px + 0.5f, fy = (float)py + 0.5f;
+                    float e0 = oracle_edge(sx[i1], sy[i1], sx[i2], sy[i2], fx, fy);
+                    float e1 = oracle_edge(sx[i2], sy[i2], sx[i0], sy[i0], fx, fy);
+                    float e2 = oracle_edge(sx[i0], sy[i0], sx[i1], sy[i1], fx, fy);
+                    if (e0 * sign >= 0.0f && e1 * sign >= 0.0f && e2 * sign >= 0.0f) {
+                        float w0 = e0 * inv_area, w1 = e1 * inv_area, w2 = e2 * inv_area;
+                        float z_biased = (w0 * sz[i0] + w1 * sz[i1] + w2 * sz[i2]) + depth_bias_const * r_ulp;
+                        uint32_t pidx = py * width + px;
+                        /* Depth test LEQ (depth write is OFF); negative bias pulls coplanar decal forward */
+                        if (z_biased >= 0.0f && z_biased <= zbuf[pidx]) {
+                            float u = w0 * uvx[i0] + w1 * uvx[i1] + w2 * uvx[i2];
+                            float v = w0 * uvy[i0] + w1 * uvy[i1] + w2 * uvy[i2];
+                            float sdf = oracle_sample_r8_bilinear(sdf_atlas, atlas_size, u, v);
+                            float sw = (d->edge_softness > 0.0f) ? d->edge_softness : 0.02f;
+                            float cov = oracle_smoothstep(d->edge_threshold - sw, d->edge_threshold + sw, sdf);
+                            float alpha = oracle_clamp01(da * cov);
+                            /* Quantize coverage to 4x MSAA sample count (0..4)/4 */
+                            float qcov = floorf(alpha * 4.0f + 0.5f) / 4.0f;
+                            if (qcov > 0.0f) {
+                                float br = (float)rgba_out[pidx * 4 + 0] / 255.0f;
+                                float bg = (float)rgba_out[pidx * 4 + 1] / 255.0f;
+                                float bb = (float)rgba_out[pidx * 4 + 2] / 255.0f;
+                                rgba_out[pidx * 4 + 0] = (uint8_t)lroundf(oracle_clamp01(br * (1.0f - qcov) + dr * qcov) * 255.0f);
+                                rgba_out[pidx * 4 + 1] = (uint8_t)lroundf(oracle_clamp01(bg * (1.0f - qcov) + dg * qcov) * 255.0f);
+                                rgba_out[pidx * 4 + 2] = (uint8_t)lroundf(oracle_clamp01(bb * (1.0f - qcov) + db * qcov) * 255.0f);
+                                if (cls_out) cls_out[pidx] = (qcov >= 0.99f) ? 1u : 2u;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    free(zbuf);
 }
 
 static inline uint8_t *oracle_read_file(const char *path, size_t *out_len) {
