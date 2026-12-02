@@ -52,14 +52,24 @@ struct HgfxWindow {
     int      just_enabled_relative;
     int      in_live_resize;
     int      closed;
+    struct HgfxWindow *next_reg;
 };
 
 static Class g_delegate_cls = Nil;
 static os_unfair_lock g_cls_lock = OS_UNFAIR_LOCK_INIT;
+static HgfxWindow *g_win_list = NULL;
 
 static HgfxWindow *delegate_get_win(id self) {
-    Ivar iv = class_getInstanceVariable(object_getClass(self), "_hgfxWin");
-    return iv ? (HgfxWindow *)object_getIvar(self, iv) : NULL;
+    HgfxWindow *found = NULL;
+    os_unfair_lock_lock(&g_cls_lock);
+    for (HgfxWindow *cur = g_win_list; cur != NULL; cur = cur->next_reg) {
+        if (cur->delegate == self) {
+            found = cur;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&g_cls_lock);
+    return found;
 }
 
 static void win_sync_backing_size(HgfxWindow *w) {
@@ -131,7 +141,6 @@ static void ensure_delegate_class(void) {
     if (g_delegate_cls == Nil) {
         Class cls = objc_allocateClassPair([NSObject class], "HgfxWindowDelegate", 0);
         if (cls) {
-            class_addIvar(cls, "_hgfxWin", sizeof(void *), (uint8_t)sizeof(void *), "^v");
             class_addMethod(cls, sel_registerName("windowWillClose:"),
                             (IMP)hgfx_del_will_close, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidResize:"),
@@ -220,15 +229,20 @@ HgfxWindow *hgfx_win_create(
 
         if (g_delegate_cls) {
             w->delegate = [[g_delegate_cls alloc] init];
-            Ivar iv = class_getInstanceVariable(g_delegate_cls, "_hgfxWin");
-            if (iv) object_setIvar(w->delegate, iv, (id)w);
+            os_unfair_lock_lock(&g_cls_lock);
+            w->next_reg = g_win_list;
+            g_win_list = w;
+            os_unfair_lock_unlock(&g_cls_lock);
             [w->window setDelegate:w->delegate];
         }
 
         /* High-priority serial GCD queue for GCMouse raw deltas */
-        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
-            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-        w->mouse_queue = dispatch_queue_create("ai.hirsel.gfx.gcmouse", attr);
+        w->mouse_queue = dispatch_queue_create("ai.hirsel.gfx.gcmouse", DISPATCH_QUEUE_SERIAL);
+        if (w->mouse_queue) {
+            dispatch_set_target_queue(
+                w->mouse_queue,
+                dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+        }
 
         GCMouse *cur = [GCMouse current];
         if (cur) attach_gcmouse(w, cur);
@@ -292,6 +306,16 @@ void hgfx_win_destroy(HgfxWindow *w) {
             [w->window close];
             [w->window release];
         }
+        os_unfair_lock_lock(&g_cls_lock);
+        HgfxWindow **pp = &g_win_list;
+        while (*pp) {
+            if (*pp == w) {
+                *pp = w->next_reg;
+                break;
+            }
+            pp = &(*pp)->next_reg;
+        }
+        os_unfair_lock_unlock(&g_cls_lock);
         if (w->delegate) [w->delegate release];
         if (w->layer)    [w->layer release];
     }

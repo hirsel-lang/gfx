@@ -1,6 +1,7 @@
 build/
 *.o
 *.a
+!native/*/libhgfx.a
 *.air
 *.metallib
 *.hpack

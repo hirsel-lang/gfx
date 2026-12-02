@@ -17,15 +17,33 @@ pkg_v1.Package(
         grants: [],
         runs: [],
     )),
-    // Waiting on Compiler 6379:
-    //   - L1: `system: Some(["vulkan", "wayland-client", "xkbcommon"])` on Linux
-    //         and the corresponding framework libraries on macOS
-    //   - L2: `thread: Some(Initial)` for OS Thread 0 window/swapchain pinning
-    //   - archives: prebuilt `libhgfx.a` pinned per target once L1/L2 land
     foreign: Some([
         ("native", Native(
             symbols: "hgfx_",
-            archives: [],
+            thread: Some(Initial),
+            archives: [
+                ArchiveFile(
+                    target: "aarch64-apple-darwin",
+                    file: "native/aarch64-apple-darwin/libhgfx.a",
+                    sha256: "814c860fbcd66a435704e1a6307966904c885c8421702233d08a8f8ad52209d4",
+                    system: Some([
+                        "AppKit",
+                        "CoreFoundation",
+                        "CoreGraphics",
+                        "Foundation",
+                        "GameController",
+                        "Metal",
+                        "QuartzCore",
+                        "objc",
+                    ]),
+                ),
+                ArchiveFile(
+                    target: "x86_64-unknown-linux-gnu",
+                    file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
+                    sha256: "adef58530e8b1bd1947fc437926e7d65b6bf3e89d1e451263d46e301a35c9587",
+                    system: Some(["vulkan", "wayland-client", "xkbcommon"]),
+                ),
+            ],
         )),
     ]),
 )

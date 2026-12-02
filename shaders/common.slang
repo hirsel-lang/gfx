@@ -150,6 +150,7 @@ public float3 unpack_quad8_corner(
 }
 
 // Unpacks a little-endian RGBA8 word (byte 0 = R) to normalized floats.
+[ForceInline]
 public float4 unpack_rgba8(uint c) {
     return float4(
         float((c >>  0) & 255u) / 255.0,

@@ -2,11 +2,6 @@
 #include <metal_math>
 #include <metal_texture>
 using namespace metal;
-float4 unpack_rgba8_0(uint c_0)
-{
-    return float4(float((c_0 >> 0U) & 255U) / 255.0f, float((c_0 >> 8U) & 255U) / 255.0f, float((c_0 >> 16U) & 255U) / 255.0f, float((c_0 >> 24U) & 255U) / 255.0f);
-}
-
 struct vs_mesh_Result_0
 {
     float4 clip_pos_0 [[position]];
@@ -101,7 +96,7 @@ struct MeshVsOut_0
     float3 n_0 = _S18 * float3(_S19) ;
     uint32_t device* _S20 = (&g_heap_1->buffers_0)->data_0[(&kernelContext_0)->g_pc_0->camera_ubo_buf_id_0];
     (&o_0)->clip_pos_1 = (((float4(world_pos_0, 1.0f)) * (matrix<float,int(4),int(4)> (as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 16U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 32U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 48U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 4U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 20U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 36U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 52U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 8U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 24U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 40U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 56U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 12U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 28U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 44U)>>2]), as_type<float>(_S20[((&kernelContext_0)->g_pc_0->camera_ubo_offset_0 + 60U)>>2])))));
-    (&o_0)->color_1 = saturate(unpack_rgba8_0(_S17).xyz * float3(((&kernelContext_0)->g_pc_0->ambient_0 + (1.0f - (&kernelContext_0)->g_pc_0->ambient_0) * max(dot(n_0, normalize(float3((&kernelContext_0)->g_pc_0->sun_dir_x_0, (&kernelContext_0)->g_pc_0->sun_dir_y_0, (&kernelContext_0)->g_pc_0->sun_dir_z_0))), 0.0f))) );
+    (&o_0)->color_1 = saturate(float3(float((_S17 >> 0U) & 255U) / 255.0f, float((_S17 >> 8U) & 255U) / 255.0f, float((_S17 >> 16U) & 255U) / 255.0f) * float3(((&kernelContext_0)->g_pc_0->ambient_0 + (1.0f - (&kernelContext_0)->g_pc_0->ambient_0) * max(dot(n_0, normalize(float3((&kernelContext_0)->g_pc_0->sun_dir_x_0, (&kernelContext_0)->g_pc_0->sun_dir_y_0, (&kernelContext_0)->g_pc_0->sun_dir_z_0))), 0.0f))) );
     MeshVsOut_0 _S21 = o_0;
     thread vs_mesh_Result_0 _S22;
     (&_S22)->clip_pos_0 = _S21.clip_pos_1;

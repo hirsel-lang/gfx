@@ -399,13 +399,20 @@ pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError]
 }
 
 pub fn get_surface_info(ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
-    let mut raw: Bytes = list.with_capacity(24)
-    list.fill(mut raw, 24, 0)
+    let mut raw: List[u32] = list.with_capacity(6)
+    list.fill(mut raw, 6, 0)
     let rc = native.get_surface_info(ctx.f, ctx.p, mut raw)
     if rc != 0 {
         return Error(error_for_code(rc))
     }
-    decode_surface_info(raw)
+    Ok(SurfaceInfo(
+        pixel_w: raw[0],
+        pixel_h: raw[1],
+        scale_x120: raw[2],
+        refresh_mhz: raw[3],
+        backend_id: raw[4],
+        caps_bits: raw[5],
+    ))
 }
 
 pub fn buffer_id(b: Buffer) -> u32 {
@@ -434,7 +441,14 @@ pub fn create_buffer(mut ctx: Context, size_bytes: u64, usage_flags: u32) -> Res
 }
 
 pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] waits {
-    let raw_desc = encode_texture_desc(desc)
+    let mut raw_desc: List[u32] = list.with_capacity(7)
+    list.push(mut raw_desc, desc.width)
+    list.push(mut raw_desc, desc.height)
+    list.push(mut raw_desc, desc.mips)
+    list.push(mut raw_desc, desc.layers)
+    list.push(mut raw_desc, desc.format)
+    list.push(mut raw_desc, desc.usage)
+    list.push(mut raw_desc, desc.sample_count)
     match native.create_texture(ctx.f, ctx.p, raw_desc) {
         None => Error(error_for_code(ERR_OOM)),
         Some(p) => {

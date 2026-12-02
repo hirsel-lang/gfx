@@ -72,6 +72,33 @@ def check_metal(path: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_metal_unique_symbols(metal_files: list[pathlib.Path]) -> list[str]:
+    """Ensure no two generated .metal units define the same non-static top-level function.
+
+    All .metal units are linked together into one hgfx_shaders.metallib, so duplicate
+    external helper definitions (e.g. non-inlined Slang helpers) fail metallib linking.
+    """
+    errors: list[str] = []
+    seen: dict[str, pathlib.Path] = {}
+    fn_re = re.compile(
+        r"^(?!static\b)(?:(?:vertex|fragment|kernel)\s+)?[A-Za-z_][A-Za-z0-9_<>, *]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+        re.MULTILINE,
+    )
+    for mf in metal_files:
+        raw = strip_comments(mf.read_text(encoding="utf-8"))
+        for m in fn_re.finditer(raw):
+            sym = m.group(1)
+            prev = seen.get(sym)
+            if prev is not None and prev != mf:
+                errors.append(
+                    f"{mf}: duplicate top-level Metal symbol `{sym}` (already defined in {prev}); "
+                    "annotate shared Slang helpers with [ForceInline]"
+                )
+            else:
+                seen[sym] = mf
+    return errors
+
+
 def main() -> int:
     root = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(".")
     errors: list[str] = []
@@ -86,6 +113,7 @@ def main() -> int:
         errors.extend(check_slang(sf))
     for mf in metal_files:
         errors.extend(check_metal(mf))
+    errors.extend(check_metal_unique_symbols(metal_files))
 
     if errors:
         for e in errors:

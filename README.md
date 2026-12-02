@@ -14,7 +14,7 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 
 | Path | Description |
 | --- | --- |
-| `hirsel.hcfg`, `gfx.hirsel`, `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel`, `native.hirsel`, `tests.hirsel` | Hirsel 1.0.0 package, FFI scaffold, command-stream encoder/decoder, pacer, packed geometry helpers, and pure-Hirsel laws |
+| `hirsel.hcfg`, `gfx.hirsel`, `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel`, `native.hirsel`, `tests.hirsel` | Hirsel 1.0.0 package, native interface, command-stream encoder/decoder, pacer, packed geometry helpers, and pure-Hirsel laws |
 | `c/hgfx.h` | Public 27-symbol C ABI |
 | `c/hgfx_cmd.h`, `c/hgfx_cmd.c` | Bounds-checked 18-opcode binary command-stream decoder |
 | `c/hgfx_pacer.h`, `c/hgfx_internal.h` | Shared empty-queue pacer and lock-free raw mouse/event ring |
@@ -29,15 +29,25 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 
 ## Native package support
 
-Publishing `libhgfx.a` as a native Hirsel package requires scalar-list loan
-checking, per-target system-library linking, and initial-thread foreign
-dispatch. The current toolchain accepts `Bytes` loans.
+The package pins `libhgfx.a` for Linux `x86_64` and macOS `aarch64`.
+Linux links Vulkan, Wayland and xkbcommon. macOS links the frameworks and
+Objective-C runtime listed in `hirsel.hcfg`. Hirsel dispatches the native
+interface on the process's initial thread. Scalar array loans carry
+element counts, and byte loans carry byte counts.
+
+### Native threads in the shipped archives
+
+- **Linux (`Vulkan 1.3 + Wayland`):** The archive creates no native threads and registers no background callbacks. Wayland events are polled synchronously inside `hgfx_poll_input`.
+- **macOS (`Metal 3 + Cocoa`):** `hgfx_create` (non-headless) creates a serial GCD queue (`ai.hirsel.gfx.gcmouse`) for `GCMouse` `mouseMovedHandler` callbacks, which atomically update archive-owned `HgfxInputState` deltas and timestamps (`memory_order_acq_rel`/`release`) without touching Hirsel loans; `hgfx_destroy` (when the last handle releases the context) clears the handler and releases the queue. `hgfx_frame_latch_and_submit` registers Metal `addCompletedHandler:` and `addPresentedHandler:` blocks that atomically record timestamps and signal `in_flight_sem`; `hgfx_destroy` calls `hgfx_wait_idle` so all submitted command buffers complete before context teardown.
 
 ## Building & Testing
 
 ```bash
 # Build precompiled shaders (requires slangc 2026.23)
 ./shaders/build_shaders.sh
+
+# Refresh the generated C ABI after a change to native.hirsel or its thread declaration
+hirsel inspect . --foreign-header hirsel.ai/gfx@1/native > c/hgfx_abi.h
 
 # Build FFI-3 verified libhgfx.a (Linux or macOS)
 ./build.sh

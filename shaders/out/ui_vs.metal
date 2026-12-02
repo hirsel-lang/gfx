@@ -2,11 +2,6 @@
 #include <metal_math>
 #include <metal_texture>
 using namespace metal;
-float4 unpack_rgba8_0(uint c_0)
-{
-    return float4(float((c_0 >> 0U) & 255U) / 255.0f, float((c_0 >> 8U) & 255U) / 255.0f, float((c_0 >> 16U) & 255U) / 255.0f, float((c_0 >> 24U) & 255U) / 255.0f);
-}
-
 struct vs_ui_Result_0
 {
     float4 pos_0 [[position]];
@@ -75,7 +70,7 @@ struct UiVsOut_0
     thread UiVsOut_0 o_0;
     (&o_0)->pos_1 = float4(as_type<float>(_S1[(_S2)>>2]) * (&kernelContext_0)->g_pc_0->inv_screen_w_0 * 2.0f - 1.0f, 1.0f - as_type<float>(_S1[(_S2 + 4U)>>2]) * (&kernelContext_0)->g_pc_0->inv_screen_h_0 * 2.0f, 0.0f, 1.0f);
     (&o_0)->uv_1 = _S3;
-    (&o_0)->color_1 = unpack_rgba8_0(_S4);
+    (&o_0)->color_1 = float4(float((_S4 >> 0U) & 255U) / 255.0f, float((_S4 >> 8U) & 255U) / 255.0f, float((_S4 >> 16U) & 255U) / 255.0f, float((_S4 >> 24U) & 255U) / 255.0f);
     (&o_0)->mode_1 = _S5 & 3U;
     (&o_0)->px_range_1 = float(_S5 >> 16U) / 256.0f;
     thread vs_ui_Result_0 _S6;

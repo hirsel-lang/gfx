@@ -46,6 +46,7 @@ jobs:
             libwayland-dev \
             wayland-protocols \
             libxkbcommon-dev \
+            clang \
             lld \
             llvm
 
@@ -89,6 +90,18 @@ jobs:
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
             ./build/test_vulkan_smoke shaders/out "$RUNNER_TEMP/gfx/ui"
 
+      - name: Run Linux Vulkan context-vs-child lifecycle test under ASan
+        run: |
+          cc -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer \
+            -Wall -Wextra -Werror -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L \
+            -Ic -Ic/wayland_gen tests/c/test_context_lifecycle.c \
+            c/hgfx_cmd.c c/hgfx_win_wayland.c c/hgfx_vulkan.c c/wayland_gen/*-protocol.c \
+            -lvulkan -lwayland-client -lxkbcommon -lm -lpthread \
+            -o build/test_context_lifecycle
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+            ASAN_OPTIONS=detect_leaks=0 \
+            ./build/test_context_lifecycle shaders/out
+
       - name: Run P4 Linux Vulkan benchmark
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L \
@@ -124,7 +137,7 @@ jobs:
       - name: Build libhgfx.a and audit FFI-3 Mach-O rules
         run: ./build.sh
 
-      - name: Compile, link, and run Darwin Metal smoke test
+      - name: Compile, link, and run Darwin Metal smoke and lifecycle tests
         run: |
           clang -std=c11 -O2 -fno-objc-arc -fno-objc-msgsend-selector-stubs \
             -Wall -Wextra -Werror -Wno-unused-parameter \
@@ -133,3 +146,10 @@ jobs:
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController -framework Foundation \
             -lm -o build/test_metal_smoke
           ./build/test_metal_smoke shaders/out/hgfx_shaders.metallib
+          clang -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer \
+            -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic tests/c/test_context_lifecycle.c \
+            build/obj/hgfx_cmd.o build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o \
+            -framework Metal -framework QuartzCore -framework Cocoa -framework GameController -framework Foundation \
+            -lm -o build/test_context_lifecycle
+          ./build/test_context_lifecycle shaders/out/hgfx_shaders.metallib

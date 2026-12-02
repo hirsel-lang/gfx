@@ -185,71 +185,71 @@ enum {
 };
 
 /* --- 1. Lifecycle & Windowing (OS Thread 0 / L2 pinned) --- */
-HgfxContext *hgfx_create(
+void *hgfx_create(
     uint32_t width, uint32_t height, uint32_t flags,
     const uint8_t *title_utf8, uint64_t title_len,
     const uint8_t *pso_cache_ptr, uint64_t pso_cache_len);
-int32_t  hgfx_destroy(HgfxContext *ctx); /* FFI-5 release */
+int32_t  hgfx_destroy(void *ctx); /* FFI-5 release */
 
-int32_t  hgfx_set_present_mode(HgfxContext *ctx, uint32_t mode);
-int32_t  hgfx_set_fullscreen(HgfxContext *ctx, uint32_t fullscreen);
-int32_t  hgfx_set_cursor_locked(HgfxContext *ctx, uint32_t locked);
-int32_t  hgfx_get_surface_info(HgfxContext *ctx, uint32_t *out_u32, uint64_t out_len);
+int32_t  hgfx_set_present_mode(void *ctx, uint32_t mode);
+int32_t  hgfx_set_fullscreen(void *ctx, uint32_t fullscreen);
+int32_t  hgfx_set_cursor_locked(void *ctx, uint32_t locked);
+int32_t  hgfx_get_surface_info(void *ctx, uint32_t *out_u32, uint64_t out_len);
 /* out_u32: [pixel_w, pixel_h, scale_x120, refresh_mhz, backend_id(1=Metal,2=Vk), caps_bits] */
 
 /* --- 2. Raw Input & Events (Zero Callbacks, Lock-Free Atomic Accumulation) --- */
 int32_t  hgfx_poll_input(
-    HgfxContext *ctx,
+    void *ctx,
     uint8_t *events_out, uint64_t events_cap,
     int64_t *raw_mouse_out, uint64_t raw_mouse_len);
 /* raw_mouse_out: [dx_fp16, dy_fp16, wheel_x_fp16, wheel_y_fp16, buttons_mask, last_event_ns] */
-int32_t  hgfx_drain_raw_mouse(HgfxContext *ctx, int64_t *raw_mouse_out, uint64_t raw_mouse_len);
+int32_t  hgfx_drain_raw_mouse(void *ctx, int64_t *raw_mouse_out, uint64_t raw_mouse_len);
 
 /* --- 3. Pipeline Cache & Precompiled Shaders (Build-Time Blobs Only) --- */
-int32_t  hgfx_load_shader_library(HgfxContext *ctx, const uint8_t *blob_ptr, uint64_t blob_len);
+int32_t  hgfx_load_shader_library(void *ctx, const uint8_t *blob_ptr, uint64_t blob_len);
 
-HgfxPipeline *hgfx_create_compute_pipeline(
-    HgfxContext *ctx,
+void *hgfx_create_compute_pipeline(
+    void *ctx,
     const uint8_t *shader_or_entry, uint64_t shader_len,
     const uint32_t *spec_u32, uint64_t spec_len,
     uint32_t push_const_bytes);
 
-HgfxPipeline *hgfx_create_graphics_pipeline(
-    HgfxContext *ctx,
+void *hgfx_create_graphics_pipeline(
+    void *ctx,
     const uint8_t *vs_ptr, uint64_t vs_len,
     const uint8_t *fs_ptr, uint64_t fs_len,
     const uint32_t *desc_u32, uint64_t desc_len);
 
-int32_t  hgfx_destroy_pipeline(HgfxPipeline *pso); /* FFI-5 release */
-int64_t  hgfx_save_pso_cache(HgfxContext *ctx, uint8_t *out_ptr, uint64_t out_cap);
+int32_t  hgfx_destroy_pipeline(void *pso); /* FFI-5 release */
+int64_t  hgfx_save_pso_cache(void *ctx, uint8_t *out_ptr, uint64_t out_cap);
 
 /* --- 4. Zero-Copy / ReBAR Buffers & Bindless Textures --- */
-HgfxBuffer *hgfx_create_buffer(HgfxContext *ctx, uint64_t size_bytes, uint32_t usage_flags);
-int32_t     hgfx_destroy_buffer(HgfxBuffer *buf); /* FFI-5 release */
-uint32_t    hgfx_buffer_bindless_id(HgfxContext *ctx, HgfxBuffer *buf);
+void *hgfx_create_buffer(void *ctx, uint64_t size_bytes, uint32_t usage_flags);
+int32_t     hgfx_destroy_buffer(void *buf); /* FFI-5 release */
+uint32_t    hgfx_buffer_bindless_id(void *ctx, void *buf);
 
-int32_t  hgfx_upload_u8 (HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, const uint8_t  *src, uint64_t len);
-int32_t  hgfx_upload_u32(HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, const uint32_t *src, uint64_t count);
-int32_t  hgfx_upload_f32(HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, const float    *src, uint64_t count);
+int32_t  hgfx_upload_u8 (void *ctx, void *dst, uint64_t dst_off, const uint8_t  *src, uint64_t len);
+int32_t  hgfx_upload_u32(void *ctx, void *dst, uint64_t dst_off, const uint32_t *src, uint64_t count);
+int32_t  hgfx_upload_f32(void *ctx, void *dst, uint64_t dst_off, const float    *src, uint64_t count);
 
-HgfxTexture *hgfx_create_texture(HgfxContext *ctx, const uint32_t *desc_u32, uint64_t desc_len);
-int32_t      hgfx_destroy_texture(HgfxTexture *tex); /* FFI-5 release */
-uint32_t     hgfx_texture_bindless_id(HgfxContext *ctx, HgfxTexture *tex, uint32_t mip_or_all);
-int32_t      hgfx_upload_texture_u8(HgfxContext *ctx, HgfxTexture *dst, uint32_t mip, uint32_t layer,
+void *hgfx_create_texture(void *ctx, const uint32_t *desc_u32, uint64_t desc_len);
+int32_t      hgfx_destroy_texture(void *tex); /* FFI-5 release */
+uint32_t     hgfx_texture_bindless_id(void *ctx, void *tex, uint32_t mip_or_all);
+int32_t      hgfx_upload_texture_u8(void *ctx, void *dst, uint32_t mip, uint32_t layer,
                                     const uint8_t *src, uint64_t len);
 
 /* --- 5. Frame Loop, Single-Loan Command Stream & Late-Latching --- */
-int32_t  hgfx_frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timing_len);
+int32_t  hgfx_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len);
 /* timing_out: [frame_id, now_ns, target_present_ns, last_on_glass_ns, last_gpu_ns, refresh_period_ns, flags] */
 
-int32_t  hgfx_frame_encode(HgfxContext *ctx, const uint8_t *cmd_bytes, uint64_t cmd_len);
+int32_t  hgfx_frame_encode(void *ctx, const uint8_t *cmd_bytes, uint64_t cmd_len);
 
 int32_t  hgfx_frame_latch_and_submit(
-    HgfxContext *ctx,
-    HgfxBuffer *camera_ubo, uint64_t camera_off,
+    void *ctx,
+    void *camera_ubo, uint64_t camera_off,
     const float *camera_f32, uint64_t camera_len);
 
-int32_t  hgfx_wait_idle(HgfxContext *ctx);
+int32_t  hgfx_wait_idle(void *ctx);
 
 #ifdef __cplusplus
 }

@@ -4,15 +4,15 @@ version = 2
 [[package]]
 id = "hirsel.ai/math3d@1"
 version = "1.0.0"
-root = "sha256:8b2d05b7ae111067a4686cb25186e7d10f81ecab05e6f06748d26fe8135aa56b"
+root = "sha256:ce0b1fa72f5ac4ca8fe4d39c47cb15dc090b562eb2d14783adcd2dee587d23bf"
 source = "via:hirsel.ai/ui_im@1"
 edges = ["std@1"]
 
 [[package]]
 id = "hirsel.ai/ui_im@1"
 version = "1.0.0"
-root = "sha256:ae4ba41636cdcd1a32ab609c6c9eb809b3e6f208b878b79eb88af824739180a6"
-source = "git:https://github.com/hirsel-lang/ui_im#6de392c69000541385a269df5fe7aa13534a99fc"
+root = "sha256:6575e96ceb83878db2fcdfd55a457f66168ba4b9067e50196bc98d0eb375ec26"
+source = "git:https://github.com/hirsel-lang/ui_im#be06399e2747de34c0b5bcda46710024e4ff1a75"
 edges = ["hirsel.ai/math3d@1", "std@1"]
 
 [[package]]

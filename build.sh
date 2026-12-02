@@ -8,12 +8,13 @@ OUT_DIR="${OUT_DIR:-$ROOT/build}"
 mkdir -p "$OUT_DIR/obj"
 
 export SOURCE_DATE_EPOCH=0
+export ZERO_AR_DATE=1
 export LC_ALL=C
 
 echo "Building libhgfx.a for $OS/$ARCH into $OUT_DIR"
 
 if [ "$OS" = "Linux" ]; then
-    CC="${CC:-cc}"
+    CC="${CC:-$(command -v clang || command -v cc)}"
     OBJCOPY="${OBJCOPY:-$(command -v llvm-objcopy || command -v objcopy)}"
     LD="${LD:-$(command -v ld.lld || command -v ld)}"
     AR="${AR:-$(command -v llvm-ar || command -v ar)}"
@@ -23,7 +24,9 @@ if [ "$OS" = "Linux" ]; then
     XKB_INC="${XKB_INC:-/usr/include}"
 
     CFLAGS=(
-        -std=c11 -O2 -fPIC -fvisibility=hidden
+        -std=c11 -O2 -fPIC -fno-ident
+        -ffile-prefix-map="$ROOT=."
+        -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         -Wall -Wextra -Werror
         -Wno-unused-parameter
         -D_POSIX_C_SOURCE=200809L
@@ -36,7 +39,9 @@ if [ "$OS" = "Linux" ]; then
 
     # Wayland generated private-code glue (relaxed warnings for scanner output)
     WL_CFLAGS=(
-        -std=c11 -O2 -fPIC -fvisibility=hidden
+        -std=c11 -O2 -fPIC -fno-ident
+        -ffile-prefix-map="$ROOT=."
+        -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         -I"$WAYLAND_INC"
         -I"$ROOT/c/wayland_gen"
     )
@@ -110,8 +115,8 @@ EOF
         echo "FFI-3 VIOLATION: static constructors/destructors present"
         exit 1
     fi
-    if nm -u "$OUT_DIR/libhgfx.a" | grep -E '\b(dlopen|dlsym|dlclose)\b' >/dev/null; then
-        echo "FFI-3 VIOLATION: forbidden dlopen/dlsym reference"
+    if nm -u "$OUT_DIR/libhgfx.a" | grep -E '\b(dlopen|dlsym|dlclose|_GLOBAL_OFFSET_TABLE_)\b' >/dev/null; then
+        echo "FFI-3 VIOLATION: forbidden dlopen/dlsym/_GLOBAL_OFFSET_TABLE_ reference"
         exit 1
     fi
     echo "FFI-3 OK: exactly $EXPORT_COUNT hgfx_* exports, 0 init_array/fini_array, 0 dlopen"
@@ -121,7 +126,9 @@ EOF
 elif [ "$OS" = "Darwin" ]; then
     CC="${CC:-clang}"
     OBJCFLAGS=(
-        -std=c11 -O2 -fPIC
+        -std=c11 -O2 -fPIC -fno-ident -fno-autolink
+        -ffile-prefix-map="$ROOT=."
+        -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         -fno-objc-arc
         -fno-objc-msgsend-selector-stubs
         -Wall -Wextra -Werror
@@ -129,7 +136,9 @@ elif [ "$OS" = "Darwin" ]; then
         -I"$ROOT/c"
     )
     CFLAGS=(
-        -std=c11 -O2 -fPIC
+        -std=c11 -O2 -fPIC -fno-ident -fno-autolink
+        -ffile-prefix-map="$ROOT=."
+        -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         -Wall -Wextra -Werror
         -Wno-unused-parameter
         -I"$ROOT/c"
@@ -194,8 +203,8 @@ EOF
         echo "$EXPORTS"
         exit 1
     fi
-    if otool -l "$OUT_DIR/hgfx.o" | grep -E '__objc_classlist|__mod_init_func|__mod_term_func' >/dev/null; then
-        echo "FFI-3 VIOLATION: forbidden Mach-O section (__objc_classlist / __mod_init_func)"
+    if otool -l "$OUT_DIR/hgfx.o" | grep -E '__objc_classlist|__mod_init_func|__mod_term_func|LC_LINKER_OPTION' >/dev/null; then
+        echo "FFI-3 VIOLATION: forbidden Mach-O section or load command (__objc_classlist / __mod_init_func / LC_LINKER_OPTION)"
         exit 1
     fi
     if nm -u "$OUT_DIR/hgfx.o" | grep -E 'objc_msgSend\$|dlopen|dlsym' >/dev/null; then

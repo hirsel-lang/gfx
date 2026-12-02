@@ -25,6 +25,9 @@
 #include <string.h>
 
 #include "hgfx_internal.h"
+#include "hgfx_abi.h"
+
+HIRSEL_ABI_TEXT
 
 /* Matches Slang's generated `BindlessHeap_default_0` layout byte-for-byte */
 typedef struct HgfxMetalBindlessHeap {
@@ -111,7 +114,20 @@ struct HgfxContext {
 
     HgfxInputState       input;
     HgfxPacer            pacer;
+    _Atomic uint64_t     refcount;
 };
+
+static void hgfx_ctx_finalize(HgfxContext *ctx);
+
+static inline void hgfx_ctx_retain(HgfxContext *ctx) {
+    atomic_fetch_add_explicit(&ctx->refcount, 1u, memory_order_relaxed);
+}
+
+static inline void hgfx_ctx_release(HgfxContext *ctx) {
+    if (atomic_fetch_sub_explicit(&ctx->refcount, 1u, memory_order_acq_rel) == 1u) {
+        hgfx_ctx_finalize(ctx);
+    }
+}
 
 static MTLPixelFormat to_mtl_format(uint32_t fmt) {
     switch (fmt) {
@@ -175,7 +191,7 @@ static void mark_residency_render(HgfxContext *ctx, id<MTLRenderCommandEncoder> 
     }
 }
 
-HgfxContext *hgfx_create(
+void *hgfx_create(
     uint32_t width, uint32_t height, uint32_t flags,
     const uint8_t *title_utf8, uint64_t title_len,
     const uint8_t *pso_cache_ptr, uint64_t pso_cache_len)
@@ -190,6 +206,7 @@ HgfxContext *hgfx_create(
             [dev release];
             return NULL;
         }
+        atomic_init(&ctx->refcount, 1u);
         ctx->device        = dev;
         ctx->queue         = [dev newCommandQueue];
         ctx->headless      = (flags & HGFX_FLAG_HEADLESS) ? 1 : 0;
@@ -257,10 +274,9 @@ HgfxContext *hgfx_create(
     }
 }
 
-int32_t hgfx_destroy(HgfxContext *ctx) {
-    if (!ctx) return HGFX_OK;
+static void hgfx_ctx_finalize(HgfxContext *ctx) {
     @autoreleasepool {
-        hgfx_wait_idle(ctx);
+        if (ctx->queue) hgfx_wait_idle(ctx);
         end_active_encoders(ctx);
         if (ctx->current_drawable) [ctx->current_drawable release];
         if (ctx->current_cmd)      [ctx->current_cmd release];
@@ -276,10 +292,18 @@ int32_t hgfx_destroy(HgfxContext *ctx) {
         if (ctx->window)         hgfx_win_destroy(ctx->window);
     }
     free(ctx);
+}
+
+int32_t hgfx_destroy(void *ctx_handle) {
+    HgfxContext *ctx = ctx_handle;
+    if (!ctx) return HGFX_OK;
+    if (ctx->queue) hgfx_wait_idle(ctx);
+    hgfx_ctx_release(ctx);
     return HGFX_OK;
 }
 
-int32_t hgfx_set_present_mode(HgfxContext *ctx, uint32_t mode) {
+int32_t hgfx_set_present_mode(void *ctx_handle, uint32_t mode) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx || mode > HGFX_PRESENT_FIFO_VSYNC) return HGFX_ERR_INVALID_ARG;
     ctx->present_mode = mode;
     if (ctx->layer) {
@@ -290,17 +314,20 @@ int32_t hgfx_set_present_mode(HgfxContext *ctx, uint32_t mode) {
     return HGFX_OK;
 }
 
-int32_t hgfx_set_fullscreen(HgfxContext *ctx, uint32_t fullscreen) {
+int32_t hgfx_set_fullscreen(void *ctx_handle, uint32_t fullscreen) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_ERR_INVALID_ARG;
     return ctx->window ? hgfx_win_set_fullscreen(ctx->window, fullscreen) : HGFX_OK;
 }
 
-int32_t hgfx_set_cursor_locked(HgfxContext *ctx, uint32_t locked) {
+int32_t hgfx_set_cursor_locked(void *ctx_handle, uint32_t locked) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_ERR_INVALID_ARG;
     return ctx->window ? hgfx_win_set_cursor_locked(ctx->window, locked) : HGFX_OK;
 }
 
-int32_t hgfx_get_surface_info(HgfxContext *ctx, uint32_t *out_u32, uint64_t out_len) {
+int32_t hgfx_get_surface_info(void *ctx_handle, uint32_t *out_u32, uint64_t out_len) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx || !out_u32 || out_len < 6u) return HGFX_ERR_INVALID_ARG;
     uint32_t pw = ctx->width, ph = ctx->height, sc = 120u, hz = 60000u;
     if (ctx->window) hgfx_win_get_info(ctx->window, &pw, &ph, &sc, &hz, NULL, NULL);
@@ -314,10 +341,11 @@ int32_t hgfx_get_surface_info(HgfxContext *ctx, uint32_t *out_u32, uint64_t out_
 }
 
 int32_t hgfx_poll_input(
-    HgfxContext *ctx,
+    void *ctx_handle,
     uint8_t *events_out, uint64_t events_cap,
     int64_t *raw_mouse_out, uint64_t raw_mouse_len)
 {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_ERR_INVALID_ARG;
     if (ctx->window) hgfx_win_poll(ctx->window);
     if (raw_mouse_out && raw_mouse_len >= 6u) {
@@ -326,12 +354,14 @@ int32_t hgfx_poll_input(
     return hgfx_input_drain_events(&ctx->input, events_out, events_cap);
 }
 
-int32_t hgfx_drain_raw_mouse(HgfxContext *ctx, int64_t *raw_mouse_out, uint64_t raw_mouse_len) {
+int32_t hgfx_drain_raw_mouse(void *ctx_handle, int64_t *raw_mouse_out, uint64_t raw_mouse_len) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_ERR_INVALID_ARG;
     return hgfx_input_drain_mouse(&ctx->input, raw_mouse_out, raw_mouse_len);
 }
 
-int32_t hgfx_load_shader_library(HgfxContext *ctx, const uint8_t *blob_ptr, uint64_t blob_len) {
+int32_t hgfx_load_shader_library(void *ctx_handle, const uint8_t *blob_ptr, uint64_t blob_len) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx || !blob_ptr || blob_len == 0) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
         /* Precompiled .metallib via dispatch_data_create — ZERO runtime MSL compiler! */
@@ -360,12 +390,13 @@ static uint32_t alloc_pso_slot(HgfxContext *ctx, uint32_t requested) {
     return 0;
 }
 
-HgfxPipeline *hgfx_create_compute_pipeline(
-    HgfxContext *ctx,
+void *hgfx_create_compute_pipeline(
+    void *ctx_handle,
     const uint8_t *shader_or_entry, uint64_t shader_len,
     const uint32_t *spec_u32, uint64_t spec_len,
     uint32_t push_const_bytes)
 {
+    HgfxContext *ctx = ctx_handle;
     (void)push_const_bytes;
     if (!ctx || !ctx->shader_lib || !shader_or_entry || shader_len == 0) return NULL;
     uint32_t req_slot = (spec_u32 && spec_len >= 1u) ? spec_u32[0] : 0u;
@@ -409,16 +440,18 @@ HgfxPipeline *hgfx_create_compute_pipeline(
         pso->is_compute  = 1;
         pso->slot_id     = slot;
         ctx->pipelines[slot] = pso;
+        hgfx_ctx_retain(ctx);
         return pso;
     }
 }
 
-HgfxPipeline *hgfx_create_graphics_pipeline(
-    HgfxContext *ctx,
+void *hgfx_create_graphics_pipeline(
+    void *ctx_handle,
     const uint8_t *vs_ptr, uint64_t vs_len,
     const uint8_t *fs_ptr, uint64_t fs_len,
     const uint32_t *desc_u32, uint64_t desc_len)
 {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx || !ctx->shader_lib || !vs_ptr || vs_len == 0 || !fs_ptr || fs_len == 0 ||
         !desc_u32 || desc_len < 6u)
     {
@@ -504,32 +537,38 @@ HgfxPipeline *hgfx_create_graphics_pipeline(
         pso->is_compute  = 0;
         pso->slot_id     = slot;
         ctx->pipelines[slot] = pso;
+        hgfx_ctx_retain(ctx);
         return pso;
     }
 }
 
-int32_t hgfx_destroy_pipeline(HgfxPipeline *pso) {
+int32_t hgfx_destroy_pipeline(void *pso_handle) {
+    HgfxPipeline *pso = pso_handle;
     if (!pso) return HGFX_OK;
+    HgfxContext *ctx = pso->ctx;
     @autoreleasepool {
-        if (pso->ctx && pso->slot_id < HGFX_MAX_PIPELINES) {
-            pso->ctx->pipelines[pso->slot_id] = NULL;
+        if (ctx && pso->slot_id < HGFX_MAX_PIPELINES) {
+            ctx->pipelines[pso->slot_id] = NULL;
         }
         if (pso->compute_pso) [pso->compute_pso release];
         if (pso->render_pso)  [pso->render_pso release];
         if (pso->depth_state) [pso->depth_state release];
     }
     free(pso);
+    if (ctx) hgfx_ctx_release(ctx);
     return HGFX_OK;
 }
 
-int64_t hgfx_save_pso_cache(HgfxContext *ctx, uint8_t *out_ptr, uint64_t out_cap) {
+int64_t hgfx_save_pso_cache(void *ctx_handle, uint8_t *out_ptr, uint64_t out_cap) {
+    HgfxContext *ctx = ctx_handle;
     (void)out_ptr; (void)out_cap;
     if (!ctx) return HGFX_ERR_INVALID_ARG;
     /* MTLBinaryArchive serializes via URL; return 0 bytes when no filesystem I/O is allowed in C */
     return 0;
 }
 
-HgfxBuffer *hgfx_create_buffer(HgfxContext *ctx, uint64_t size_bytes, uint32_t usage_flags) {
+void *hgfx_create_buffer(void *ctx_handle, uint64_t size_bytes, uint32_t usage_flags) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx || size_bytes == 0) return NULL;
     uint32_t slot = 0;
     for (uint32_t i = 0; i < HGFX_MAX_BUFFERS - 1u; ++i) {
@@ -564,24 +603,30 @@ HgfxBuffer *hgfx_create_buffer(HgfxContext *ctx, uint64_t size_bytes, uint32_t u
         hb->slot_id     = slot;
         ctx->buffers[slot] = hb;
         ctx->bindless_map->buffers[slot] = [buf gpuAddress];
+        hgfx_ctx_retain(ctx);
         return hb;
     }
 }
 
-int32_t hgfx_destroy_buffer(HgfxBuffer *buf) {
+int32_t hgfx_destroy_buffer(void *buf_handle) {
+    HgfxBuffer *buf = buf_handle;
     if (!buf) return HGFX_OK;
+    HgfxContext *ctx = buf->ctx;
     @autoreleasepool {
-        if (buf->ctx && buf->slot_id < HGFX_MAX_BUFFERS) {
-            buf->ctx->buffers[buf->slot_id] = NULL;
-            buf->ctx->bindless_map->buffers[buf->slot_id] = 0;
+        if (ctx && buf->slot_id < HGFX_MAX_BUFFERS) {
+            ctx->buffers[buf->slot_id] = NULL;
+            ctx->bindless_map->buffers[buf->slot_id] = 0;
         }
         if (buf->buffer) [buf->buffer release];
     }
     free(buf);
+    if (ctx) hgfx_ctx_release(ctx);
     return HGFX_OK;
 }
 
-uint32_t hgfx_buffer_bindless_id(HgfxContext *ctx, HgfxBuffer *buf) {
+uint32_t hgfx_buffer_bindless_id(void *ctx_handle, void *buf_handle) {
+    HgfxContext *ctx = ctx_handle;
+    HgfxBuffer *buf = buf_handle;
     (void)ctx;
     return buf ? buf->slot_id : 0u;
 }
@@ -595,20 +640,27 @@ static int32_t mtl_upload(HgfxBuffer *dst, uint64_t dst_off, const void *src, ui
     return HGFX_OK;
 }
 
-int32_t hgfx_upload_u8 (HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, const uint8_t  *src, uint64_t len) {
+int32_t hgfx_upload_u8 (void *ctx_handle, void *dst_handle, uint64_t dst_off, const uint8_t  *src, uint64_t len) {
+    HgfxContext *ctx = ctx_handle;
+    HgfxBuffer *dst = dst_handle;
     (void)ctx;
     return mtl_upload(dst, dst_off, src, len);
 }
-int32_t hgfx_upload_u32(HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, const uint32_t *src, uint64_t count) {
+int32_t hgfx_upload_u32(void *ctx_handle, void *dst_handle, uint64_t dst_off, const uint32_t *src, uint64_t count) {
+    HgfxContext *ctx = ctx_handle;
+    HgfxBuffer *dst = dst_handle;
     (void)ctx;
     return mtl_upload(dst, dst_off, src, count * sizeof(uint32_t));
 }
-int32_t hgfx_upload_f32(HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, const float *src, uint64_t count) {
+int32_t hgfx_upload_f32(void *ctx_handle, void *dst_handle, uint64_t dst_off, const float *src, uint64_t count) {
+    HgfxContext *ctx = ctx_handle;
+    HgfxBuffer *dst = dst_handle;
     (void)ctx;
     return mtl_upload(dst, dst_off, src, count * sizeof(float));
 }
 
-HgfxTexture *hgfx_create_texture(HgfxContext *ctx, const uint32_t *desc_u32, uint64_t desc_len) {
+void *hgfx_create_texture(void *ctx_handle, const uint32_t *desc_u32, uint64_t desc_len) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx || !desc_u32 || desc_len < 6u) return NULL;
     uint32_t w = desc_u32[0], h = desc_u32[1];
     uint32_t mips = desc_u32[2] ? desc_u32[2] : 1u;
@@ -676,32 +728,40 @@ HgfxTexture *hgfx_create_texture(HgfxContext *ctx, const uint32_t *desc_u32, uin
         if (uflags & HGFX_TEX_SAMPLED) {
             ctx->bindless_map->textures[slot] = tex.gpuResourceID._impl;
         }
+        hgfx_ctx_retain(ctx);
         return ht;
     }
 }
 
-int32_t hgfx_destroy_texture(HgfxTexture *tex) {
+int32_t hgfx_destroy_texture(void *tex_handle) {
+    HgfxTexture *tex = tex_handle;
     if (!tex) return HGFX_OK;
+    HgfxContext *ctx = tex->ctx;
     @autoreleasepool {
-        if (tex->ctx && tex->slot_id < HGFX_MAX_TEXTURES) {
-            tex->ctx->textures[tex->slot_id] = NULL;
-            tex->ctx->bindless_map->textures[tex->slot_id] = 0;
+        if (ctx && tex->slot_id < HGFX_MAX_TEXTURES) {
+            ctx->textures[tex->slot_id] = NULL;
+            ctx->bindless_map->textures[tex->slot_id] = 0;
         }
         if (tex->texture) [tex->texture release];
     }
     free(tex);
+    if (ctx) hgfx_ctx_release(ctx);
     return HGFX_OK;
 }
 
-uint32_t hgfx_texture_bindless_id(HgfxContext *ctx, HgfxTexture *tex, uint32_t mip_or_all) {
+uint32_t hgfx_texture_bindless_id(void *ctx_handle, void *tex_handle, uint32_t mip_or_all) {
+    HgfxContext *ctx = ctx_handle;
+    HgfxTexture *tex = tex_handle;
     (void)ctx; (void)mip_or_all;
     return tex ? tex->slot_id : 0u;
 }
 
 int32_t hgfx_upload_texture_u8(
-    HgfxContext *ctx, HgfxTexture *dst, uint32_t mip, uint32_t layer,
+    void *ctx_handle, void *dst_handle, uint32_t mip, uint32_t layer,
     const uint8_t *src, uint64_t len)
 {
+    HgfxContext *ctx = ctx_handle;
+    HgfxTexture *dst = dst_handle;
     if (!ctx || !dst || !src || len == 0) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
         id<MTLBuffer> stage = [ctx->device newBufferWithBytes:src
@@ -730,7 +790,8 @@ int32_t hgfx_upload_texture_u8(
     }
 }
 
-int32_t hgfx_frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timing_len) {
+int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing_len) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
         if (!ctx->headless && ctx->window && hgfx_win_macos_is_occluded(ctx->window)) {
@@ -1081,7 +1142,8 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
     }
 }
 
-int32_t hgfx_frame_encode(HgfxContext *ctx, const uint8_t *cmd_bytes, uint64_t cmd_len) {
+int32_t hgfx_frame_encode(void *ctx_handle, const uint8_t *cmd_bytes, uint64_t cmd_len) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx || !ctx->frame_active) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
         if (ctx->current_cmd) {
@@ -1100,10 +1162,12 @@ int32_t hgfx_frame_encode(HgfxContext *ctx, const uint8_t *cmd_bytes, uint64_t c
 }
 
 int32_t hgfx_frame_latch_and_submit(
-    HgfxContext *ctx,
-    HgfxBuffer *camera_ubo, uint64_t camera_off,
+    void *ctx_handle,
+    void *camera_ubo_handle, uint64_t camera_off,
     const float *camera_f32, uint64_t camera_len)
 {
+    HgfxContext *ctx = ctx_handle;
+    HgfxBuffer *camera_ubo = camera_ubo_handle;
     if (!ctx || !ctx->frame_active || !ctx->frame_encoded || !ctx->current_cmd) {
         return HGFX_ERR_INVALID_ARG;
     }
@@ -1159,7 +1223,8 @@ int32_t hgfx_frame_latch_and_submit(
     }
 }
 
-int32_t hgfx_wait_idle(HgfxContext *ctx) {
+int32_t hgfx_wait_idle(void *ctx_handle) {
+    HgfxContext *ctx = ctx_handle;
     if (!ctx || !ctx->queue) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
