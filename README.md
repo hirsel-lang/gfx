@@ -3,7 +3,7 @@
 Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux `x86_64`/`aarch64`) GPU, windowing, and raw input library for Hirsel.
 
 - **Zero SDL3 / SDL_gpu**, **zero `dlopen`/`dlsym`**, **zero runtime shader compilers**, **zero callbacks into Hirsel (FFI-1)**, and **zero `CAMetalDisplayLink`**.
-- **Exact 27 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
+- **Exact 29 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
 - **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 18 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, face-aligned instanced SDF decals (`HGFX_OP_DRAW_SDF_DECALS`), timestamps, and texture readback. Every packet, vertex, instance and push-constant layout shared by Hirsel, C and the shaders is in [`docs/layouts.md`](docs/layouts.md).
 - **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, instanced face-aligned SDF decals with slope-scaled depth bias over memoryless depth (caller-supplied single-channel SDF atlas; zero shipped glyphs or icons), and buffer capacities.
 - **Pipelines**: paged voxel forward (caller `voxel_size` and RGBA8 material palette), hirsel.ai/ui_im immediate-mode UI (24-byte vertex with per-vertex mode flags), instanced SDF decals, and an instanced static-mesh pipeline (per-instance affine transform and color, flat face normals; `cmd.draw_mesh_instances`).
@@ -15,7 +15,7 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 | Path | Description |
 | --- | --- |
 | `hirsel.hcfg`, `gfx.hirsel`, `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel`, `native.hirsel`, `tests.hirsel` | Hirsel 1.0.0 package, native interface, command-stream encoder/decoder, pacer, packed geometry helpers, and pure-Hirsel laws |
-| `c/hgfx.h` | Public 27-symbol C ABI |
+| `c/hgfx.h` | Public 29-symbol C ABI |
 | `c/hgfx_cmd.h`, `c/hgfx_cmd.c` | Bounds-checked 18-opcode binary command-stream decoder |
 | `c/hgfx_pacer.h`, `c/hgfx_internal.h` | Shared empty-queue pacer and lock-free raw mouse/event ring |
 | `c/hgfx_vulkan.c`, `c/hgfx_win_wayland.c`, `c/wayland_gen/` | Direct Vulkan 1.3 (6 bootstrap symbols) + Wayland + `xkbcommon` backend |
@@ -35,6 +35,24 @@ Objective-C runtime listed in `hirsel.hcfg`. Hirsel dispatches the native
 interface on the process's initial thread. Scalar array loans carry
 element counts, and byte loans carry byte counts.
 
+### Public frame API
+
+Use `gfx.frame_begin` to acquire a frame. A `Ready(timing)` result allows
+`gfx.frame_encode` and `gfx.frame_latch_and_submit`. After `Occluded` or
+`Resized`, wait or refresh surface information and begin again. An empty
+camera list submits without changing the view uniform.
+
+Use `gfx.pipeline_id` for the slot assigned by either pipeline constructor.
+`gfx.poll_input` returns the raw mouse state and the number of packed
+16-byte events written into the caller's initialized event buffer. Pass an
+empty output buffer to `gfx.save_pso_cache` to query its size.
+
+For CPU readback, create a buffer with `gfx.USAGE_READBACK` and encode a GPU
+copy into it. After submission, `gfx.download_u8` waits for queued GPU work
+and fills the initialized bytes of the caller's destination from the given
+offset. A buffer from another context, a buffer without readback usage, or
+an out-of-range byte span returns `ERR_INVALID_ARG`.
+
 ### Native threads in the shipped archives
 
 - **Linux (`Vulkan 1.3 + Wayland`):** The archive creates no native threads and registers no background callbacks. Wayland events are polled synchronously inside `hgfx_poll_input`.
@@ -53,11 +71,12 @@ hirsel inspect . --foreign-header hirsel.ai/gfx@1/native > c/hgfx_abi.h
 ./build.sh
 
 # Run Hirsel verification gates
-hirsel fmt --check cmd.hirsel gfx.hirsel pacer.hirsel tests.hirsel voxel.hirsel
+hirsel fmt --check cmd.hirsel gfx.hirsel pacer.hirsel tests.hirsel voxel.hirsel tests/headless/readback.hirsel
 hirsel fmt --check --signatures native.hirsel
 hirsel check . --frozen
 hirsel audit . --frozen
-hirsel test --locked
+hirsel test . --frozen --backend cranelift,llvm -j 2
+tools/headless.sh hirsel --backend cranelift,llvm -j 2
 hirsel pack . --frozen -o build/gfx.hpack
 
 # Cross-language layout checks (docs/layouts.md)

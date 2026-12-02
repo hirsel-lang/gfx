@@ -27,7 +27,17 @@
 #include "hgfx_internal.h"
 #include "hgfx_abi.h"
 
+/* The ABI section stores exactly the declaration bytes, without a NUL. */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#if __has_warning("-Wunterminated-string-initialization")
+#pragma clang diagnostic ignored "-Wunterminated-string-initialization"
+#endif
+#endif
 HIRSEL_ABI_TEXT
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 /* Matches Slang's generated `BindlessHeap_default_0` layout byte-for-byte */
 typedef struct HgfxMetalBindlessHeap {
@@ -55,6 +65,7 @@ struct HgfxTexture {
     uint32_t        samples;
     uint32_t        usage_flags;
     uint32_t        slot_id;
+    uint32_t        texel_bytes;
 };
 
 struct HgfxPipeline {
@@ -631,8 +642,9 @@ uint32_t hgfx_buffer_bindless_id(void *ctx_handle, void *buf_handle) {
     return buf ? buf->slot_id : 0u;
 }
 
-static int32_t mtl_upload(HgfxBuffer *dst, uint64_t dst_off, const void *src, uint64_t len) {
-    if (!dst || (!src && len > 0) || dst_off + len > dst->size) return HGFX_ERR_INVALID_ARG;
+static int32_t mtl_upload(HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, const void *src, uint64_t len) {
+    if (!ctx || !dst || dst->ctx != ctx || (!src && len) ||
+        dst_off > dst->size || len > dst->size - dst_off) return HGFX_ERR_INVALID_ARG;
     if (len == 0) return HGFX_OK;
     void *ptr = [dst->buffer contents];
     if (!ptr) return HGFX_ERR_INVALID_ARG;
@@ -643,20 +655,19 @@ static int32_t mtl_upload(HgfxBuffer *dst, uint64_t dst_off, const void *src, ui
 int32_t hgfx_upload_u8 (void *ctx_handle, void *dst_handle, uint64_t dst_off, const uint8_t  *src, uint64_t len) {
     HgfxContext *ctx = ctx_handle;
     HgfxBuffer *dst = dst_handle;
-    (void)ctx;
-    return mtl_upload(dst, dst_off, src, len);
+    return mtl_upload(ctx, dst, dst_off, src, len);
 }
 int32_t hgfx_upload_u32(void *ctx_handle, void *dst_handle, uint64_t dst_off, const uint32_t *src, uint64_t count) {
     HgfxContext *ctx = ctx_handle;
     HgfxBuffer *dst = dst_handle;
-    (void)ctx;
-    return mtl_upload(dst, dst_off, src, count * sizeof(uint32_t));
+    if (count > UINT64_MAX / sizeof(uint32_t)) return HGFX_ERR_INVALID_ARG;
+    return mtl_upload(ctx, dst, dst_off, src, count * sizeof(uint32_t));
 }
 int32_t hgfx_upload_f32(void *ctx_handle, void *dst_handle, uint64_t dst_off, const float *src, uint64_t count) {
     HgfxContext *ctx = ctx_handle;
     HgfxBuffer *dst = dst_handle;
-    (void)ctx;
-    return mtl_upload(dst, dst_off, src, count * sizeof(float));
+    if (count > UINT64_MAX / sizeof(float)) return HGFX_ERR_INVALID_ARG;
+    return mtl_upload(ctx, dst, dst_off, src, count * sizeof(float));
 }
 
 void *hgfx_create_texture(void *ctx_handle, const uint32_t *desc_u32, uint64_t desc_len) {
@@ -724,6 +735,7 @@ void *hgfx_create_texture(void *ctx_handle, const uint32_t *desc_u32, uint64_t d
         ht->samples      = samples;
         ht->usage_flags  = uflags;
         ht->slot_id      = slot;
+        ht->texel_bytes  = hgfx_color_texel_bytes(desc_u32[4]);
         ctx->textures[slot] = ht;
         if (uflags & HGFX_TEX_SAMPLED) {
             ctx->bindless_map->textures[slot] = tex.gpuResourceID._impl;
@@ -762,7 +774,13 @@ int32_t hgfx_upload_texture_u8(
 {
     HgfxContext *ctx = ctx_handle;
     HgfxTexture *dst = dst_handle;
-    if (!ctx || !dst || !src || len == 0) return HGFX_ERR_INVALID_ARG;
+    if (!ctx || !dst || dst->ctx != ctx || !src || mip >= dst->mips || layer >= dst->layers ||
+        dst->samples != 1u || dst->texel_bytes == 0u || (dst->usage_flags & HGFX_TEX_MEMORYLESS) ||
+        ctx->frame_active) return HGFX_ERR_INVALID_ARG;
+    uint32_t width = hgfx_mip_extent(dst->width, mip);
+    uint32_t height = hgfx_mip_extent(dst->height, mip);
+    uint64_t row_bytes = (uint64_t)width * dst->texel_bytes;
+    if (len / height != row_bytes || len % height != 0u) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
         id<MTLBuffer> stage = [ctx->device newBufferWithBytes:src
                                                        length:(NSUInteger)len
@@ -770,14 +788,11 @@ int32_t hgfx_upload_texture_u8(
         if (!stage) return HGFX_ERR_OOM;
         id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        uint32_t mw = (dst->width >> mip) ? (dst->width >> mip) : 1u;
-        uint32_t mh = (dst->height >> mip) ? (dst->height >> mip) : 1u;
-        uint32_t bpr = (uint32_t)(len / (mh ? mh : 1u));
         [blit copyFromBuffer:stage
                 sourceOffset:0
-           sourceBytesPerRow:bpr
+           sourceBytesPerRow:(NSUInteger)row_bytes
          sourceBytesPerImage:(NSUInteger)len
-                  sourceSize:MTLSizeMake(mw, mh, 1)
+                  sourceSize:MTLSizeMake(width, height, 1)
                    toTexture:dst->texture
             destinationSlice:layer
             destinationLevel:mip
@@ -792,7 +807,7 @@ int32_t hgfx_upload_texture_u8(
 
 int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing_len) {
     HgfxContext *ctx = ctx_handle;
-    if (!ctx) return HGFX_ERR_INVALID_ARG;
+    if (!ctx || ctx->frame_active) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
         if (!ctx->headless && ctx->window && hgfx_win_macos_is_occluded(ctx->window)) {
             return HGFX_STATUS_OCCLUDED;
@@ -1174,9 +1189,11 @@ int32_t hgfx_frame_latch_and_submit(
     @autoreleasepool {
         /* A6 Late Latch: overwrite 64-byte StorageModeShared view uniform AFTER encode, BEFORE commit! */
         if (camera_ubo && camera_f32 && camera_len > 0) {
+            if (camera_len > UINT64_MAX / sizeof(float)) return HGFX_ERR_INVALID_ARG;
             uint64_t bytes = camera_len * sizeof(float);
             void *ptr = [camera_ubo->buffer contents];
-            if (!ptr || camera_off + bytes > camera_ubo->size) return HGFX_ERR_INVALID_ARG;
+            if (camera_ubo->ctx != ctx || !ptr || camera_off > camera_ubo->size ||
+                bytes > camera_ubo->size - camera_off) return HGFX_ERR_INVALID_ARG;
             memcpy((uint8_t *)ptr + camera_off, camera_f32, (size_t)bytes);
         }
 
@@ -1234,13 +1251,22 @@ int32_t hgfx_wait_idle(void *ctx_handle) {
     return HGFX_OK;
 }
 
+int32_t hgfx_download_u8(void *ctx_handle, void *src_handle, uint64_t src_off, uint8_t *dst, uint64_t len) {
+    HgfxBuffer *src = src_handle;
+    if (!src || !(src->usage_flags & HGFX_USAGE_READBACK)) return HGFX_ERR_INVALID_ARG;
+    return hgfx_internal_readback_buffer(ctx_handle, src, src_off, dst, len);
+}
+
 int32_t hgfx_internal_readback_buffer(
     HgfxContext *ctx, HgfxBuffer *buf, uint64_t offset, void *dst, uint64_t size)
 {
-    if (!ctx || !buf || !dst || offset + size > buf->size) return HGFX_ERR_INVALID_ARG;
-    hgfx_wait_idle(ctx);
+    if (!ctx || !buf || buf->ctx != ctx || (!dst && size) ||
+        offset > buf->size || size > buf->size - offset) return HGFX_ERR_INVALID_ARG;
     void *ptr = [buf->buffer contents];
     if (!ptr) return HGFX_ERR_INVALID_ARG;
+    if (size == 0) return HGFX_OK;
+    int32_t rc = hgfx_wait_idle(ctx);
+    if (rc != HGFX_OK) return rc;
     memcpy(dst, (const uint8_t *)ptr + offset, (size_t)size);
     return HGFX_OK;
 }
@@ -1250,6 +1276,7 @@ uint32_t hgfx_internal_validation_error_count(HgfxContext *ctx) {
     return 0u;
 }
 
-uint32_t hgfx_internal_pipeline_slot(HgfxPipeline *pso) {
+uint32_t hgfx_pipeline_id(void *pso_handle) {
+    HgfxPipeline *pso = pso_handle;
     return pso ? pso->slot_id : 0u;
 }

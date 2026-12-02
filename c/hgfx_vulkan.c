@@ -6,7 +6,17 @@
 #include "hgfx_internal.h"
 #include "hgfx_abi.h"
 
+/* The ABI section stores exactly the declaration bytes, without a NUL. */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#if __has_warning("-Wunterminated-string-initialization")
+#pragma clang diagnostic ignored "-Wunterminated-string-initialization"
+#endif
+#endif
 HIRSEL_ABI_TEXT
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,6 +180,7 @@ struct HgfxTexture {
     uint32_t       samples;
     uint32_t       usage_flags;
     uint32_t       slot_id;
+    uint32_t       texel_bytes;
 };
 
 struct HgfxPipeline {
@@ -1685,7 +1696,8 @@ uint32_t hgfx_buffer_bindless_id(void *ctx_handle, void *buf_handle) {
 }
 
 static int32_t upload_bytes(HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, const void *src, uint64_t len) {
-    if (!ctx || !dst || (!src && len > 0) || dst_off + len > dst->size) return HGFX_ERR_INVALID_ARG;
+    if (!ctx || !dst || dst->ctx != ctx || (!src && len) ||
+        dst_off > dst->size || len > dst->size - dst_off) return HGFX_ERR_INVALID_ARG;
     if (len == 0) return HGFX_OK;
     if (dst->mapped) {
         memcpy((uint8_t *)dst->mapped + dst_off, src, (size_t)len);
@@ -1721,12 +1733,14 @@ int32_t hgfx_upload_u8(void *ctx_handle, void *dst_handle, uint64_t dst_off, con
 int32_t hgfx_upload_u32(void *ctx_handle, void *dst_handle, uint64_t dst_off, const uint32_t *src, uint64_t count) {
     HgfxContext *ctx = ctx_handle;
     HgfxBuffer *dst = dst_handle;
+    if (count > UINT64_MAX / sizeof(uint32_t)) return HGFX_ERR_INVALID_ARG;
     return upload_bytes(ctx, dst, dst_off, src, count * sizeof(uint32_t));
 }
 
 int32_t hgfx_upload_f32(void *ctx_handle, void *dst_handle, uint64_t dst_off, const float *src, uint64_t count) {
     HgfxContext *ctx = ctx_handle;
     HgfxBuffer *dst = dst_handle;
+    if (count > UINT64_MAX / sizeof(float)) return HGFX_ERR_INVALID_ARG;
     return upload_bytes(ctx, dst, dst_off, src, count * sizeof(float));
 }
 
@@ -1842,6 +1856,7 @@ void *hgfx_create_texture(void *ctx_handle, const uint32_t *desc_u32, uint64_t d
     ht->samples     = samples;
     ht->usage_flags = uflags;
     ht->slot_id     = slot;
+    ht->texel_bytes = hgfx_color_texel_bytes(desc_u32[4]);
     ctx->textures[slot] = ht;
 
     if (uflags & HGFX_TEX_SAMPLED) {
@@ -1896,11 +1911,19 @@ int32_t hgfx_upload_texture_u8(
 {
     HgfxContext *ctx = ctx_handle;
     HgfxTexture *dst = dst_handle;
-    if (!ctx || !dst || !src || len == 0 || !ctx->staging_mapped || len > HGFX_STAGING_RING_SIZE) {
+    if (!ctx || !dst || dst->ctx != ctx || !src || mip >= dst->mips || layer >= dst->layers ||
+        dst->samples != 1u || dst->texel_bytes == 0u || !(dst->usage_flags & HGFX_TEX_SAMPLED) ||
+        ctx->frame_active || !ctx->staging_mapped || len > HGFX_STAGING_RING_SIZE) {
         return HGFX_ERR_INVALID_ARG;
     }
+    uint32_t width = hgfx_mip_extent(dst->width, mip);
+    uint32_t height = hgfx_mip_extent(dst->height, mip);
+    uint64_t row_bytes = (uint64_t)width * dst->texel_bytes;
+    if (len / height != row_bytes || len % height != 0u) return HGFX_ERR_INVALID_ARG;
+
     /* One-shot synchronized upload for asset load */
-    hgfx_wait_idle(ctx);
+    int32_t rc = hgfx_wait_idle(ctx);
+    if (rc != HGFX_OK) return rc;
     memcpy(ctx->staging_mapped, src, (size_t)len);
 
     VkCommandPool pool = ctx->cmd_pools[0];
@@ -1924,8 +1947,8 @@ int32_t hgfx_upload_texture_u8(
     region.imageSubresource.mipLevel       = mip;
     region.imageSubresource.baseArrayLayer = layer;
     region.imageSubresource.layerCount     = 1;
-    region.imageExtent.width  = (dst->width >> mip) ? (dst->width >> mip) : 1u;
-    region.imageExtent.height = (dst->height >> mip) ? (dst->height >> mip) : 1u;
+    region.imageExtent.width  = width;
+    region.imageExtent.height = height;
     region.imageExtent.depth  = 1;
     ctx->fn.vkCmdCopyBufferToImage(cmd, ctx->staging_buf, dst->image,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
@@ -1972,7 +1995,7 @@ int32_t hgfx_upload_texture_u8(
 
 int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing_len) {
     HgfxContext *ctx = ctx_handle;
-    if (!ctx) return HGFX_ERR_INVALID_ARG;
+    if (!ctx || ctx->frame_active) return HGFX_ERR_INVALID_ARG;
 
     if (ctx->window) {
         int occluded = 0, resized = 0;
@@ -2562,8 +2585,10 @@ int32_t hgfx_frame_latch_and_submit(
 
     /* A6 Late Latch: overwrite 64-byte view uniform AFTER all draws are encoded, BEFORE submit! */
     if (camera_ubo && camera_f32 && camera_len > 0) {
+        if (camera_len > UINT64_MAX / sizeof(float)) return HGFX_ERR_INVALID_ARG;
         uint64_t bytes = camera_len * sizeof(float);
-        if (!camera_ubo->mapped || camera_off + bytes > camera_ubo->size) {
+        if (camera_ubo->ctx != ctx || !camera_ubo->mapped ||
+            camera_off > camera_ubo->size || bytes > camera_ubo->size - camera_off) {
             return HGFX_ERR_INVALID_ARG;
         }
         memcpy((uint8_t *)camera_ubo->mapped + camera_off, camera_f32, (size_t)bytes);
@@ -2652,11 +2677,20 @@ int32_t hgfx_wait_idle(void *ctx_handle) {
 }
 
 /* Internal test helpers (localized out of shipped FFI-3 archive) */
+int32_t hgfx_download_u8(void *ctx_handle, void *src_handle, uint64_t src_off, uint8_t *dst, uint64_t len) {
+    HgfxBuffer *src = src_handle;
+    if (!src || !(src->usage_flags & HGFX_USAGE_READBACK)) return HGFX_ERR_INVALID_ARG;
+    return hgfx_internal_readback_buffer(ctx_handle, src, src_off, dst, len);
+}
+
 int32_t hgfx_internal_readback_buffer(
     HgfxContext *ctx, HgfxBuffer *buf, uint64_t offset, void *dst, uint64_t size)
 {
-    if (!ctx || !buf || !buf->mapped || !dst || offset + size > buf->size) return HGFX_ERR_INVALID_ARG;
-    hgfx_wait_idle(ctx);
+    if (!ctx || !buf || buf->ctx != ctx || !buf->mapped || (!dst && size) ||
+        offset > buf->size || size > buf->size - offset) return HGFX_ERR_INVALID_ARG;
+    if (size == 0) return HGFX_OK;
+    int32_t rc = hgfx_wait_idle(ctx);
+    if (rc != HGFX_OK) return rc;
     memcpy(dst, (const uint8_t *)buf->mapped + offset, (size_t)size);
     return HGFX_OK;
 }
@@ -2665,6 +2699,7 @@ uint32_t hgfx_internal_validation_error_count(HgfxContext *ctx) {
     return ctx ? atomic_load_explicit(&ctx->validation_errors, memory_order_acquire) : 0u;
 }
 
-uint32_t hgfx_internal_pipeline_slot(HgfxPipeline *pso) {
+uint32_t hgfx_pipeline_id(void *pso_handle) {
+    HgfxPipeline *pso = pso_handle;
     return pso ? pso->slot_id : 0u;
 }

@@ -1,4 +1,4 @@
-// Foreign declarations for all 27 `hgfx_*` symbols (c/hgfx.h).
+// Foreign declarations for all 29 `hgfx_*` symbols (c/hgfx.h).
 // The manifest pins this interface to the process's initial thread.
 // --- 1. Lifecycle & Windowing ---
 pub fn create(f: Foreign[gfx.Gfx], width: u32, height: u32, flags: u32, title_utf8: Bytes,
@@ -39,6 +39,8 @@ pub fn create_graphics_pipeline(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.Contex
 
 pub fn destroy_pipeline(f: Foreign[gfx.Gfx], take pso: foreign.Ptr[gfx.PipelineHandle]) -> i32 waits
 
+pub fn pipeline_id(f: Foreign[gfx.Gfx], pso: foreign.Ptr[gfx.PipelineHandle]) -> u32 waits
+
 pub fn save_pso_cache(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut out: Bytes) ->
     i64 waits
 
@@ -59,6 +61,9 @@ pub fn upload_u32(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], dst:
 
 pub fn upload_f32(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], dst: foreign.Ptr[
     gfx.BufferHandle], dst_off: u64, src: List[f32]) -> i32 waits
+
+pub fn download_u8(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], src: foreign.Ptr[
+    gfx.BufferHandle], src_off: u64, mut dst: Bytes) -> i32 waits
 
 pub fn create_texture(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], desc_u32: List[
     u32]) -> Option[foreign.Ptr[gfx.TextureHandle]] waits

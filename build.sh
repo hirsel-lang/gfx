@@ -59,7 +59,7 @@ if [ "$OS" = "Linux" ]; then
         objs+=("$OUT_DIR/obj/${base}.o")
     done
 
-    # Relocatable link + keep only the exact 27 public hgfx_* symbols (FFI-3)
+    # Relocatable link + keep only the exact 29 public hgfx_* symbols (FFI-3)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports_elf.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 hgfx_create
@@ -74,6 +74,7 @@ hgfx_load_shader_library
 hgfx_create_compute_pipeline
 hgfx_create_graphics_pipeline
 hgfx_destroy_pipeline
+hgfx_pipeline_id
 hgfx_save_pso_cache
 hgfx_create_buffer
 hgfx_destroy_buffer
@@ -81,6 +82,7 @@ hgfx_buffer_bindless_id
 hgfx_upload_u8
 hgfx_upload_u32
 hgfx_upload_f32
+hgfx_download_u8
 hgfx_create_texture
 hgfx_destroy_texture
 hgfx_texture_bindless_id
@@ -106,8 +108,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 27 ]; then
-        echo "FFI-3 VIOLATION: expected 27 hgfx_* exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 29 ]; then
+        echo "FFI-3 VIOLATION: expected 29 hgfx_* exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi
@@ -125,6 +127,8 @@ EOF
 
 elif [ "$OS" = "Darwin" ]; then
     CC="${CC:-clang}"
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+    SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
     OBJCFLAGS=(
         -std=c11 -O2 -fPIC -fno-ident -fno-autolink
         -ffile-prefix-map="$ROOT=."
@@ -148,7 +152,7 @@ elif [ "$OS" = "Darwin" ]; then
     "$CC" "${OBJCFLAGS[@]}" -c "$ROOT/c/hgfx_win_macos.m" -o "$OUT_DIR/obj/hgfx_win_macos.o"
     "$CC" "${OBJCFLAGS[@]}" -c "$ROOT/c/hgfx_metal.m"     -o "$OUT_DIR/obj/hgfx_metal.o"
 
-    # Build export list for the 27 hgfx_* symbols (Mach-O leading underscore)
+    # Build export list for the 29 hgfx_* symbols (Mach-O leading underscore)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 _hgfx_create
@@ -163,6 +167,7 @@ _hgfx_load_shader_library
 _hgfx_create_compute_pipeline
 _hgfx_create_graphics_pipeline
 _hgfx_destroy_pipeline
+_hgfx_pipeline_id
 _hgfx_save_pso_cache
 _hgfx_create_buffer
 _hgfx_destroy_buffer
@@ -170,6 +175,7 @@ _hgfx_buffer_bindless_id
 _hgfx_upload_u8
 _hgfx_upload_u32
 _hgfx_upload_f32
+_hgfx_download_u8
 _hgfx_create_texture
 _hgfx_destroy_texture
 _hgfx_texture_bindless_id
@@ -180,7 +186,8 @@ _hgfx_frame_latch_and_submit
 _hgfx_wait_idle
 EOF
 
-    ld -r -exported_symbols_list "$EXPORTS_FILE" \
+    ld -r -platform_version macos "$MACOSX_DEPLOYMENT_TARGET" "$SDK_VERSION" \
+        -exported_symbols_list "$EXPORTS_FILE" \
         "$OUT_DIR/obj/hgfx_cmd.o" \
         "$OUT_DIR/obj/hgfx_win_macos.o" \
         "$OUT_DIR/obj/hgfx_metal.o" \
@@ -198,8 +205,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 27 ]; then
-        echo "FFI-3 VIOLATION: expected 27 _hgfx_ exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 29 ]; then
+        echo "FFI-3 VIOLATION: expected 29 _hgfx_ exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi

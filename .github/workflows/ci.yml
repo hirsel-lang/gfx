@@ -53,6 +53,11 @@ jobs:
       - name: Install the pinned Hirsel toolchain
         run: tools/install-hirsel
 
+      - name: Run the public headless frame and readback law
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: tools/headless.sh hirsel --test-timeout 300 -j 2
+
       - name: Hirsel command stream through the C decoder (docs/layouts.md)
         run: |
           mkdir -p "$RUNNER_TEMP/gfx" build

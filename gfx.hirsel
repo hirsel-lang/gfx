@@ -179,6 +179,8 @@ pub type FrameTiming {
     flags: u64
 }
 
+pub type FrameBegin = Ready(FrameTiming) | Occluded | Resized
+
 pub type RawMouse {
     dx_fp16: i64,
     dy_fp16: i64,
@@ -194,6 +196,11 @@ pub type InputEvent {
     code: u32,
     value: u32,
     time_ms: u32
+}
+
+pub type InputPoll {
+    event_count: u64,
+    mouse: RawMouse
 }
 
 pub type TextureDesc {
@@ -242,7 +249,8 @@ pub opaque resource type Texture {
 
 pub opaque resource type Pipeline {
     f: Foreign[Gfx],
-    p: foreign.Ptr[PipelineHandle]
+    p: foreign.Ptr[PipelineHandle],
+    id: u32
 } drop(pso) {
     let _ = native.destroy_pipeline(pso.f, pso.p)
 }
@@ -262,6 +270,14 @@ pub fn error_for_code(code: i32) -> GfxError {
         GfxError(code: code, message: "gfx: unsupported operation")
     } else {
         GfxError(code: code, message: "gfx: unknown error")
+    }
+}
+
+fn status(rc: i32) -> Result[(), GfxError] {
+    if rc == STATUS_OK {
+        Ok(())
+    } else {
+        Error(error_for_code(rc))
     }
 }
 
@@ -334,7 +350,7 @@ pub fn decode_raw_mouse(raw: Bytes) -> Result[RawMouse, GfxError] {
 }
 
 pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] {
-    if off + 16 > list.len(raw) {
+    if off > list.len(raw) || list.len(raw) - off < 16 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     Ok(InputEvent(
@@ -362,12 +378,7 @@ pub fn create(f: Foreign[Gfx], width: u32, height: u32, flags: u32, title: Strin
 }
 
 pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] waits {
-    let rc = native.set_present_mode(ctx.f, ctx.p, mode)
-    if rc == 0 {
-        Ok(())
-    } else {
-        Error(error_for_code(rc))
-    }
+    status(native.set_present_mode(ctx.f, ctx.p, mode))
 }
 
 pub fn set_fullscreen(mut ctx: Context, fullscreen: bool) -> Result[(), GfxError] waits {
@@ -376,12 +387,7 @@ pub fn set_fullscreen(mut ctx: Context, fullscreen: bool) -> Result[(), GfxError
     } else {
         0
     }
-    let rc = native.set_fullscreen(ctx.f, ctx.p, flag)
-    if rc == 0 {
-        Ok(())
-    } else {
-        Error(error_for_code(rc))
-    }
+    status(native.set_fullscreen(ctx.f, ctx.p, flag))
 }
 
 pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {
@@ -390,12 +396,7 @@ pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError]
     } else {
         0
     }
-    let rc = native.set_cursor_locked(ctx.f, ctx.p, flag)
-    if rc == 0 {
-        Ok(())
-    } else {
-        Error(error_for_code(rc))
-    }
+    status(native.set_cursor_locked(ctx.f, ctx.p, flag))
 }
 
 pub fn get_surface_info(ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
@@ -413,6 +414,87 @@ pub fn get_surface_info(ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
         backend_id: raw[4],
         caps_bits: raw[5],
     ))
+}
+
+fn raw_mouse_from_words(raw: List[i64]) -> RawMouse {
+    RawMouse(
+        dx_fp16: raw[0],
+        dy_fp16: raw[1],
+        wheel_x_fp16: raw[2],
+        wheel_y_fp16: raw[3],
+        buttons_mask: raw[4],
+        last_event_ns: raw[5],
+    )
+}
+
+// Writes event_count packed 16-byte events to the initialized bytes of events_out.
+pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] waits {
+    let mut raw: List[i64] = list.with_capacity(6)
+    list.fill(mut raw, 6, 0)
+    let count = native.poll_input(ctx.f, ctx.p, mut events_out, mut raw)
+    if count < 0 {
+        return Error(error_for_code(count))
+    }
+    Ok(InputPoll(event_count: int.narrow(count), mouse: raw_mouse_from_words(raw)))
+}
+
+pub fn drain_raw_mouse(mut ctx: Context) -> Result[RawMouse, GfxError] waits {
+    let mut raw: List[i64] = list.with_capacity(6)
+    list.fill(mut raw, 6, 0)
+    status(native.drain_raw_mouse(ctx.f, ctx.p, mut raw))?
+    Ok(raw_mouse_from_words(raw))
+}
+
+pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError] waits {
+    status(native.load_shader_library(ctx.f, ctx.p, blob))
+}
+
+fn wrap_pipeline(f: Foreign[Gfx], handle: Option[foreign.Ptr[PipelineHandle]]) -> Result[Pipeline,
+    GfxError] waits {
+    match handle {
+        None => Error(error_for_code(ERR_INVALID_ARG)),
+        Some(p) => {
+            let id = native.pipeline_id(f, p)
+            match Pipeline(f: f, p: p, id: id) {
+                Ok(take pipeline) => Ok(take pipeline),
+                Error((_, (grant, raw, _))) => {
+                    let _ = native.destroy_pipeline(grant, raw)
+                    Error(error_for_code(ERR_OOM))
+                },
+            }
+        },
+    }
+}
+
+// shader_or_entry is SPIR-V on Vulkan and a UTF-8 library entry name on Metal.
+pub fn create_compute_pipeline(mut ctx: Context, shader_or_entry: Bytes, spec_u32: List[u32],
+    push_const_bytes: u32) -> Result[Pipeline, GfxError] waits {
+    let handle = native.create_compute_pipeline(ctx.f, ctx.p, shader_or_entry, spec_u32,
+        push_const_bytes)
+    wrap_pipeline(ctx.f, handle)
+}
+
+// Stage inputs are SPIR-V on Vulkan and UTF-8 library entry names on Metal.
+pub fn create_graphics_pipeline(mut ctx: Context, vs_blob: Bytes, fs_blob: Bytes,
+    desc: GraphicsPipelineDesc) -> Result[Pipeline, GfxError] waits {
+    let words: List[u32] = [desc.slot_id, desc.color_format, desc.depth_format, desc.sample_count,
+        desc.flags, desc.push_const_bytes, desc.vs_entry_len, desc.fs_entry_len]
+    let handle = native.create_graphics_pipeline(ctx.f, ctx.p, vs_blob, fs_blob, words)
+    wrap_pipeline(ctx.f, handle)
+}
+
+pub fn pipeline_id(pipeline: Pipeline) -> u32 {
+    pipeline.id
+}
+
+// Returns bytes written, or the required size when out is too short.
+pub fn save_pso_cache(mut ctx: Context, mut out: Bytes) -> Result[u64, GfxError] waits {
+    let size = native.save_pso_cache(ctx.f, ctx.p, mut out)
+    if size < 0 {
+        Error(error_for_code(int.narrow(size)))
+    } else {
+        Ok(int.narrow(size))
+    }
 }
 
 pub fn buffer_id(b: Buffer) -> u32 {
@@ -466,28 +548,62 @@ pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, Gf
 
 pub fn upload_u8(mut ctx: Context, buf: Buffer, dst_off: u64, src: Bytes) -> Result[(),
     GfxError] waits {
-    let rc = native.upload_u8(ctx.f, ctx.p, buf.p, dst_off, src)
-    if rc == 0 {
-        Ok(())
-    } else {
-        Error(error_for_code(rc))
+    status(native.upload_u8(ctx.f, ctx.p, buf.p, dst_off, src))
+}
+
+pub fn upload_u32(mut ctx: Context, buf: Buffer, dst_off: u64, src: List[u32]) -> Result[(),
+    GfxError] waits {
+    status(native.upload_u32(ctx.f, ctx.p, buf.p, dst_off, src))
+}
+
+pub fn upload_f32(mut ctx: Context, buf: Buffer, dst_off: u64, src: List[f32]) -> Result[(),
+    GfxError] waits {
+    status(native.upload_f32(ctx.f, ctx.p, buf.p, dst_off, src))
+}
+
+// Copies list.len(dst) bytes from a CPU-visible USAGE_READBACK buffer after queued work completes.
+pub fn download_u8(mut ctx: Context, src: Buffer, src_off: u64, mut dst: Bytes) -> Result[(),
+    GfxError] waits {
+    status(native.download_u8(ctx.f, ctx.p, src.p, src_off, mut dst))
+}
+
+pub fn upload_texture_u8(mut ctx: Context, dst: Texture, mip: u32, layer: u32, src: Bytes) ->
+    Result[(), GfxError] waits {
+    status(native.upload_texture_u8(ctx.f, ctx.p, dst.p, mip, layer, src))
+}
+
+pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
+    let mut raw: List[u64] = list.with_capacity(7)
+    list.fill(mut raw, 7, 0)
+    let rc = native.frame_begin(ctx.f, ctx.p, mut raw)
+    if rc == STATUS_OCCLUDED {
+        return Ok(Occluded)
     }
+    if rc == STATUS_RESIZED {
+        return Ok(Resized)
+    }
+    status(rc)?
+    Ok(Ready(FrameTiming(
+        frame_id: raw[0],
+        now_ns: raw[1],
+        target_present_ns: raw[2],
+        last_on_glass_ns: raw[3],
+        last_gpu_ns: raw[4],
+        refresh_period_ns: raw[5],
+        flags: raw[6],
+    )))
 }
 
 pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {
-    let rc = native.frame_encode(ctx.f, ctx.p, cmd_bytes)
-    if rc == 0 {
-        Ok(())
-    } else {
-        Error(error_for_code(rc))
-    }
+    status(native.frame_encode(ctx.f, ctx.p, cmd_bytes))
+}
+
+// Pass an empty camera_f32 loan to submit without changing the view uniform.
+pub fn frame_latch_and_submit(mut ctx: Context, camera_ubo: Buffer, camera_off: u64,
+    camera_f32: List[f32]) -> Result[(), GfxError] waits {
+    status(native.frame_latch_and_submit(ctx.f, ctx.p, camera_ubo.p, camera_off, camera_f32))
 }
 
 pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
-    let rc = native.wait_idle(ctx.f, ctx.p)
-    if rc == 0 {
-        Ok(())
-    } else {
-        Error(error_for_code(rc))
-    }
+    status(native.wait_idle(ctx.f, ctx.p))
 }

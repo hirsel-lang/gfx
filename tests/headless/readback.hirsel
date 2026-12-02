@@ -1,0 +1,76 @@
+@test
+fn headless_frame_readback(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
+    let src = gpu.create_buffer(mut ctx, 16, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
+    let dst = gpu.create_buffer(mut ctx, 24, gpu.USAGE_READBACK)?
+    let words: List[u32] = [0x8034c7fe]
+    let floats: List[f32] = [1.0, -2.0]
+    let suffix: Bytes = [0x10, 0x99, 0xe7, 0xff]
+    let mut readback: Bytes = list.with_capacity(24)
+    list.fill(mut readback, 24, 0x57)
+    gpu.upload_u32(mut ctx, src, 0, words)?
+    gpu.upload_f32(mut ctx, src, 4, floats)?
+    gpu.upload_u8(mut ctx, src, 12, suffix)?
+    gpu.upload_u8(mut ctx, dst, 0, readback)?
+    match gpu.frame_begin(mut ctx)? {
+        Ready(timing) => assert(timing.flags & int.widen(gpu.CAP_HEADLESS) != 0),
+        _ => fail("headless frame did not begin"),
+    }
+    let mut enc = gpu.cmd.new_encoder(40)
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 4, 16)
+    let commands = gpu.cmd.finish(take enc)
+    gpu.frame_encode(mut ctx, commands)?
+    let latch: List[f32] = [-2.5]
+    assert_invalid(gpu.frame_latch_and_submit(mut ctx, src, 18446744073709551615, latch))
+    gpu.frame_latch_and_submit(mut ctx, src, 8, latch)?
+    gpu.wait_idle(mut ctx)?
+    list.clear(mut readback)
+    list.fill(mut readback, 24, 0)
+    gpu.download_u8(mut ctx, dst, 0, mut readback)?
+    let expected: Bytes = [
+        0x57,
+        0x57,
+        0x57,
+        0x57,
+        0xfe,
+        0xc7,
+        0x34,
+        0x80,
+        0x00,
+        0x00,
+        0x80,
+        0x3f,
+        0x00,
+        0x00,
+        0x20,
+        0xc0,
+        0x10,
+        0x99,
+        0xe7,
+        0xff,
+        0x57,
+        0x57,
+        0x57,
+        0x57,
+    ]
+    assert(list.compare_bytes(readback, expected) == Equal)
+    let mut slice: Bytes = [0, 0, 0]
+    gpu.download_u8(mut ctx, dst, 5, mut slice)?
+    let expected_slice: Bytes = [0xc7, 0x34, 0x80]
+    assert(list.compare_bytes(slice, expected_slice) == Equal)
+    assert_invalid(gpu.download_u8(mut ctx, src, 0, mut slice))
+    assert_invalid(gpu.download_u8(mut ctx, dst, 22, mut slice))
+    assert_invalid(gpu.download_u8(mut ctx, dst, 18446744073709551615, mut slice))
+    let mut other = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
+    assert_invalid(gpu.download_u8(mut other, dst, 0, mut slice))
+    assert(list.compare_bytes(slice, expected_slice) == Equal)
+    Ok(())
+}
+
+fn assert_invalid(result: Result[(), gpu.GfxError]) {
+    match result {
+        Error(err) => assert(err.code == gpu.ERR_INVALID_ARG),
+        Ok(()) => fail("invalid readback was accepted"),
+    }
+}

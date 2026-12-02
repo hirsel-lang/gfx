@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 27 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
+ * Exactly 29 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
  * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -221,6 +221,7 @@ void *hgfx_create_graphics_pipeline(
     const uint32_t *desc_u32, uint64_t desc_len);
 
 int32_t  hgfx_destroy_pipeline(void *pso); /* FFI-5 release */
+uint32_t hgfx_pipeline_id(void *pso);
 int64_t  hgfx_save_pso_cache(void *ctx, uint8_t *out_ptr, uint64_t out_cap);
 
 /* --- 4. Zero-Copy / ReBAR Buffers & Bindless Textures --- */
@@ -231,6 +232,9 @@ uint32_t    hgfx_buffer_bindless_id(void *ctx, void *buf);
 int32_t  hgfx_upload_u8 (void *ctx, void *dst, uint64_t dst_off, const uint8_t  *src, uint64_t len);
 int32_t  hgfx_upload_u32(void *ctx, void *dst, uint64_t dst_off, const uint32_t *src, uint64_t count);
 int32_t  hgfx_upload_f32(void *ctx, void *dst, uint64_t dst_off, const float    *src, uint64_t count);
+
+/* Waits for queued GPU work and copies len bytes from a CPU-visible READBACK buffer. */
+int32_t  hgfx_download_u8(void *ctx, void *src, uint64_t src_off, uint8_t *dst, uint64_t len);
 
 void *hgfx_create_texture(void *ctx, const uint32_t *desc_u32, uint64_t desc_len);
 int32_t      hgfx_destroy_texture(void *tex); /* FFI-5 release */

@@ -53,7 +53,7 @@ static inline int32_t hgfx_input_drain_mouse(
 static inline int32_t hgfx_input_drain_events(
     HgfxInputState *st, uint8_t *events_out, uint64_t events_cap)
 {
-    uint32_t max_ev = (uint32_t)(events_cap / sizeof(HgfxInputEvent));
+    uint64_t max_ev = events_cap / sizeof(HgfxInputEvent);
     uint32_t count = 0;
     while (st->ev_head != st->ev_tail && count < max_ev) {
         HgfxInputEvent ev = st->events[st->ev_head];
@@ -65,6 +65,24 @@ static inline int32_t hgfx_input_drain_events(
         count++;
     }
     return (int32_t)count;
+}
+
+static inline uint32_t hgfx_mip_extent(uint32_t extent, uint32_t mip) {
+    uint32_t size = mip < 32u ? extent >> mip : 0u;
+    return size ? size : 1u;
+}
+
+static inline uint32_t hgfx_color_texel_bytes(uint32_t format) {
+    switch (format) {
+    case HGFX_FORMAT_RGBA8_UNORM:
+    case HGFX_FORMAT_RGBA8_SRGB:
+    case HGFX_FORMAT_BGRA8_UNORM:
+    case HGFX_FORMAT_BGRA8_SRGB:
+    case HGFX_FORMAT_R32_FLOAT:    return 4u;
+    case HGFX_FORMAT_R8_UNORM:     return 1u;
+    case HGFX_FORMAT_RGBA16_FLOAT: return 8u;
+    default:                      return 0u;
+    }
 }
 
 /* Platform windowing shim interface (Wayland on Linux, Cocoa on macOS) */
@@ -92,10 +110,9 @@ int   hgfx_win_macos_is_occluded(HgfxWindow *win);
 int   hgfx_win_macos_in_live_resize(HgfxWindow *win);
 #endif
 
-/* Internal test helper (localized out of shipped FFI-3 libhgfx.a) */
+/* Backend helper shared by the public readback entry and native tests. */
 int32_t hgfx_internal_readback_buffer(
     HgfxContext *ctx, HgfxBuffer *buf, uint64_t offset, void *dst, uint64_t size);
 uint32_t hgfx_internal_validation_error_count(HgfxContext *ctx);
-uint32_t hgfx_internal_pipeline_slot(HgfxPipeline *pso);
 
 #endif /* HGFX_INTERNAL_H */
