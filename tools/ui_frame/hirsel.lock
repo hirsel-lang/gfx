@@ -11,8 +11,8 @@ edges = ["std@1"]
 [[package]]
 id = "hirsel.ai/ui_im@1"
 version = "1.0.0"
-root = "sha256:6575e96ceb83878db2fcdfd55a457f66168ba4b9067e50196bc98d0eb375ec26"
-source = "git:https://github.com/hirsel-lang/ui_im#be06399e2747de34c0b5bcda46710024e4ff1a75"
+root = "sha256:8409d1217e062450f397b8701918e5d7b5ac7e7d99cd4cb5a2ddf760a7046688"
+source = "git:https://github.com/hirsel-lang/ui_im#2bb57c4e43127d312efac6a0cd8d5a2c4adc6cf5"
 edges = ["hirsel.ai/math3d@1", "std@1"]
 
 [[package]]

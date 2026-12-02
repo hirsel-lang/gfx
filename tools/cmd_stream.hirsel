@@ -3,7 +3,7 @@
 // u64 field has a non-zero high word. tests/c/test_cmd_stream.c decodes these bytes with the C
 // decoder and checks each field against the same hand-placed values (docs/layouts.md is the
 // layout both sides follow). tools/cmd-stream.sh builds this beside gfx.hirsel and cmd.hirsel.
-const DIGITS: Inline[char, 16] =['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c',
+const DIGITS: Inline[char, 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c',
     'd', 'e', 'f']
 
 pub fn main(out: Stdout) -> Result[(), Exit] waits {
