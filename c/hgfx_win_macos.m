@@ -17,9 +17,11 @@
  */
 
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -216,6 +218,7 @@ HgfxWindow *hgfx_win_create(
         NSString *ns_title = title_utf8
             ? [[NSString alloc] initWithUTF8String:title_utf8]
             : [[NSString alloc] initWithUTF8String:"hgfx"];
+        [w->window setReleasedWhenClosed:NO];
         [w->window setTitle:ns_title];
         [ns_title release];
 
@@ -322,6 +325,30 @@ void hgfx_win_destroy(HgfxWindow *w) {
     free(w);
 }
 
+static void push_key_event(HgfxInputState *input, uint32_t code, bool down, uint32_t time_ms) {
+    HgfxInputEvent ev = {0};
+    ev.kind = down ? HGFX_EVENT_KEY_DOWN : HGFX_EVENT_KEY_UP;
+    ev.code = code;
+    ev.value = down ? 1u : 0u;
+    ev.time_ms = time_ms;
+    hgfx_input_push_event(input, &ev);
+}
+
+static NSEventModifierFlags sided_modifier_mask(unsigned short key_code) {
+    // The aggregate flags stay set when one side is released while the other is held.
+    switch (key_code) {
+    case kVK_Shift:        return NX_DEVICELSHIFTKEYMASK;
+    case kVK_RightShift:   return NX_DEVICERSHIFTKEYMASK;
+    case kVK_Control:      return NX_DEVICELCTLKEYMASK;
+    case kVK_RightControl: return NX_DEVICERCTLKEYMASK;
+    case kVK_Option:       return NX_DEVICELALTKEYMASK;
+    case kVK_RightOption:  return NX_DEVICERALTKEYMASK;
+    case kVK_Command:      return NX_DEVICELCMDKEYMASK;
+    case kVK_RightCommand: return NX_DEVICERCMDKEYMASK;
+    default:               return 0;
+    }
+}
+
 int32_t hgfx_win_poll(HgfxWindow *w) {
     if (!w) return HGFX_OK;
     @autoreleasepool {
@@ -335,12 +362,13 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
             uint32_t tms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
             if (w->input) {
                 if (t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) {
-                    HgfxInputEvent ie = {0};
-                    ie.kind = (t == NSEventTypeKeyDown) ? HGFX_EVENT_KEY_DOWN : HGFX_EVENT_KEY_UP;
-                    ie.code = (uint32_t)[ev keyCode];
-                    ie.value = (t == NSEventTypeKeyDown) ? 1u : 0u;
-                    ie.time_ms = tms;
-                    hgfx_input_push_event(w->input, &ie);
+                    push_key_event(w->input, [ev keyCode], t == NSEventTypeKeyDown, tms);
+                } else if (t == NSEventTypeFlagsChanged) {
+                    unsigned short code = [ev keyCode];
+                    NSEventModifierFlags mask = sided_modifier_mask(code);
+                    if (mask) {
+                        push_key_event(w->input, code, ([ev modifierFlags] & mask) != 0, tms);
+                    }
                 } else if (t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged ||
                            t == NSEventTypeRightMouseDragged || t == NSEventTypeOtherMouseDragged)
                 {

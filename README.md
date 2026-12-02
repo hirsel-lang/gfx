@@ -42,10 +42,19 @@ Use `gfx.frame_begin` to acquire a frame. A `Ready(timing)` result allows
 `Resized`, wait or refresh surface information and begin again. An empty
 camera list submits without changing the view uniform.
 
+The context allocates its scratch lists in `gfx.create`. Pass `mut ctx` to
+`gfx.get_surface_info`, `gfx.poll_input`, `gfx.drain_raw_mouse`, and
+`gfx.frame_begin` to reuse them. With the command, camera, and event buffers
+prepared in advance, a frame loop can run inside Hirsel's `bound bytes 0`.
+Hirsel's byte bound accounts for Hirsel heap allocations.
+
 Use `gfx.pipeline_id` for the slot assigned by either pipeline constructor.
 `gfx.poll_input` returns the raw mouse state and the number of packed
-16-byte events written into the caller's initialized event buffer. Pass an
-empty output buffer to `gfx.save_pso_cache` to query its size.
+16-byte events written into the caller's initialized event buffer. Key
+events carry a Linux evdev scancode or a macOS virtual key code. On macOS,
+left and right Shift, Control, Option, and Command each produce press and
+release events. Pass an empty output buffer to `gfx.save_pso_cache` to query
+its size.
 
 For CPU readback, create a buffer with `gfx.USAGE_READBACK` and encode a GPU
 copy into it. After submission, `gfx.download_u8` waits for queued GPU work

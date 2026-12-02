@@ -226,7 +226,10 @@ pub type GraphicsPipelineDesc {
 
 pub opaque resource type Context {
     f: Foreign[Gfx],
-    p: foreign.Ptr[ContextHandle]
+    p: foreign.Ptr[ContextHandle],
+    surface_words: List[u32],
+    mouse_words: List[i64],
+    timing_words: List[u64]
 } drop(c) {
     let _ = native.destroy(c.f, c.p)
 }
@@ -365,11 +368,15 @@ pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] 
 pub fn create(f: Foreign[Gfx], width: u32, height: u32, flags: u32, title: String,
     pso_cache: Bytes) -> Result[Context, GfxError] waits {
     let title_bytes = string.as_bytes(title)
+    let surface_words: List[u32] = [0, 0, 0, 0, 0, 0]
+    let mouse_words: List[i64] = [0, 0, 0, 0, 0, 0]
+    let timing_words: List[u64] = [0, 0, 0, 0, 0, 0, 0]
     match native.create(f, width, height, flags, title_bytes, pso_cache) {
         None => Error(error_for_code(ERR_UNSUPPORTED)),
-        Some(p) => match Context(f: f, p: p) {
+        Some(p) => match Context(f: f, p: p, surface_words: take surface_words,
+            mouse_words: take mouse_words, timing_words: take timing_words) {
             Ok(take ctx) => Ok(take ctx),
-            Error((_, (grant, handle))) => {
+            Error((_, (grant, handle, _, _, _))) => {
                 let _ = native.destroy(grant, handle)
                 Error(error_for_code(ERR_OOM))
             },
@@ -399,20 +406,15 @@ pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError]
     status(native.set_cursor_locked(ctx.f, ctx.p, flag))
 }
 
-pub fn get_surface_info(ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
-    let mut raw: List[u32] = list.with_capacity(6)
-    list.fill(mut raw, 6, 0)
-    let rc = native.get_surface_info(ctx.f, ctx.p, mut raw)
-    if rc != 0 {
-        return Error(error_for_code(rc))
-    }
+pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
+    status(native.get_surface_info(ctx.f, ctx.p, mut ctx.surface_words))?
     Ok(SurfaceInfo(
-        pixel_w: raw[0],
-        pixel_h: raw[1],
-        scale_x120: raw[2],
-        refresh_mhz: raw[3],
-        backend_id: raw[4],
-        caps_bits: raw[5],
+        pixel_w: ctx.surface_words[0],
+        pixel_h: ctx.surface_words[1],
+        scale_x120: ctx.surface_words[2],
+        refresh_mhz: ctx.surface_words[3],
+        backend_id: ctx.surface_words[4],
+        caps_bits: ctx.surface_words[5],
     ))
 }
 
@@ -429,20 +431,16 @@ fn raw_mouse_from_words(raw: List[i64]) -> RawMouse {
 
 // Writes event_count packed 16-byte events to the initialized bytes of events_out.
 pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] waits {
-    let mut raw: List[i64] = list.with_capacity(6)
-    list.fill(mut raw, 6, 0)
-    let count = native.poll_input(ctx.f, ctx.p, mut events_out, mut raw)
+    let count = native.poll_input(ctx.f, ctx.p, mut events_out, mut ctx.mouse_words)
     if count < 0 {
         return Error(error_for_code(count))
     }
-    Ok(InputPoll(event_count: int.narrow(count), mouse: raw_mouse_from_words(raw)))
+    Ok(InputPoll(event_count: int.narrow(count), mouse: raw_mouse_from_words(ctx.mouse_words)))
 }
 
 pub fn drain_raw_mouse(mut ctx: Context) -> Result[RawMouse, GfxError] waits {
-    let mut raw: List[i64] = list.with_capacity(6)
-    list.fill(mut raw, 6, 0)
-    status(native.drain_raw_mouse(ctx.f, ctx.p, mut raw))?
-    Ok(raw_mouse_from_words(raw))
+    status(native.drain_raw_mouse(ctx.f, ctx.p, mut ctx.mouse_words))?
+    Ok(raw_mouse_from_words(ctx.mouse_words))
 }
 
 pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError] waits {
@@ -573,9 +571,7 @@ pub fn upload_texture_u8(mut ctx: Context, dst: Texture, mip: u32, layer: u32, s
 }
 
 pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
-    let mut raw: List[u64] = list.with_capacity(7)
-    list.fill(mut raw, 7, 0)
-    let rc = native.frame_begin(ctx.f, ctx.p, mut raw)
+    let rc = native.frame_begin(ctx.f, ctx.p, mut ctx.timing_words)
     if rc == STATUS_OCCLUDED {
         return Ok(Occluded)
     }
@@ -584,13 +580,13 @@ pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
     }
     status(rc)?
     Ok(Ready(FrameTiming(
-        frame_id: raw[0],
-        now_ns: raw[1],
-        target_present_ns: raw[2],
-        last_on_glass_ns: raw[3],
-        last_gpu_ns: raw[4],
-        refresh_period_ns: raw[5],
-        flags: raw[6],
+        frame_id: ctx.timing_words[0],
+        now_ns: ctx.timing_words[1],
+        target_present_ns: ctx.timing_words[2],
+        last_on_glass_ns: ctx.timing_words[3],
+        last_gpu_ns: ctx.timing_words[4],
+        refresh_period_ns: ctx.timing_words[5],
+        flags: ctx.timing_words[6],
     )))
 }
 

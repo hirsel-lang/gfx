@@ -353,7 +353,7 @@ static void kbd_key(void *data, struct wl_keyboard *k, uint32_t serial,
     HgfxWindow *w = (HgfxWindow *)data;
     if (!w->input) return;
 
-    /* Raw Linux evdev scancode for WASD/gameplay; xkbcommon for text/chat */
+    /* Raw Linux evdev scancode for key events, xkbcommon for text events */
     HgfxInputEvent ev = {0};
     ev.kind = (state == WL_KEYBOARD_KEY_STATE_PRESSED) ? HGFX_EVENT_KEY_DOWN : HGFX_EVENT_KEY_UP;
     ev.code = key;

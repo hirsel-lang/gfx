@@ -74,3 +74,61 @@ fn assert_invalid(result: Result[(), gpu.GfxError]) {
         Ok(()) => fail("invalid readback was accepted"),
     }
 }
+
+@test
+fn headless_frame_loop_zero_bytes(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 32, 24, gpu.FLAG_HEADLESS, "", empty)?
+    let src = gpu.create_buffer(mut ctx, 4, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
+    let dst = gpu.create_buffer(mut ctx, 4, gpu.USAGE_READBACK)?
+    let expected: Bytes = [0x12, 0x34, 0x56, 0x78]
+    gpu.upload_u8(mut ctx, src, 0, expected)?
+    let mut enc = gpu.cmd.new_encoder(40)
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 4)
+    let commands = gpu.cmd.finish(take enc)
+    let camera: List[f32] = list.new()
+    let mut events: Bytes = list.with_capacity(32)
+    list.fill(mut events, 32, 0xff)
+    let frames = bound bytes 0 {
+        run_headless_frames(mut ctx, mut events, src, commands, camera)
+    }
+    match take frames {
+        Ok(take submitted) => submitted?,
+        Error(_) => fail("could not enter the zero-byte bound"),
+    }
+    assert(list.len(events) == 32 && events[0] == 0xff && events[31] == 0xff)
+    let mut readback: Bytes = [0, 0, 0, 0]
+    gpu.download_u8(mut ctx, dst, 0, mut readback)?
+    assert(list.compare_bytes(readback, expected) == Equal)
+    Ok(())
+}
+
+fn run_headless_frames(mut ctx: gpu.Context, mut events: Bytes, src: gpu.Buffer, commands: Bytes,
+    camera: List[f32]) -> Result[(), gpu.GfxError] waits {
+    for frame in 1u64 .. 9 {
+        let surface = gpu.get_surface_info(mut ctx)?
+        assert(surface.pixel_w == 32 && surface.pixel_h == 24)
+        assert(surface.caps_bits & gpu.CAP_HEADLESS != 0)
+        let input = gpu.poll_input(mut ctx, mut events)?
+        assert(input.event_count == 0)
+        assert_idle_mouse(input.mouse)
+        assert_idle_mouse(gpu.drain_raw_mouse(mut ctx)?)
+        match gpu.frame_begin(mut ctx)? {
+            Ready(timing) => {
+                assert(timing.frame_id == frame)
+                assert(timing.flags & int.widen(gpu.CAP_HEADLESS) != 0)
+            },
+            _ => fail("headless frame did not begin"),
+        }
+        gpu.frame_encode(mut ctx, commands)?
+        gpu.frame_latch_and_submit(mut ctx, src, 0, camera)?
+        gpu.wait_idle(mut ctx)?
+    }
+    Ok(())
+}
+
+fn assert_idle_mouse(mouse: gpu.RawMouse) {
+    assert(mouse.dx_fp16 == 0 && mouse.dy_fp16 == 0)
+    assert(mouse.wheel_x_fp16 == 0 && mouse.wheel_y_fp16 == 0)
+    assert(mouse.buttons_mask == 0 && mouse.last_event_ns == 0)
+}

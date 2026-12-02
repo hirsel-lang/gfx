@@ -1,4 +1,6 @@
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 #import <Metal/Metal.h>
 #include <assert.h>
 #include <math.h>
@@ -11,6 +13,64 @@
 #include "hgfx_cmd.h"
 #include "hgfx_internal.h"
 #include "test_cpu_oracle.h"
+
+static void post_modifier(CGKeyCode key, CGEventFlags flags) {
+    CGEventRef cg = CGEventCreateKeyboardEvent(NULL, key, true);
+    assert(cg != NULL);
+    CGEventSetType(cg, kCGEventFlagsChanged);
+    CGEventSetFlags(cg, flags);
+    NSEvent *event = [NSEvent eventWithCGEvent:cg];
+    CFRelease(cg);
+    assert(event != nil && [event type] == NSEventTypeFlagsChanged);
+    [NSApp postEvent:event atStart:NO];
+}
+
+static void test_modifier_events(void) {
+    const struct {
+        CGKeyCode left, right;
+        CGEventFlags group, left_mask, right_mask;
+    } modifiers[] = {
+        {kVK_Shift, kVK_RightShift, kCGEventFlagMaskShift,
+         NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK},
+        {kVK_Control, kVK_RightControl, kCGEventFlagMaskControl,
+         NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK},
+        {kVK_Option, kVK_RightOption, kCGEventFlagMaskAlternate,
+         NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK},
+        {kVK_Command, kVK_RightCommand, kCGEventFlagMaskCommand,
+         NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK},
+    };
+    HgfxContext *ctx = hgfx_create(64u, 64u, 0u, NULL, 0u, NULL, 0u);
+    assert(ctx != NULL);
+    HgfxInputEvent events[HGFX_MAX_EVENTS];
+    int64_t mouse[6];
+    assert(hgfx_poll_input(ctx, (uint8_t *)events, sizeof(events), mouse, 6u) >= 0);
+    for (size_t i = 0; i < sizeof(modifiers) / sizeof(modifiers[0]); ++i) {
+        CGKeyCode left = modifiers[i].left, right = modifiers[i].right;
+        CGEventFlags group = modifiers[i].group;
+        CGEventFlags left_mask = modifiers[i].left_mask, right_mask = modifiers[i].right_mask;
+        post_modifier(left, group | left_mask);
+        post_modifier(right, group | left_mask | right_mask);
+        post_modifier(left, group | right_mask);
+        post_modifier(right, 0);
+
+        int32_t count = hgfx_poll_input(ctx, (uint8_t *)events, sizeof(events), mouse, 6u);
+        assert(count >= 0);
+        const CGKeyCode expected[] = { left, right, left, right };
+        size_t seen = 0;
+        for (int32_t j = 0; j < count; ++j) {
+            HgfxInputEvent ev = events[j];
+            if (ev.kind != HGFX_EVENT_KEY_DOWN && ev.kind != HGFX_EVENT_KEY_UP) continue;
+            assert(seen < sizeof(expected) / sizeof(expected[0]));
+            assert(ev.code == expected[seen] && ev.flags == 0);
+            assert(ev.kind == (seen < 2 ? HGFX_EVENT_KEY_DOWN : HGFX_EVENT_KEY_UP));
+            assert(ev.value == (seen < 2 ? 1u : 0u));
+            ++seen;
+        }
+        assert(seen == sizeof(expected) / sizeof(expected[0]));
+    }
+    assert(hgfx_destroy(ctx) == HGFX_OK);
+    printf("[darwin] Cocoa left/right modifier transitions passed\n");
+}
 
 /*
  * macOS Metal 3 smoke test:
@@ -34,6 +94,7 @@ int main(int argc, char **argv) {
         printf("[darwin] Metal device found: %s (unified=%d)\n",
                [[probe name] UTF8String], (int)[probe hasUnifiedMemory]);
         [probe release];
+        test_modifier_events();
 
         HgfxContext *ctx = hgfx_create(64u, 64u, HGFX_FLAG_HEADLESS,
                                        (const uint8_t *)"hgfx_metal_smoke", 16u, NULL, 0u);

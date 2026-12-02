@@ -157,7 +157,7 @@ enum {
 typedef struct HgfxInputEvent {
     uint16_t kind;
     uint16_t flags;
-    uint32_t code;    /* Linux evdev scancode, mouse button, or width */
+    uint32_t code;    /* platform key code, mouse button, or width */
     uint32_t value;   /* key state, unicode scalar, or height */
     uint32_t time_ms; /* monotonic ms */
 } HgfxInputEvent;
