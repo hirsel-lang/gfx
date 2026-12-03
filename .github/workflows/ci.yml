@@ -103,6 +103,18 @@ jobs:
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
             ./build/test_vulkan_smoke shaders/out "$RUNNER_TEMP/gfx/ui"
 
+      - name: Verify multi-frame Wayland swapchain and indirect draw under Vulkan SyncVal
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L \
+            -Ic -Itests/c tests/c/test_vulkan_syncval.c build/hgfx_combined.o \
+            -lvulkan -lwayland-client -lwayland-server -lxkbcommon -lm -lpthread \
+            -o build/test_vulkan_syncval
+          VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
+            VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
+            VK_KHRONOS_VALIDATION_SYNCVAL_SUBMIT_TIME_VALIDATION=true \
+            VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+            ./build/test_vulkan_syncval shaders/out
+
       - name: Verify render-to-sampled and viewport depth bands under Vulkan validation
         run: |
           ./tests/c/render-targets.sh

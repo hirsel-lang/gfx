@@ -642,8 +642,22 @@ void *hgfx_create(
     if (enable_debug_utils) {
         req_iexts[req_iext_cnt++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     }
-    int enable_val_features = enable_validation &&
-                              has_inst_ext(iexts, iext_cnt, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+    int enable_val_features = 0;
+    if (enable_validation) {
+        enable_val_features = has_inst_ext(iexts, iext_cnt, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+        if (!enable_val_features) {
+            uint32_t vext_cnt = 0;
+            vkEnumerateInstanceExtensionProperties("VK_LAYER_KHRONOS_validation", &vext_cnt, NULL);
+            if (vext_cnt > 0) {
+                VkExtensionProperties *vexts = (VkExtensionProperties *)calloc(vext_cnt, sizeof(*vexts));
+                if (vexts) {
+                    vkEnumerateInstanceExtensionProperties("VK_LAYER_KHRONOS_validation", &vext_cnt, vexts);
+                    enable_val_features = has_inst_ext(vexts, vext_cnt, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+                    free(vexts);
+                }
+            }
+        }
+    }
     if (enable_val_features) {
         req_iexts[req_iext_cnt++] = VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
     }
@@ -1132,12 +1146,12 @@ void *hgfx_create(
     plci.pPushConstantRanges    = &pcr;
     ctx->fn.vkCreatePipelineLayout(ctx->device, &plci, NULL, &ctx->pipe_layout);
 
-    /* Timestamp query pool */
+    /* Timestamp query pool (64 queries per frame-in-flight slot) */
     VkQueryPoolCreateInfo qpci;
     memset(&qpci, 0, sizeof(qpci));
     qpci.sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     qpci.queryType  = VK_QUERY_TYPE_TIMESTAMP;
-    qpci.queryCount = 64u;
+    qpci.queryCount = 64u * HGFX_FRAMES_IN_FLIGHT;
     ctx->fn.vkCreateQueryPool(ctx->device, &qpci, NULL, &ctx->timestamp_pool);
 
     /* Persistent mapped staging ring for DEVICE_ONLY uploads */
@@ -1955,12 +1969,13 @@ int32_t hgfx_upload_texture_u8(
     vk_transition_image(ctx, cmd, dst->image, VK_IMAGE_ASPECT_COLOR_BIT,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     dst->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     ctx->fn.vkEndCommandBuffer(cmd);
 
-    ctx->timeline_value++;
+    uint64_t upload_sig = ctx->timeline_value + 1u;
     VkCommandBufferSubmitInfo cbsi;
     memset(&cbsi, 0, sizeof(cbsi));
     cbsi.sType         = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
@@ -1970,7 +1985,7 @@ int32_t hgfx_upload_texture_u8(
     memset(&sig, 0, sizeof(sig));
     sig.sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
     sig.semaphore = ctx->timeline_sem;
-    sig.value     = ctx->timeline_value;
+    sig.value     = upload_sig;
     sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 
     VkSubmitInfo2 si;
@@ -1980,14 +1995,17 @@ int32_t hgfx_upload_texture_u8(
     si.pCommandBufferInfos      = &cbsi;
     si.signalSemaphoreInfoCount = 1;
     si.pSignalSemaphoreInfos    = &sig;
-    ctx->fn.vkQueueSubmit2(ctx->queue, 1, &si, VK_NULL_HANDLE);
+    if (ctx->fn.vkQueueSubmit2(ctx->queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
+        return HGFX_ERR_DEVICE_LOST;
+    }
+    ctx->timeline_value = upload_sig;
 
     VkSemaphoreWaitInfo wi;
     memset(&wi, 0, sizeof(wi));
     wi.sType          = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
     wi.semaphoreCount = 1;
     wi.pSemaphores    = &ctx->timeline_sem;
-    wi.pValues        = &ctx->timeline_value;
+    wi.pValues        = &upload_sig;
     ctx->fn.vkWaitSemaphores(ctx->device, &wi, UINT64_MAX);
     return HGFX_OK;
 }
@@ -2180,6 +2198,30 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         HgfxBuffer *sb = ctx->buffers[c->u.copy_buffer.src_buf_id];
         HgfxBuffer *db = ctx->buffers[c->u.copy_buffer.dst_buf_id];
         if (!sb || !db) return HGFX_ERR_INVALID_CMD;
+        if (c->u.copy_buffer.size == 0u) return HGFX_OK;
+        VkBufferMemoryBarrier2 bmb;
+        memset(&bmb, 0, sizeof(bmb));
+        bmb.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+        bmb.srcStageMask        = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+                                  VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
+                                  VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        bmb.srcAccessMask       = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        bmb.dstStageMask        = VK_PIPELINE_STAGE_2_COPY_BIT;
+        bmb.dstAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bmb.buffer              = db->buffer;
+        bmb.offset              = c->u.copy_buffer.dst_off;
+        bmb.size                = c->u.copy_buffer.size;
+        VkDependencyInfo dep;
+        memset(&dep, 0, sizeof(dep));
+        dep.sType                    = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dep.bufferMemoryBarrierCount = 1;
+        dep.pBufferMemoryBarriers    = &bmb;
+        ctx->fn.vkCmdPipelineBarrier2(cmd, &dep);
         VkBufferCopy reg;
         reg.srcOffset = c->u.copy_buffer.src_off;
         reg.dstOffset = c->u.copy_buffer.dst_off;
@@ -2192,6 +2234,31 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (c->u.fill_zero.dst_buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
         HgfxBuffer *db = ctx->buffers[c->u.fill_zero.dst_buf_id];
         if (!db) return HGFX_ERR_INVALID_CMD;
+        if (c->u.fill_zero.size == 0u) return HGFX_OK;
+        /* Order fill writes after prior-frame and earlier-in-frame reads/writes on this buffer */
+        VkBufferMemoryBarrier2 bmb;
+        memset(&bmb, 0, sizeof(bmb));
+        bmb.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+        bmb.srcStageMask        = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+                                  VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
+                                  VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        bmb.srcAccessMask       = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        bmb.dstStageMask        = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        bmb.dstAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bmb.buffer              = db->buffer;
+        bmb.offset              = c->u.fill_zero.dst_off;
+        bmb.size                = c->u.fill_zero.size;
+        VkDependencyInfo dep;
+        memset(&dep, 0, sizeof(dep));
+        dep.sType                    = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dep.bufferMemoryBarrierCount = 1;
+        dep.pBufferMemoryBarriers    = &bmb;
+        ctx->fn.vkCmdPipelineBarrier2(cmd, &dep);
         ctx->fn.vkCmdFillBuffer(cmd, db->buffer, c->u.fill_zero.dst_off, c->u.fill_zero.size, 0u);
         return HGFX_OK;
     }
@@ -2249,10 +2316,13 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (br->color_tex_id == HGFX_TEX_ID_SWAPCHAIN) {
             if (!ctx->has_acquired_image) return HGFX_ERR_INVALID_CMD;
             uint32_t idx = ctx->acquired_image_idx;
+            VkAccessFlags2 src_access = (ctx->swapchain_layouts[idx] == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+                ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0;
             vk_transition_image(ctx, cmd, ctx->swapchain_images[idx], VK_IMAGE_ASPECT_COLOR_BIT,
                 ctx->swapchain_layouts[idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, src_access,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
             ctx->swapchain_layouts[idx] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             color_att.imageView = ctx->swapchain_views[idx];
             if (rw == 0) rw = ctx->swapchain_w;
@@ -2291,10 +2361,13 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
                 if (br->resolve_tex_id == HGFX_TEX_ID_SWAPCHAIN) {
                     if (!ctx->has_acquired_image) return HGFX_ERR_INVALID_CMD;
                     uint32_t idx = ctx->acquired_image_idx;
+                    VkAccessFlags2 src_access = (ctx->swapchain_layouts[idx] == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+                        ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0;
                     vk_transition_image(ctx, cmd, ctx->swapchain_images[idx], VK_IMAGE_ASPECT_COLOR_BIT,
                         ctx->swapchain_layouts[idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, src_access,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
                     ctx->swapchain_layouts[idx] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                     color_att.resolveImageView = ctx->swapchain_views[idx];
                 } else if (br->resolve_tex_id < HGFX_MAX_TEXTURES && ctx->textures[br->resolve_tex_id]) {
@@ -2440,7 +2513,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
     case HGFX_OP_TIMESTAMP:
         if (ctx->timestamp_pool && c->u.timestamp.query_slot < 64u) {
             ctx->fn.vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                ctx->timestamp_pool, c->u.timestamp.query_slot);
+                ctx->timestamp_pool, ctx->frame_slot * 64u + c->u.timestamp.query_slot);
         }
         return HGFX_OK;
 
@@ -2538,7 +2611,7 @@ int32_t hgfx_frame_encode(void *ctx_handle, const uint8_t *cmd_bytes, uint64_t c
     }
 
     if (ctx->timestamp_pool) {
-        ctx->fn.vkCmdResetQueryPool(cmd, ctx->timestamp_pool, 0, 64u);
+        ctx->fn.vkCmdResetQueryPool(cmd, ctx->timestamp_pool, slot * 64u, 64u);
     }
 
     /* Flush batched DEVICE_ONLY staging uploads at top of frame */
@@ -2557,7 +2630,10 @@ int32_t hgfx_frame_encode(void *ctx_handle, const uint8_t *cmd_bytes, uint64_t c
         mb.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
         mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         mb.dstStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        mb.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+                           VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+                           VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
+                           VK_ACCESS_2_TRANSFER_WRITE_BIT;
         VkDependencyInfo dep;
         memset(&dep, 0, sizeof(dep));
         dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
@@ -2577,10 +2653,14 @@ int32_t hgfx_frame_encode(void *ctx_handle, const uint8_t *cmd_bytes, uint64_t c
 
     if (rc == HGFX_OK && ctx->has_acquired_image) {
         uint32_t idx = ctx->acquired_image_idx;
+        VkAccessFlags2 src_access = (ctx->swapchain_layouts[idx] == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+            ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0;
+        /* dstStageMask matches present_sems[idx] signal stageMask so the layout
+         * transition is in the signal semaphore's first sync scope before vkQueuePresentKHR. */
         vk_transition_image(ctx, cmd, ctx->swapchain_images[idx], VK_IMAGE_ASPECT_COLOR_BIT,
             ctx->swapchain_layouts[idx], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, src_access,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0);
         ctx->swapchain_layouts[idx] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
 
@@ -2613,19 +2693,31 @@ int32_t hgfx_frame_latch_and_submit(
     }
 
     uint32_t slot = ctx->frame_slot;
-    ctx->timeline_value++;
-    uint64_t sig_val = ctx->timeline_value;
+    uint64_t prev_val = ctx->timeline_value;
+    uint64_t sig_val  = prev_val + 1u;
 
     VkCommandBufferSubmitInfo cbsi;
     memset(&cbsi, 0, sizeof(cbsi));
     cbsi.sType         = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
     cbsi.commandBuffer = ctx->cmd_bufs[slot];
 
-    VkSemaphoreSubmitInfo wait_sem;
-    memset(&wait_sem, 0, sizeof(wait_sem));
-    wait_sem.sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    wait_sem.semaphore = ctx->acquire_sems[slot];
-    wait_sem.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSemaphoreSubmitInfo wait_sems[2];
+    memset(wait_sems, 0, sizeof(wait_sems));
+    uint32_t wait_cnt = 0u;
+    if (prev_val > 0u) {
+        /* GPU-side cross-frame ordering: wait on prior frame's completion without stalling CPU */
+        wait_sems[wait_cnt].sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        wait_sems[wait_cnt].semaphore = ctx->timeline_sem;
+        wait_sems[wait_cnt].value     = prev_val;
+        wait_sems[wait_cnt].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        wait_cnt++;
+    }
+    if (ctx->has_acquired_image) {
+        wait_sems[wait_cnt].sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        wait_sems[wait_cnt].semaphore = ctx->acquire_sems[slot];
+        wait_sems[wait_cnt].stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        wait_cnt++;
+    }
 
     VkSemaphoreSubmitInfo sig_sems[2];
     memset(sig_sems, 0, sizeof(sig_sems));
@@ -2645,8 +2737,8 @@ int32_t hgfx_frame_latch_and_submit(
     VkSubmitInfo2 si;
     memset(&si, 0, sizeof(si));
     si.sType                    = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-    si.waitSemaphoreInfoCount   = ctx->has_acquired_image ? 1u : 0u;
-    si.pWaitSemaphoreInfos      = ctx->has_acquired_image ? &wait_sem : NULL;
+    si.waitSemaphoreInfoCount   = wait_cnt;
+    si.pWaitSemaphoreInfos      = wait_cnt ? wait_sems : NULL;
     si.commandBufferInfoCount   = 1u;
     si.pCommandBufferInfos      = &cbsi;
     si.signalSemaphoreInfoCount = sig_cnt;
@@ -2656,12 +2748,14 @@ int32_t hgfx_frame_latch_and_submit(
     hgfx_pacer_record_cpu_encode(&ctx->pacer, submit_ns - ctx->frame_begin_ns);
     ctx->pacer.last_submit_ns = submit_ns;
     ctx->frame_submit_ns[slot] = submit_ns;
-    ctx->frame_slot_values[slot] = sig_val;
 
     if (ctx->fn.vkQueueSubmit2(ctx->queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
-        ctx->frame_active = 0;
+        ctx->frame_active  = 0;
+        ctx->frame_encoded = 0;
         return HGFX_ERR_DEVICE_LOST;
     }
+    ctx->timeline_value = sig_val;
+    ctx->frame_slot_values[slot] = sig_val;
 
     int32_t rc = HGFX_OK;
     if (ctx->has_acquired_image && ctx->swapchain) {
