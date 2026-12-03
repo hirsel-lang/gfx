@@ -16,6 +16,7 @@
 #include "wayland_gen/xdg-decoration-unstable-v1-client-protocol.h"
 #include "wayland_gen/relative-pointer-unstable-v1-client-protocol.h"
 #include "wayland_gen/pointer-constraints-unstable-v1-client-protocol.h"
+#include "wayland_gen/cursor-shape-v1-client-protocol.h"
 #include "wayland_gen/fractional-scale-v1-client-protocol.h"
 #include "wayland_gen/viewporter-client-protocol.h"
 
@@ -25,11 +26,21 @@
  * Implements PROSPECT-DIRECT-METAL-VULKAN §6 quirks:
  *   - zwp_relative_pointer_v1 unaccelerated deltas -> atomic fixed-point
  *   - zwp_pointer_constraints_v1 lock_pointer with NULL region + PERSISTENT
- *   - wp_fractional_scale_v1 (scale/120) + wp_viewporter
+ *   - wp_fractional_scale_v1 + wp_viewporter, with wl_output integer scaling
  *   - zxdg_decoration_manager_v1 server-side decorations
  *   - wl_keyboard MAP_PRIVATE keymap -> libxkbcommon + raw evdev scancodes
  *   - NEVER binds wp_tearing_control_v1 (owned exclusively by Vulkan WSI)
  */
+
+struct HgfxOutput {
+    HgfxWindow *window;
+    struct HgfxOutput *next;
+    struct wl_output *output;
+    uint32_t name;
+    int32_t pending_scale;
+    int32_t scale;
+    int entered;
+};
 
 struct HgfxWindow {
     struct wl_display    *display;
@@ -39,6 +50,11 @@ struct HgfxWindow {
     struct wl_seat       *seat;
     struct wl_pointer    *pointer;
     struct wl_keyboard   *keyboard;
+    struct wl_shm        *shm;
+    struct wl_surface    *cursor_surface;
+    struct wl_buffer     *cursor_buffer;
+    struct wp_cursor_shape_manager_v1 *cursor_shape_mgr;
+    struct wp_cursor_shape_device_v1  *cursor_shape;
 
     struct xdg_wm_base   *xdg_wm_base;
     struct xdg_surface   *xdg_surface;
@@ -55,6 +71,7 @@ struct HgfxWindow {
     struct wp_fractional_scale_v1          *frac_scale;
     struct wp_viewporter                   *viewporter;
     struct wp_viewport                     *viewport;
+    struct HgfxOutput *outputs;
 
     struct xkb_context *xkb_ctx;
     struct xkb_keymap  *xkb_keymap;
@@ -67,6 +84,8 @@ struct HgfxWindow {
     uint32_t pending_w;
     uint32_t pending_h;
     uint32_t scale_x120;
+    int32_t  buffer_scale;
+    int      have_fractional_scale;
     uint32_t refresh_mhz;
     int      configured;
     int      closed;
@@ -74,6 +93,7 @@ struct HgfxWindow {
     int      occluded;
     int      fullscreen;
     int      cursor_locked;
+    int      pointer_focused;
     uint32_t pointer_enter_serial;
 };
 
@@ -86,6 +106,23 @@ static void update_viewport(HgfxWindow *w) {
         wp_viewport_set_destination(w->viewport, (int32_t)w->logical_w, (int32_t)w->logical_h);
         wp_viewport_set_source(w->viewport, wl_fixed_from_int(-1), wl_fixed_from_int(-1),
                                wl_fixed_from_int(-1), wl_fixed_from_int(-1));
+    }
+}
+
+static uint32_t pixel_extent(uint32_t logical, uint32_t scale_x120) {
+    return (uint32_t)(((uint64_t)logical * scale_x120 + 60u) / 120u);
+}
+
+static void window_resized(HgfxWindow *w) {
+    w->resized = 1;
+    update_viewport(w);
+    if (w->input) {
+        HgfxInputEvent ev = {0};
+        ev.kind = HGFX_EVENT_RESIZE;
+        ev.code = pixel_extent(w->logical_w, w->scale_x120);
+        ev.value = pixel_extent(w->logical_h, w->scale_x120);
+        ev.time_ms = now_ms();
+        hgfx_input_push_event(w->input, &ev);
     }
 }
 
@@ -108,16 +145,7 @@ static void xdg_surface_configure(void *data, struct xdg_surface *surf, uint32_t
     {
         w->logical_w = w->pending_w;
         w->logical_h = w->pending_h;
-        w->resized = 1;
-        update_viewport(w);
-        if (w->input) {
-            HgfxInputEvent ev = {0};
-            ev.kind = HGFX_EVENT_RESIZE;
-            ev.code = (w->logical_w * w->scale_x120 + 60u) / 120u;
-            ev.value = (w->logical_h * w->scale_x120 + 60u) / 120u;
-            ev.time_ms = now_ms();
-            hgfx_input_push_event(w->input, &ev);
-        }
+        window_resized(w);
     }
     w->occluded = (w->logical_w == 0 || w->logical_h == 0);
     w->configured = 1;
@@ -170,19 +198,107 @@ static const struct xdg_toplevel_listener g_xdg_toplevel_listener = {
     .wm_capabilities = xdg_toplevel_wm_capabilities,
 };
 
-/* --- wp_fractional_scale_v1 --- */
+/* --- Surface scaling --- */
+static void set_scale(HgfxWindow *w, uint32_t scale_x120, int32_t buffer_scale) {
+    if (w->buffer_scale != buffer_scale) {
+        w->buffer_scale = buffer_scale;
+        if (wl_surface_get_version(w->surface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION) {
+            wl_surface_set_buffer_scale(w->surface, buffer_scale);
+        }
+    }
+    if (w->scale_x120 != scale_x120) {
+        w->scale_x120 = scale_x120;
+        window_resized(w);
+    }
+}
+
+static void update_output_scale(HgfxWindow *w) {
+    if (w->have_fractional_scale) return;
+    int32_t scale = 1;
+    for (struct HgfxOutput *out = w->outputs; out; out = out->next) {
+        if (out->entered && out->scale > scale) scale = out->scale;
+    }
+    set_scale(w, (uint32_t)scale * 120u, scale);
+}
+
 static void frac_scale_preferred(void *data, struct wp_fractional_scale_v1 *fs, uint32_t scale) {
     (void)fs;
     HgfxWindow *w = (HgfxWindow *)data;
-    if (scale > 0 && scale != w->scale_x120) {
-        w->scale_x120 = scale;
-        w->resized = 1;
-        update_viewport(w);
+    if (scale > 0) {
+        /* Fractional scaling uses buffer scale 1, even for an integral preference. */
+        w->have_fractional_scale = 1;
+        set_scale(w, scale, 1);
     }
 }
 
 static const struct wp_fractional_scale_v1_listener g_frac_scale_listener = {
     .preferred_scale = frac_scale_preferred,
+};
+
+static void output_geometry(void *data, struct wl_output *output, int32_t x, int32_t y,
+                            int32_t width, int32_t height, int32_t subpixel,
+                            const char *make, const char *model, int32_t transform) {
+    (void)data; (void)output; (void)x; (void)y; (void)width; (void)height;
+    (void)subpixel; (void)make; (void)model; (void)transform;
+}
+
+static void output_mode(void *data, struct wl_output *output, uint32_t flags,
+                        int32_t width, int32_t height, int32_t refresh) {
+    (void)data; (void)output; (void)flags; (void)width; (void)height; (void)refresh;
+}
+
+static void output_scale(void *data, struct wl_output *output, int32_t scale) {
+    (void)output;
+    struct HgfxOutput *out = data;
+    if (scale > 0 && (uint32_t)scale <= UINT32_MAX / 120u) out->pending_scale = scale;
+}
+
+static void output_done(void *data, struct wl_output *output) {
+    (void)output;
+    struct HgfxOutput *out = data;
+    out->scale = out->pending_scale;
+    if (out->entered) update_output_scale(out->window);
+}
+
+static const struct wl_output_listener g_output_listener = {
+    .geometry = output_geometry,
+    .mode = output_mode,
+    .done = output_done,
+    .scale = output_scale,
+};
+
+static void destroy_output(struct HgfxOutput *out) {
+    if (wl_output_get_version(out->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION) {
+        wl_output_release(out->output);
+    } else {
+        wl_output_destroy(out->output);
+    }
+    free(out);
+}
+
+static void surface_output(HgfxWindow *w, struct wl_output *output, int entered) {
+    for (struct HgfxOutput *out = w->outputs; out; out = out->next) {
+        if (out->output == output) {
+            out->entered = entered;
+            update_output_scale(w);
+            return;
+        }
+    }
+}
+
+static void surface_enter(void *data, struct wl_surface *surface, struct wl_output *output) {
+    (void)surface;
+    surface_output(data, output, 1);
+}
+
+static void surface_leave(void *data, struct wl_surface *surface, struct wl_output *output) {
+    (void)surface;
+    surface_output(data, output, 0);
+}
+
+static const struct wl_surface_listener g_surface_listener = {
+    .enter = surface_enter,
+    .leave = surface_leave,
 };
 
 /* --- zwp_relative_pointer_v1 --- */
@@ -207,32 +323,113 @@ static const struct zwp_relative_pointer_v1_listener g_rel_ptr_listener = {
     .relative_motion = rel_ptr_motion,
 };
 
-/* --- wl_pointer --- */
-static void ptr_enter(void *data, struct wl_pointer *p, uint32_t serial,
-                      struct wl_surface *s, wl_fixed_t sx, wl_fixed_t sy)
-{
-    (void)s; (void)sx; (void)sy;
-    HgfxWindow *w = (HgfxWindow *)data;
-    w->pointer_enter_serial = serial;
+/* --- Cursor and pointer constraint --- */
+static void create_cursor_surface(HgfxWindow *w) {
+    if (!w->shm) return;
+    static const char arrow[][13] = {
+        "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X",
+        "X......X", "X.......X", "X........X", "X.....XXXXX", "X..X..X",
+        "X.X X..X", "XX  X..X", "X    X..X", "     X..X", "      XX",
+    };
+    enum { width = sizeof(arrow[0]) - 1, height = sizeof(arrow) / sizeof(arrow[0]),
+           stride = width * sizeof(uint32_t), bytes = stride * height };
+    int fd = memfd_create("hgfx-cursor", MFD_CLOEXEC);
+    if (fd < 0) return;
+    if (ftruncate(fd, bytes) < 0) {
+        close(fd);
+        return;
+    }
+    uint32_t *pixels = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (pixels == MAP_FAILED) {
+        close(fd);
+        return;
+    }
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if (arrow[y][x] == 'X') pixels[y * width + x] = 0xff000000u;
+            if (arrow[y][x] == '.') pixels[y * width + x] = 0xffffffffu;
+        }
+    }
+    munmap(pixels, bytes);
+
+    struct wl_shm_pool *pool = wl_shm_create_pool(w->shm, fd, bytes);
+    close(fd);
+    if (!pool) return;
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, width, height, stride,
+                                                         WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    if (!buffer) return;
+    w->cursor_surface = wl_compositor_create_surface(w->compositor);
+    if (!w->cursor_surface) {
+        wl_buffer_destroy(buffer);
+        return;
+    }
+    w->cursor_buffer = buffer;
+}
+
+static void update_cursor(HgfxWindow *w) {
+    if (!w->pointer_focused) return;
+    uint32_t serial = w->pointer_enter_serial;
     if (w->cursor_locked) {
-        wl_pointer_set_cursor(p, serial, NULL, 0, 0);
+        wl_pointer_set_cursor(w->pointer, serial, NULL, 0, 0);
+    } else if (w->cursor_shape) {
+        wp_cursor_shape_device_v1_set_shape(w->cursor_shape, serial,
+                                           WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+    } else {
+        if (!w->cursor_surface) create_cursor_surface(w);
+        if (!w->cursor_surface) return;
+        wl_pointer_set_cursor(w->pointer, serial, w->cursor_surface, 0, 0);
+        wl_surface_attach(w->cursor_surface, w->cursor_buffer, 0, 0);
+        wl_surface_damage(w->cursor_surface, 0, 0, INT32_MAX, INT32_MAX);
+        wl_surface_commit(w->cursor_surface);
     }
 }
 
+static void update_pointer_constraint(HgfxWindow *w) {
+    if (w->cursor_locked) {
+        if (w->ptr_constraints && w->pointer && w->surface && !w->locked_ptr) {
+            w->locked_ptr = zwp_pointer_constraints_v1_lock_pointer(
+                w->ptr_constraints, w->surface, w->pointer, NULL,
+                ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
+        }
+    } else if (w->locked_ptr) {
+        zwp_locked_pointer_v1_destroy(w->locked_ptr);
+        w->locked_ptr = NULL;
+    }
+}
+
+/* --- wl_pointer --- */
+static void pointer_position(HgfxWindow *w, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
+    if (!w->input) return;
+    HgfxInputEvent ev = {0};
+    ev.kind = HGFX_EVENT_MOUSE_POS;
+    ev.code = (uint32_t)(int32_t)wl_fixed_to_double(sx);
+    ev.value = (uint32_t)(int32_t)wl_fixed_to_double(sy);
+    ev.time_ms = time;
+    hgfx_input_push_event(w->input, &ev);
+}
+
+static void ptr_enter(void *data, struct wl_pointer *p, uint32_t serial,
+                      struct wl_surface *s, wl_fixed_t sx, wl_fixed_t sy)
+{
+    (void)p;
+    HgfxWindow *w = (HgfxWindow *)data;
+    if (s != w->surface) return;
+    w->pointer_focused = 1;
+    w->pointer_enter_serial = serial;
+    pointer_position(w, now_ms(), sx, sy);
+    update_cursor(w);
+}
+
 static void ptr_leave(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
-    (void)data; (void)p; (void)serial; (void)s;
+    (void)p; (void)serial;
+    HgfxWindow *w = (HgfxWindow *)data;
+    if (s == w->surface) w->pointer_focused = 0;
 }
 
 static void ptr_motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
     (void)p;
-    HgfxWindow *w = (HgfxWindow *)data;
-    if (!w->input) return;
-    HgfxInputEvent ev = {0};
-    ev.kind = HGFX_EVENT_MOUSE_POS;
-    ev.code = (uint32_t)wl_fixed_to_int(sx);
-    ev.value = (uint32_t)wl_fixed_to_int(sy);
-    ev.time_ms = time;
-    hgfx_input_push_event(w->input, &ev);
+    pointer_position(data, time, sx, sy);
 }
 
 static void ptr_button(void *data, struct wl_pointer *p, uint32_t serial,
@@ -274,8 +471,6 @@ static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
 static void ptr_axis_source(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; (void)s; }
 static void ptr_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d; (void)p; (void)t; (void)a; }
 static void ptr_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
-static void ptr_axis_value120(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
-static void ptr_axis_rel_dir(void *d, struct wl_pointer *p, uint32_t a, uint32_t r) { (void)d; (void)p; (void)a; (void)r; }
 
 static const struct wl_pointer_listener g_pointer_listener = {
     .enter = ptr_enter,
@@ -287,8 +482,6 @@ static const struct wl_pointer_listener g_pointer_listener = {
     .axis_source = ptr_axis_source,
     .axis_stop = ptr_axis_stop,
     .axis_discrete = ptr_axis_discrete,
-    .axis_value120 = ptr_axis_value120,
-    .axis_relative_direction = ptr_axis_rel_dir,
 };
 
 /* --- wl_keyboard --- */
@@ -399,15 +592,56 @@ static const struct wl_keyboard_listener g_keyboard_listener = {
 };
 
 /* --- wl_seat --- */
+static void add_cursor_shape(HgfxWindow *w) {
+    if (w->pointer && w->cursor_shape_mgr && !w->cursor_shape) {
+        w->cursor_shape = wp_cursor_shape_manager_v1_get_pointer(w->cursor_shape_mgr, w->pointer);
+        if (w->cursor_shape && !w->cursor_locked) update_cursor(w);
+    }
+}
+
+static void destroy_pointer(HgfxWindow *w) {
+    w->pointer_focused = 0;
+    if (w->locked_ptr) {
+        zwp_locked_pointer_v1_destroy(w->locked_ptr);
+        w->locked_ptr = NULL;
+    }
+    if (w->rel_ptr) {
+        zwp_relative_pointer_v1_destroy(w->rel_ptr);
+        w->rel_ptr = NULL;
+    }
+    if (w->cursor_shape) {
+        wp_cursor_shape_device_v1_destroy(w->cursor_shape);
+        w->cursor_shape = NULL;
+    }
+    if (w->cursor_surface) {
+        wl_surface_destroy(w->cursor_surface);
+        wl_buffer_destroy(w->cursor_buffer);
+        w->cursor_surface = NULL;
+        w->cursor_buffer = NULL;
+    }
+    if (w->pointer) {
+        if (wl_pointer_get_version(w->pointer) >= WL_POINTER_RELEASE_SINCE_VERSION) {
+            wl_pointer_release(w->pointer);
+        } else {
+            wl_pointer_destroy(w->pointer);
+        }
+        w->pointer = NULL;
+    }
+}
+
 static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
     HgfxWindow *w = (HgfxWindow *)data;
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !w->pointer) {
         w->pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(w->pointer, &g_pointer_listener, w);
+        add_cursor_shape(w);
         if (w->rel_ptr_mgr && !w->rel_ptr) {
             w->rel_ptr = zwp_relative_pointer_manager_v1_get_relative_pointer(w->rel_ptr_mgr, w->pointer);
             zwp_relative_pointer_v1_add_listener(w->rel_ptr, &g_rel_ptr_listener, w);
         }
+        update_pointer_constraint(w);
+    } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && w->pointer) {
+        destroy_pointer(w);
     }
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !w->keyboard) {
         w->keyboard = wl_seat_get_keyboard(seat);
@@ -429,6 +663,22 @@ static void registry_global(
     HgfxWindow *w = (HgfxWindow *)data;
     if (strcmp(iface, wl_compositor_interface.name) == 0) {
         w->compositor = (struct wl_compositor *)wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4u ? ver : 4u);
+    } else if (strcmp(iface, wl_shm_interface.name) == 0 && !w->shm) {
+        w->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1u);
+    } else if (strcmp(iface, wl_output_interface.name) == 0 && ver >= WL_OUTPUT_SCALE_SINCE_VERSION) {
+        struct HgfxOutput *out = calloc(1, sizeof(*out));
+        if (!out) return;
+        out->output = wl_registry_bind(reg, name, &wl_output_interface, ver < 3u ? ver : 3u);
+        if (!out->output) {
+            free(out);
+            return;
+        }
+        out->window = w;
+        out->name = name;
+        out->scale = out->pending_scale = 1;
+        out->next = w->outputs;
+        w->outputs = out;
+        wl_output_add_listener(out->output, &g_output_listener, out);
     } else if (strcmp(iface, xdg_wm_base_interface.name) == 0) {
         w->xdg_wm_base = (struct xdg_wm_base *)wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2u ? ver : 2u);
         xdg_wm_base_add_listener(w->xdg_wm_base, &g_wm_base_listener, w);
@@ -441,6 +691,9 @@ static void registry_global(
         w->rel_ptr_mgr = (struct zwp_relative_pointer_manager_v1 *)wl_registry_bind(reg, name, &zwp_relative_pointer_manager_v1_interface, 1u);
     } else if (strcmp(iface, zwp_pointer_constraints_v1_interface.name) == 0) {
         w->ptr_constraints = (struct zwp_pointer_constraints_v1 *)wl_registry_bind(reg, name, &zwp_pointer_constraints_v1_interface, 1u);
+    } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !w->cursor_shape_mgr) {
+        w->cursor_shape_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1u);
+        add_cursor_shape(w);
     } else if (strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0) {
         w->frac_scale_mgr = (struct wp_fractional_scale_manager_v1 *)wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1u);
     } else if (strcmp(iface, wp_viewporter_interface.name) == 0) {
@@ -448,8 +701,18 @@ static void registry_global(
     }
 }
 
-static void registry_global_remove(void *d, struct wl_registry *r, uint32_t n) {
-    (void)d; (void)r; (void)n;
+static void registry_global_remove(void *data, struct wl_registry *reg, uint32_t name) {
+    (void)reg;
+    HgfxWindow *w = data;
+    for (struct HgfxOutput **link = &w->outputs; *link; link = &(*link)->next) {
+        struct HgfxOutput *out = *link;
+        if (out->name != name) continue;
+        *link = out->next;
+        int entered = out->entered;
+        destroy_output(out);
+        if (entered) update_output_scale(w);
+        return;
+    }
 }
 
 static const struct wl_registry_listener g_registry_listener = {
@@ -476,6 +739,7 @@ HgfxWindow *hgfx_win_create(
     w->logical_w   = width ? width : 1280u;
     w->logical_h   = height ? height : 720u;
     w->scale_x120  = 120u;
+    w->buffer_scale = 1;
     w->refresh_mhz = 60000u;
 
     w->registry = wl_display_get_registry(dpy);
@@ -489,6 +753,7 @@ HgfxWindow *hgfx_win_create(
     }
 
     w->surface = wl_compositor_create_surface(w->compositor);
+    wl_surface_add_listener(w->surface, &g_surface_listener, w);
     w->xdg_surface = xdg_wm_base_get_xdg_surface(w->xdg_wm_base, w->surface);
     xdg_surface_add_listener(w->xdg_surface, &g_xdg_surface_listener, w);
 
@@ -521,23 +786,28 @@ HgfxWindow *hgfx_win_create(
 
 void hgfx_win_destroy(HgfxWindow *w) {
     if (!w) return;
-    if (w->locked_ptr) zwp_locked_pointer_v1_destroy(w->locked_ptr);
-    if (w->rel_ptr) zwp_relative_pointer_v1_destroy(w->rel_ptr);
+    destroy_pointer(w);
     if (w->frac_scale) wp_fractional_scale_v1_destroy(w->frac_scale);
     if (w->viewport) wp_viewport_destroy(w->viewport);
     if (w->deco) zxdg_toplevel_decoration_v1_destroy(w->deco);
     if (w->xdg_toplevel) xdg_toplevel_destroy(w->xdg_toplevel);
     if (w->xdg_surface) xdg_surface_destroy(w->xdg_surface);
     if (w->surface) wl_surface_destroy(w->surface);
-    if (w->pointer) wl_pointer_destroy(w->pointer);
     if (w->keyboard) wl_keyboard_destroy(w->keyboard);
     if (w->seat) wl_seat_destroy(w->seat);
     if (w->deco_mgr) zxdg_decoration_manager_v1_destroy(w->deco_mgr);
     if (w->rel_ptr_mgr) zwp_relative_pointer_manager_v1_destroy(w->rel_ptr_mgr);
     if (w->ptr_constraints) zwp_pointer_constraints_v1_destroy(w->ptr_constraints);
+    if (w->cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(w->cursor_shape_mgr);
     if (w->frac_scale_mgr) wp_fractional_scale_manager_v1_destroy(w->frac_scale_mgr);
     if (w->viewporter) wp_viewporter_destroy(w->viewporter);
     if (w->xdg_wm_base) xdg_wm_base_destroy(w->xdg_wm_base);
+    while (w->outputs) {
+        struct HgfxOutput *out = w->outputs;
+        w->outputs = out->next;
+        destroy_output(out);
+    }
+    if (w->shm) wl_shm_destroy(w->shm);
     if (w->compositor) wl_compositor_destroy(w->compositor);
     if (w->registry) wl_registry_destroy(w->registry);
     if (w->xkb_state) xkb_state_unref(w->xkb_state);
@@ -585,22 +855,8 @@ int32_t hgfx_win_set_fullscreen(HgfxWindow *w, uint32_t fullscreen) {
 int32_t hgfx_win_set_cursor_locked(HgfxWindow *w, uint32_t locked) {
     if (!w) return HGFX_OK;
     w->cursor_locked = locked ? 1 : 0;
-    if (w->cursor_locked) {
-        if (w->pointer && w->pointer_enter_serial) {
-            wl_pointer_set_cursor(w->pointer, w->pointer_enter_serial, NULL, 0, 0);
-        }
-        if (w->ptr_constraints && w->pointer && w->surface && !w->locked_ptr) {
-            /* PROSPECT §6: NULL region + PERSISTENT lifetime avoids compositor lock races */
-            w->locked_ptr = zwp_pointer_constraints_v1_lock_pointer(
-                w->ptr_constraints, w->surface, w->pointer, NULL,
-                ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
-        }
-    } else {
-        if (w->locked_ptr) {
-            zwp_locked_pointer_v1_destroy(w->locked_ptr);
-            w->locked_ptr = NULL;
-        }
-    }
+    update_pointer_constraint(w);
+    update_cursor(w);
     if (w->display) wl_display_flush(w->display);
     return HGFX_OK;
 }
@@ -611,8 +867,8 @@ void hgfx_win_get_info(
 {
     if (!w) return;
     uint32_t sc = w->scale_x120 ? w->scale_x120 : 120u;
-    if (pixel_w)     *pixel_w     = (w->logical_w * sc + 60u) / 120u;
-    if (pixel_h)     *pixel_h     = (w->logical_h * sc + 60u) / 120u;
+    if (pixel_w)     *pixel_w     = pixel_extent(w->logical_w, sc);
+    if (pixel_h)     *pixel_h     = pixel_extent(w->logical_h, sc);
     if (scale_x120)  *scale_x120  = sc;
     if (refresh_mhz) *refresh_mhz = w->refresh_mhz;
     if (occluded)    *occluded    = w->occluded;

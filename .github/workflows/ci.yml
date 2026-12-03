@@ -50,6 +50,14 @@ jobs:
             lld \
             llvm
 
+      - name: Test Wayland pointer and output protocols
+        run: |
+          mkdir -p build
+          cc -std=c11 -O2 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
+            -Ic tests/c/test_wayland.c c/hgfx_win_wayland.c c/wayland_gen/*-protocol.c \
+            -lwayland-client -lwayland-server -lxkbcommon -pthread -o build/test_wayland
+          ./build/test_wayland
+
       - name: Install the pinned Hirsel toolchain
         run: tools/install-hirsel
 
