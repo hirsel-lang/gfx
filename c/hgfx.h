@@ -175,6 +175,7 @@ enum {
     /* Time origins for ordered samples. These bits are absent from poll metadata. */
     HGFX_POINTER_CLOCK_WAYLAND_RELATIVE = 8u,
     HGFX_POINTER_CLOCK_WAYLAND_BUTTON = 16u,
+    HGFX_POINTER_CLOCK_BROWSER = 24u, /* DOM event time since performance.timeOrigin */
     HGFX_POINTER_CLOCK_MASK = 24u,
 };
 

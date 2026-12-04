@@ -229,12 +229,16 @@ pub const POINTER_CLOCK_WAYLAND_RELATIVE: u32 = 8
 
 pub const POINTER_CLOCK_WAYLAND_BUTTON: u32 = 16
 
+// DOM event time: ms since this realm's performance.timeOrigin, as ns (web/hgfx_webgpu.js).
+pub const POINTER_CLOCK_BROWSER: u32 = 24
+
 const POINTER_CLOCK_MASK: u32 = 24
 
 pub type PointerClock: key + send + cross =
     UnspecifiedClock
     | WaylandRelativeClock
     | WaylandButtonClock
+    | BrowserClock
 
 pub type PointerSample {
     kind: u32,
@@ -519,6 +523,8 @@ pub fn pointer_clock(sample: PointerSample) -> PointerClock noalloc {
         WaylandRelativeClock
     } else if clock == POINTER_CLOCK_WAYLAND_BUTTON {
         WaylandButtonClock
+    } else if clock == POINTER_CLOCK_BROWSER {
+        BrowserClock
     } else {
         UnspecifiedClock
     }

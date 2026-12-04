@@ -264,6 +264,7 @@ fn law_pointer_sample_clock_crosses_packed_boundary() -> Result[(), ()] {
         let expected = match i / 8u64 {
             1u64 => gfx.WaylandRelativeClock,
             2u64 => gfx.WaylandButtonClock,
+            3u64 => gfx.BrowserClock,
             _ => gfx.UnspecifiedClock,
         }
         assert(gfx.pointer_clock(rec) == expected)

@@ -164,6 +164,54 @@ every call returns `HGFX_ERR_DEVICE_LOST` or `null`. To recover, destroy
 the context and create a new one. A handle from the old context passed to
 the new one is refused with `HGFX_ERR_INVALID_ARG`.
 
+## Input
+
+A canvas context feeds the native input model from DOM events.
+`pollInput`, `pollPointerSamples` and `drainRawMouse` write the native
+16-byte event and 48-byte pointer-sample records into caller storage. As
+in `c/hgfx_internal.h`, the event ring keeps 511 events and the sample
+queue keeps 512 samples. Both drop the oldest entry on overflow, and the
+sample queue's metadata word 0 counts every drop. A headless context has
+no input.
+
+- **Motion** comes from one source: `pointermove`, with each of its
+  coalesced events consumed once. `movementX` and `movementY` become
+  signed 16.16 counts, so fractional movement is kept. A pointermove
+  without movement (a chorded button change) queues no motion sample.
+- **Button edges** come from the `buttons` mask of every pointer event, so
+  a press while another button is held keeps its place among the motion
+  samples. A button's code is its bit index: 0 primary, 1 secondary,
+  2 auxiliary, 3 back, 4 forward. This is the Cocoa numbering and the
+  bit order of `buttons_mask`. Wayland reports evdev codes (0x110 and up)
+  instead.
+- **Keys** arrive as `HGFX_EVENT_KEY_DOWN` and `HGFX_EVENT_KEY_UP`, with
+  the USB HID keyboard usage of `KeyboardEvent.code` (page 0x07). A code
+  outside the table arrives as 0. A printable key also produces
+  `HGFX_EVENT_TEXT_CHAR` with its code point. Auto-repeat and keys typed
+  into editable elements are skipped.
+- **Focus** sends `HGFX_EVENT_FOCUS` on window focus and blur. Resizes send
+  `HGFX_EVENT_RESIZE` with the drawable size in pixels. The page owns
+  closing, so `HGFX_EVENT_CLOSE` is never sent.
+- **Epoch boundaries:** `HGFX_POINTER_FOCUSED` means the document is
+  visible and focused, and the pointer is over the canvas or locked to it.
+  `HGFX_POINTER_CAPTURED` means pointer lock on the canvas.
+  `HGFX_POINTER_RAW` means that lock was granted with unadjusted movement.
+  Any change starts a new epoch and queues an `HGFX_POINTER_EPOCH` sample,
+  and motion and edges are queued only while focused. Lock loss, blur and
+  a hidden tab are therefore all boundaries.
+- **Lock and fullscreen:** `setCursorLocked(1)` requests pointer lock,
+  unadjusted when supported, and returns `HGFX_OK`. The outcome arrives at
+  the next boundary. A denied request leaves the flags unchanged.
+  `setFullscreen` needs transient user activation, as both browser APIs do.
+
+Motion and edge samples carry `HGFX_POINTER_CLOCK_BROWSER` (24, the
+combination of both clock bits). Their `time_ns` is the DOM event
+timestamp: nanoseconds since `performance.timeOrigin` of the page, at the
+browser's timer precision. `ctx.clockOriginNs()` returns that origin in
+Unix-epoch nanoseconds. A worker calibrates page times into its own
+origin as `t + pageOrigin - workerOrigin`. A consumer built before this
+constant reads clock 24 as `UnspecifiedClock`.
+
 ## Qualification
 
 The native smoke suite is the oracle. `tests/c/hgfx_trace.h` is
@@ -192,6 +240,18 @@ variants must produce the same bytes. Then `tests/web/invalid.js` runs:
 - forced loss and recovery;
 - a canvas context that clears, resizes through the `ResizeObserver`
   (`RECREATE`, then `RESIZED`) and renders at the new size.
+
+Then `run_replay.py` drives a canvas context with trusted WebDriver pointer
+and key actions, and checks the queues against the action script:
+
+- the order of motion, chorded edges and the leave and re-enter epochs;
+- exact 16.16 deltas, the clock, the flags and the epoch stamps;
+- nondecreasing times;
+- button codes, HID usages and text;
+- the raw mouse sums;
+- overflow of 600 samples (the newest 512 are kept, 88 counted as dropped);
+- draining through bounded caller storage;
+- pointer lock and release.
 
 After each refused stream, the case re-encodes a valid stream in the same
 frame and checks its pixels. A failure therefore cannot hide behind a

@@ -28,6 +28,12 @@ export const PSO_BLEND_ENABLE = 1, PSO_DEPTH_TEST = 2, PSO_DEPTH_WRITE = 4, PSO_
   PSO_REVERSE_Z = 16, PSO_CULL_BACK = 32, PSO_CULL_FRONT = 64, PSO_DEPTH_BIAS = 256;
 export const TEX_ID_SWAPCHAIN = 0xFFFFFFFF, TEX_ID_NONE = 0xFFFFFFFE;
 export const PRESENT_LOW_LATENCY_PACED = 0, PRESENT_IMMEDIATE_TEAR = 1, PRESENT_FIFO_VSYNC = 2;
+export const EVENT_NONE = 0, EVENT_CLOSE = 1, EVENT_RESIZE = 2, EVENT_KEY_DOWN = 3, EVENT_KEY_UP = 4,
+  EVENT_TEXT_CHAR = 5, EVENT_MOUSE_BUTTON = 6, EVENT_MOUSE_POS = 7, EVENT_FOCUS = 8;
+export const POINTER_MOTION = 1, POINTER_BUTTON = 2, POINTER_EPOCH = 3;
+export const POINTER_FOCUSED = 1, POINTER_CAPTURED = 2, POINTER_RAW = 4;
+export const POINTER_CLOCK_WAYLAND_RELATIVE = 8, POINTER_CLOCK_WAYLAND_BUTTON = 16, POINTER_CLOCK_BROWSER = 24;
+export const POINTER_SAMPLE_BYTES = 48, INPUT_EVENT_BYTES = 16;
 
 const MAX_BUFFERS = 4096, MAX_TEXTURES = 4096, MAX_PIPELINES = 256, FRAMES_IN_FLIGHT = 2;
 const SAMPLED_SLOTS = 8; // docs/webgpu.md#bindings
@@ -140,6 +146,192 @@ export async function create(opts = {}) {
   return ctx;
 }
 
+// DOM KeyboardEvent.code to its USB HID keyboard usage (page 0x07), the
+// identity the UI Events code values are defined against. A code outside
+// this table arrives as usage 0.
+const HID = (() => {
+  const m = new Map();
+  for (let i = 0; i < 26; i++) m.set('Key' + String.fromCharCode(65 + i), 0x04 + i);
+  for (let i = 1; i <= 9; i++) m.set('Digit' + i, 0x1D + i);
+  m.set('Digit0', 0x27);
+  ['Enter', 'Escape', 'Backspace', 'Tab', 'Space', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash',
+    'IntlHash', 'Semicolon', 'Quote', 'Backquote', 'Comma', 'Period', 'Slash', 'CapsLock']
+    .forEach((c, i) => m.set(c, 0x28 + i));
+  for (let i = 1; i <= 12; i++) m.set('F' + i, 0x39 + i);
+  ['PrintScreen', 'ScrollLock', 'Pause', 'Insert', 'Home', 'PageUp', 'Delete', 'End', 'PageDown',
+    'ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'NumLock', 'NumpadDivide', 'NumpadMultiply',
+    'NumpadSubtract', 'NumpadAdd', 'NumpadEnter', 'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5',
+    'Numpad6', 'Numpad7', 'Numpad8', 'Numpad9', 'Numpad0', 'NumpadDecimal', 'IntlBackslash', 'ContextMenu']
+    .forEach((c, i) => m.set(c, 0x46 + i));
+  for (let i = 13; i <= 24; i++) m.set('F' + i, 0x68 + i - 13);
+  ['ControlLeft', 'ShiftLeft', 'AltLeft', 'MetaLeft', 'ControlRight', 'ShiftRight', 'AltRight', 'MetaRight']
+    .forEach((c, i) => m.set(c, 0xE0 + i));
+  return m;
+})();
+
+const MAX_EVENTS = 512; // c/hgfx_internal.h HGFX_MAX_EVENTS
+
+// The browser half of c/hgfx_internal.h's HgfxInputState: a bounded event
+// ring and a bounded ordered pointer-sample queue fed by DOM events. Both
+// drop the oldest entry on overflow; the sample queue counts drops.
+class InputQueue {
+  constructor() {
+    this.events = []; // [kind, flags, code, value, time_ms]
+    this.samples = []; // [kind, flags, code, value, epoch, time_ns, dx_fp16, dy_fp16]
+    this.dropped = 0n;
+    this.epoch = 0n;
+    this.flags = 0;
+    this.dx = 0; this.dy = 0; this.wx = 0; this.wy = 0;
+    this.buttons = 0;
+    this.lastNs = 0;
+    this.hovered = false;
+    this.unadjusted = false;
+    this.listeners = [];
+    this.canvas = null;
+  }
+
+  attach(canvas) {
+    this.canvas = canvas;
+    const doc = canvas.ownerDocument, win = doc.defaultView;
+    const on = (el, type, f, o) => { el.addEventListener(type, f, o); this.listeners.push([el, type, f, o]); };
+    on(canvas, 'pointerenter', e => { this.hovered = true; this.boundary(e.timeStamp); });
+    on(canvas, 'pointerleave', e => { this.hovered = false; this.boundary(e.timeStamp); });
+    on(doc, 'pointerlockchange', () => {
+      if (doc.pointerLockElement !== canvas) this.unadjusted = false;
+      this.boundary(performance.now());
+    });
+    on(doc, 'visibilitychange', () => this.boundary(performance.now()));
+    on(win, 'blur', e => { this.pushEvent(EVENT_FOCUS, 0, 0, 0, e.timeStamp); this.boundary(e.timeStamp); });
+    on(win, 'focus', e => { this.pushEvent(EVENT_FOCUS, 0, 0, 1, e.timeStamp); this.boundary(e.timeStamp); });
+    // One motion source: pointermove with its coalesced samples, consumed once.
+    // Button edges come from the `buttons` mask of every pointer event, so a
+    // chorded press (delivered as pointermove) keeps its place in the order.
+    on(canvas, 'pointermove', e => {
+      const list = e.getCoalescedEvents?.() ?? [];
+      for (const c of list.length ? list : [e]) this.motion(c.movementX, c.movementY, c.timeStamp);
+      this.edges(e.buttons, e.timeStamp);
+    });
+    on(canvas, 'pointerdown', e => this.edges(e.buttons, e.timeStamp));
+    on(canvas, 'pointerup', e => this.edges(e.buttons, e.timeStamp));
+    on(canvas, 'wheel', e => {
+      const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight : 1;
+      this.wx += Math.round(e.deltaX * k * 65536); this.wy += Math.round(e.deltaY * k * 65536);
+    }, { passive: true });
+    const editable = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    on(doc, 'keydown', e => {
+      if (e.repeat || editable(e.target)) return;
+      const code = HID.get(e.code) ?? 0;
+      this.pushEvent(EVENT_KEY_DOWN, 0, code, 1, e.timeStamp);
+      const cp = [...e.key].length === 1 ? e.key.codePointAt(0) : 0;
+      if (cp >= 0x20 && cp !== 0x7F) this.pushEvent(EVENT_TEXT_CHAR, 0, code, cp, e.timeStamp);
+    });
+    on(doc, 'keyup', e => {
+      if (editable(e.target)) return;
+      this.pushEvent(EVENT_KEY_UP, 0, HID.get(e.code) ?? 0, 0, e.timeStamp);
+    });
+  }
+
+  detach() {
+    for (const [el, type, f, o] of this.listeners) el.removeEventListener(type, f, o);
+    this.listeners.length = 0;
+  }
+
+  requestLock() {
+    const c = this.canvas;
+    if (!c || c.ownerDocument.pointerLockElement === c) return;
+    const plain = () => c.requestPointerLock()?.catch?.(() => {});
+    const p = c.requestPointerLock({ unadjustedMovement: true });
+    if (p?.then) {
+      p.then(() => { this.unadjusted = true; this.boundary(performance.now()); },
+        err => { if (err?.name === 'NotSupportedError') plain(); });
+    }
+  }
+
+  currentFlags() {
+    const c = this.canvas;
+    if (!c) return 0;
+    const doc = c.ownerDocument;
+    const locked = doc.pointerLockElement === c;
+    if (doc.visibilityState !== 'visible' || !doc.hasFocus() || !(this.hovered || locked)) return 0;
+    return POINTER_FOCUSED | (locked ? POINTER_CAPTURED : 0) | (locked && this.unadjusted ? POINTER_RAW : 0);
+  }
+
+  boundary(ms) {
+    const flags = this.currentFlags();
+    if (flags === this.flags) return;
+    this.flags = flags;
+    this.epoch++;
+    this.push([POINTER_EPOCH, 0, 0, 0, 0n, ms, 0, 0]);
+  }
+
+  push(s) {
+    if (this.samples.length === MAX_EVENTS) { this.samples.shift(); this.dropped++; }
+    s[1] |= this.flags; s[4] = this.epoch;
+    this.samples.push(s);
+  }
+
+  motion(mx, my, ms) {
+    const dx = Math.round(mx * 65536), dy = Math.round(my * 65536);
+    this.dx += dx; this.dy += dy; this.lastNs = ms * 1e6;
+    // A chorded button change arrives as a pointermove without movement.
+    if ((dx || dy) && (this.flags & POINTER_FOCUSED)) this.push([POINTER_MOTION, POINTER_CLOCK_BROWSER, 0, 0, 0n, ms, dx, dy]);
+  }
+
+  // Button codes are the bit index of `buttons` (0 primary, 1 secondary,
+  // 2 auxiliary, 3 back, 4 forward), as on Cocoa and in buttons_mask.
+  edges(buttons, ms) {
+    const changed = (buttons ^ this.buttons) & 0xFF;
+    if (!changed) return;
+    for (let i = 0; i < 8; i++) {
+      if (!(changed & (1 << i))) continue;
+      const down = (buttons >> i) & 1;
+      this.pushEvent(EVENT_MOUSE_BUTTON, 0, i, down, ms);
+      if (this.flags & POINTER_FOCUSED) this.push([POINTER_BUTTON, POINTER_CLOCK_BROWSER, i, down, 0n, ms, 0, 0]);
+    }
+    this.buttons = buttons & 0xFF;
+    this.lastNs = ms * 1e6;
+  }
+
+  pushEvent(kind, flags, code, value, ms) {
+    if (this.events.length === MAX_EVENTS - 1) this.events.shift(); // the native ring keeps one slot free
+    this.events.push([kind, flags, code >>> 0, value >>> 0, Math.floor(ms) >>> 0]);
+  }
+
+  drainEvents(out) {
+    const n = out ? Math.min(Math.floor(out.byteLength / INPUT_EVENT_BYTES), this.events.length) : 0;
+    const dv = out ? new DataView(out.buffer, out.byteOffset, out.byteLength) : null;
+    for (let i = 0; i < n; i++) {
+      const [kind, flags, code, value, t] = this.events[i], o = i * INPUT_EVENT_BYTES;
+      dv.setUint16(o, kind, true); dv.setUint16(o + 2, flags, true);
+      dv.setUint32(o + 4, code, true); dv.setUint32(o + 8, value, true); dv.setUint32(o + 12, t, true);
+    }
+    this.events.splice(0, n);
+    return n;
+  }
+
+  drainSamples(out, meta) {
+    const n = out ? Math.min(Math.floor(out.byteLength / POINTER_SAMPLE_BYTES), this.samples.length) : 0;
+    const dv = out ? new DataView(out.buffer, out.byteOffset, out.byteLength) : null;
+    for (let i = 0; i < n; i++) {
+      const [kind, flags, code, value, epoch, ms, dx, dy] = this.samples[i], o = i * POINTER_SAMPLE_BYTES;
+      dv.setUint32(o, kind, true); dv.setUint32(o + 4, flags, true);
+      dv.setUint32(o + 8, code, true); dv.setUint32(o + 12, value, true);
+      dv.setBigUint64(o + 16, epoch, true); dv.setBigUint64(o + 24, BigInt(Math.round(ms * 1e6)), true);
+      dv.setBigInt64(o + 32, BigInt(dx), true); dv.setBigInt64(o + 40, BigInt(dy), true);
+    }
+    this.samples.splice(0, n);
+    meta[0] = this.dropped; meta[1] = this.epoch; meta[2] = BigInt(this.flags);
+    return n;
+  }
+
+  drainMouse(out) {
+    const big = typeof out[0] === 'bigint';
+    const w = [this.dx, this.dy, this.wx, this.wy, this.buttons, Math.round(this.lastNs)];
+    this.dx = this.dy = this.wx = this.wy = 0;
+    for (let i = 0; i < 6; i++) out[i] = big ? BigInt(w[i]) : w[i];
+  }
+}
+
 class Context {
   constructor(adapter, device, decoder, opts, flags, headless) {
     this.adapter = adapter;
@@ -155,6 +347,7 @@ class Context {
     this.width = headless ? opts.width >>> 0 : 0;
     this.height = headless ? opts.height >>> 0 : 0;
     this.pendingSize = null;
+    this.input = new InputQueue();
     this.f32Filterable = device.features.has('float32-filterable');
     this.maxImmediate = device.limits.maxImmediateSize;
     const cap = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
@@ -229,10 +422,12 @@ class Context {
           const w = box ? box.inlineSize : Math.round(e.contentRect.width * devicePixelRatio);
           const h = box ? box.blockSize : Math.round(e.contentRect.height * devicePixelRatio);
           this.resize(w, h);
+          this.input.pushEvent(EVENT_RESIZE, 0, w, h, performance.now());
         });
         try { this.resizeObserver.observe(this.canvas, { box: 'device-pixel-content-box' }); }
         catch { this.resizeObserver.observe(this.canvas); }
       }
+      if (this.canvas instanceof HTMLCanvasElement) this.input.attach(this.canvas);
     }
     // One decoder instance per context; imports dispatch to the frame being encoded.
     // Wasm passes uint32_t as a signed i32; 'u' marks the arguments to read
@@ -263,6 +458,7 @@ class Context {
     if (this.destroyed) return OK;
     this.destroyed = true;
     this.resizeObserver?.disconnect();
+    this.input.detach();
     this.gpuCanvas?.unconfigure();
     this.device.destroy();
     return OK;
@@ -297,6 +493,55 @@ class Context {
   caps() { return CAP_ALPHA_TO_COVERAGE | CAP_MSAA_4X | (this.headless ? CAP_HEADLESS : 0); }
 
   validationErrorCount() { return this.validationErrors.length; }
+
+  // --- input (docs/webgpu.md#input) ----------------------------------------
+
+  /** hgfx_poll_input: drains whole 16-byte events into `out`; fills raw mouse words when given. */
+  pollInput(out, rawMouse = null) {
+    if (this.destroyed) return this._refuse(ERR_INVALID_ARG, 'context destroyed');
+    if (rawMouse && rawMouse.length >= 6) this.input.drainMouse(rawMouse);
+    return this.input.drainEvents(out);
+  }
+
+  /** hgfx_poll_pointer_samples: drains whole 48-byte samples; meta = [dropped_total, epoch, flags]. */
+  pollPointerSamples(out, meta) {
+    if (this.destroyed) return this._refuse(ERR_INVALID_ARG, 'context destroyed');
+    if (!meta || meta.length < 3) return this._refuse(ERR_INVALID_ARG, 'pointer poll needs 3 metadata words');
+    return this.input.drainSamples(out, meta);
+  }
+
+  /** hgfx_drain_raw_mouse: [dx_fp16, dy_fp16, wheel_x_fp16, wheel_y_fp16, buttons_mask, last_event_ns]. */
+  drainRawMouse(out) {
+    if (this.destroyed) return this._refuse(ERR_INVALID_ARG, 'context destroyed');
+    if (!out || out.length < 6) return this._refuse(ERR_INVALID_ARG, 'raw mouse needs 6 words');
+    this.input.drainMouse(out);
+    return OK;
+  }
+
+  /** Unix-epoch nanoseconds of time zero of HGFX_POINTER_CLOCK_BROWSER in this realm. */
+  clockOriginNs() { return BigInt(Math.round(performance.timeOrigin * 1e6)); }
+
+  /**
+   * hgfx_set_cursor_locked: requests pointer lock, unadjusted when the browser
+   * supports it. The outcome arrives as HGFX_POINTER_CAPTURED (and
+   * HGFX_POINTER_RAW for unadjusted movement) at the next epoch boundary.
+   */
+  setCursorLocked(locked) {
+    if (this.destroyed) return this._refuse(ERR_INVALID_ARG, 'context destroyed');
+    if (this.headless) return OK;
+    if (locked) this.input.requestLock();
+    else if (document.pointerLockElement === this.canvas) document.exitPointerLock();
+    return OK;
+  }
+
+  /** hgfx_set_fullscreen: the request needs transient user activation. */
+  setFullscreen(on) {
+    if (this.destroyed) return this._refuse(ERR_INVALID_ARG, 'context destroyed');
+    if (this.headless) return OK;
+    if (on && !document.fullscreenElement) this.canvas.requestFullscreen?.().catch(() => {});
+    else if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    return OK;
+  }
 
   // --- shaders and pipelines ----------------------------------------------
 
