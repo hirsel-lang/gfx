@@ -369,6 +369,17 @@ int32_t hgfx_poll_input(
     return hgfx_input_drain_events(&ctx->input, events_out, events_cap);
 }
 
+int32_t hgfx_poll_pointer_samples(void *handle, uint8_t *samples, uint64_t sample_bytes,
+                                   uint64_t *meta, uint64_t meta_words) {
+    HgfxContext *ctx = handle;
+    if (!ctx) return HGFX_ERR_INVALID_ARG;
+    if (ctx->window) {
+        int32_t rc = hgfx_win_poll(ctx->window);
+        if (rc < 0) return rc;
+    }
+    return hgfx_pointer_drain(&ctx->input, samples, sample_bytes, meta, meta_words);
+}
+
 int32_t hgfx_drain_raw_mouse(void *ctx_handle, int64_t *raw_mouse_out, uint64_t raw_mouse_len) {
     HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_ERR_INVALID_ARG;

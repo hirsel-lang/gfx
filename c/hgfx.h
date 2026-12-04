@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 29 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
+ * Exactly 30 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
  * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -162,6 +162,21 @@ typedef struct HgfxInputEvent {
     uint32_t time_ms; /* monotonic ms */
 } HgfxInputEvent;
 
+enum {
+    HGFX_POINTER_MOTION = 1u,
+    HGFX_POINTER_BUTTON = 2u,
+    HGFX_POINTER_EPOCH = 3u,
+    HGFX_POINTER_FOCUSED = 1u,
+    HGFX_POINTER_CAPTURED = 2u,
+    HGFX_POINTER_RAW = 4u,
+};
+
+typedef struct HgfxPointerSample {
+    uint32_t kind, flags, code, value;
+    uint64_t epoch, time_ns;
+    int64_t dx_fp16, dy_fp16;
+} HgfxPointerSample;
+
 /* Packed command-stream opcodes (8-byte aligned, 4-byte header: u16 opcode, u16 byte_size) */
 enum {
     HGFX_OP_BARRIER                     = 1u,
@@ -203,6 +218,8 @@ int32_t  hgfx_poll_input(
     uint8_t *events_out, uint64_t events_cap,
     int64_t *raw_mouse_out, uint64_t raw_mouse_len);
 /* raw_mouse_out: [dx_fp16, dy_fp16, wheel_x_fp16, wheel_y_fp16, buttons_mask, last_event_ns] */
+int32_t  hgfx_poll_pointer_samples(void *ctx, uint8_t *samples, uint64_t sample_bytes,
+                                   uint64_t *meta, uint64_t meta_words);
 int32_t  hgfx_drain_raw_mouse(void *ctx, int64_t *raw_mouse_out, uint64_t raw_mouse_len);
 
 /* --- 3. Pipeline Cache & Precompiled Shaders (Build-Time Blobs Only) --- */

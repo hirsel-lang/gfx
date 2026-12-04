@@ -21,6 +21,9 @@ extern const struct wl_interface wp_cursor_shape_device_v1_interface;
 extern const struct wl_interface zwp_pointer_constraints_v1_interface;
 extern const struct wl_interface zwp_locked_pointer_v1_interface;
 
+extern const struct wl_interface zwp_relative_pointer_manager_v1_interface;
+extern const struct wl_interface zwp_relative_pointer_v1_interface;
+
 enum Cursor { HIDDEN, SHAPE, SURFACE };
 struct Observed {
     enum Cursor cursor;
@@ -36,7 +39,7 @@ struct Observed {
 
 struct Fixture {
     struct wl_display *display;
-    struct wl_resource *window, *seat, *pointer, *fractional;
+    struct wl_resource *window, *seat, *pointer, *fractional, *relative;
     struct wl_resource *output[2];
     struct wl_global *second_output;
     int control;
@@ -79,7 +82,11 @@ static int dispatch(const void *impl, void *target, uint32_t opcode,
         if (child == &wl_surface_interface && !f->window) f->window = obj;
         if (child == &wl_pointer_interface) f->pointer = obj;
         if (child == &wp_fractional_scale_v1_interface) f->fractional = obj;
-        if (child == &zwp_locked_pointer_v1_interface) f->seen.locked = 1;
+        if (child == &zwp_locked_pointer_v1_interface) {
+            f->seen.locked = 1;
+            wl_resource_post_event(obj, 0); /* locked */
+        }
+        if (child == &zwp_relative_pointer_v1_interface) f->relative = obj;
     } else if (strcmp(request, "destroy") == 0 || strcmp(request, "release") == 0) {
         if (iface == &zwp_locked_pointer_v1_interface) f->seen.locked = 0;
         if (iface == &wp_cursor_shape_device_v1_interface) f->seen.shape_devices_destroyed++;
@@ -137,10 +144,16 @@ static void bind_global(struct wl_client *client, void *data, uint32_t version, 
     }
 }
 
+static void raw_motion(struct Fixture *f, uint64_t time_us, int dx, int dy) {
+    assert(f->relative);
+    wl_resource_post_event(f->relative, 0, (uint32_t)(time_us >> 32), (uint32_t)time_us,
+        wl_fixed_from_int(dx), wl_fixed_from_int(dy), wl_fixed_from_int(dx), wl_fixed_from_int(dy));
+}
+
 enum Command {
     SNAPSHOT, CLICK_WITHOUT_MOTION, MOTION, LEAVE_POINTER, REENTER, DROP_POINTER, ADD_POINTER,
     ENTER_ONE, ENTER_TWO, SCALE_THREE_PENDING, SCALE_DONE, LEAVE_TWO, REMOVE_TWO,
-    PREFER_240, PREFER_150, STOP,
+    PREFER_240, PREFER_150, ORDERED_MOTION, OVERFLOW_MOTION, STOP,
 };
 
 static int control_ready(int fd, uint32_t mask, void *data) {
@@ -176,6 +189,17 @@ static int control_ready(int fd, uint32_t mask, void *data) {
         /* wp_fractional_scale_v1.preferred_scale */
         case PREFER_240: wl_resource_post_event(f->fractional, 0, 240u); break;
         case PREFER_150: wl_resource_post_event(f->fractional, 0, 150u); break;
+        case ORDERED_MOTION: {
+            uint64_t wrap = (UINT64_C(1) << 32) * 1000;
+            raw_motion(f, wrap - 100, -3, 5);
+            wl_pointer_send_button(f->pointer, 1, 0, 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
+            raw_motion(f, wrap + 350, 7, -2);
+            break;
+        }
+        case OVERFLOW_MOTION:
+            for (unsigned i = 0; i < HGFX_MAX_EVENTS + 2; ++i)
+                raw_motion(f, 5000000 + i, (int)i, 0);
+            break;
         case STOP: wl_display_terminate(f->display); break;
     }
     wl_display_flush_clients(f->display);
@@ -262,6 +286,39 @@ static void test_cursor(HgfxWindow *window, HgfxInputState *input, int fd, enum 
     assert(hgfx_input_drain_events(input, NULL, sizeof(HgfxInputEvent) * HGFX_MAX_EVENTS) == 3);
 }
 
+static void test_ordered_motion(HgfxWindow *w, HgfxInputState *input, int fd) {
+    HgfxPointerSample samples[HGFX_MAX_EVENTS];
+    uint64_t meta[3];
+    assert(hgfx_pointer_drain(input, (uint8_t *)samples, sizeof(samples), meta, 3) > 0);
+    uint64_t initial_epoch = meta[1];
+    assert(hgfx_win_set_cursor_locked(w, 1) == HGFX_OK);
+    command(fd, w, SNAPSHOT);
+    command(fd, w, ORDERED_MOTION);
+    assert(hgfx_pointer_drain(input, (uint8_t *)samples, 2 * sizeof(samples[0]), meta, 3) == 2);
+    assert(meta[0] == 0 && meta[1] == initial_epoch + 1);
+    assert(samples[0].kind == HGFX_POINTER_EPOCH && samples[0].epoch == meta[1]);
+    assert(samples[1].kind == HGFX_POINTER_MOTION && samples[1].epoch == meta[1]);
+    assert((samples[1].flags & (HGFX_POINTER_CAPTURED | HGFX_POINTER_RAW)) ==
+        (HGFX_POINTER_CAPTURED | HGFX_POINTER_RAW));
+    assert(samples[1].dx_fp16 == -3 * 65536 && samples[1].dy_fp16 == 5 * 65536);
+    uint64_t wrap_ns = (UINT64_C(1) << 32) * 1000000;
+    assert(samples[1].time_ns == wrap_ns - 100000);
+    assert(hgfx_pointer_drain(input, (uint8_t *)samples, sizeof(samples), meta, 3) == 2);
+    assert(samples[0].kind == HGFX_POINTER_BUTTON && samples[0].code == 0x110 &&
+        samples[0].value == 1 && samples[0].time_ns == wrap_ns);
+    assert(samples[1].kind == HGFX_POINTER_MOTION && samples[1].dx_fp16 == 7 * 65536 &&
+        samples[1].dy_fp16 == -2 * 65536 && samples[1].time_ns == wrap_ns + 350000);
+    assert(samples[0].epoch == meta[1] && samples[1].epoch == meta[1]);
+
+    assert(hgfx_win_set_cursor_locked(w, 0) == HGFX_OK);
+    command(fd, w, OVERFLOW_MOTION);
+    assert(hgfx_pointer_drain(input, (uint8_t *)samples, sizeof(samples), meta, 3) == HGFX_MAX_EVENTS);
+    assert(meta[0] == 3 && meta[1] == initial_epoch + 2 && meta[2] == HGFX_POINTER_FOCUSED);
+    assert(samples[0].dx_fp16 == 2 * 65536 && samples[0].epoch == meta[1]);
+    assert(samples[HGFX_MAX_EVENTS - 1].dx_fp16 == (HGFX_MAX_EVENTS + 1) * 65536);
+    assert(hgfx_pointer_drain(input, NULL, 0, meta, 3) == 0 && meta[0] == 3);
+}
+
 static void test_session(int fractional) {
     int wire[2], control[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, wire) == 0);
@@ -275,6 +332,7 @@ static void test_session(int fractional) {
         { &f, &wl_output_interface, 4, 2 },
         { &f, &xdg_wm_base_interface, 2, 0 },
         { &f, &zwp_pointer_constraints_v1_interface, 1, 0 },
+        { &f, &zwp_relative_pointer_manager_v1_interface, 1, 0 },
         { &f, &wp_viewporter_interface, 1, 0 },
         { &f, &wp_fractional_scale_manager_v1_interface, 1, 0 },
         { &f, &wp_cursor_shape_manager_v1_interface, 1, 0 },
@@ -328,6 +386,7 @@ static void test_session(int fractional) {
     assert(seen.buffer_scale == 1);
     if (fractional) assert(seen.viewport_width == 320 && seen.viewport_height == 180);
     test_cursor(window, &input, fd, fractional ? SHAPE : SURFACE);
+    test_ordered_motion(window, &input, fd);
 
     hgfx_win_destroy(window);
     command(fd, NULL, STOP);

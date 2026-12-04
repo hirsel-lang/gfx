@@ -24,6 +24,10 @@ typedef struct HgfxInputState {
     HgfxInputEvent   events[HGFX_MAX_EVENTS];
     uint32_t         ev_head;
     uint32_t         ev_tail;
+    _Atomic uint32_t pointer_lock;
+    uint32_t pointer_head, pointer_count, pointer_flags;
+    uint64_t pointer_epoch, pointer_dropped;
+    HgfxPointerSample pointer_samples[HGFX_MAX_EVENTS];
 } HgfxInputState;
 
 static inline void hgfx_input_push_event(HgfxInputState *st, const HgfxInputEvent *ev) {
@@ -33,6 +37,67 @@ static inline void hgfx_input_push_event(HgfxInputState *st, const HgfxInputEven
     }
     st->events[st->ev_tail] = *ev;
     st->ev_tail = next;
+}
+
+_Static_assert(sizeof(HgfxPointerSample) == 48, "pointer sample layout");
+
+static inline void hgfx_pointer_lock(HgfxInputState *st) {
+    while (atomic_exchange_explicit(&st->pointer_lock, 1, memory_order_acquire)) {}
+}
+
+static inline void hgfx_pointer_unlock(HgfxInputState *st) {
+    atomic_store_explicit(&st->pointer_lock, 0, memory_order_release);
+}
+
+/* Must hold pointer_lock. On overflow, discard the oldest sample and keep a
+ * cumulative count so a consumer detects even a dropped epoch boundary. */
+static inline void hgfx_pointer_push_locked(HgfxInputState *st, HgfxPointerSample sample) {
+    if (st->pointer_count == HGFX_MAX_EVENTS) {
+        st->pointer_head = (st->pointer_head + 1u) % HGFX_MAX_EVENTS;
+        if (st->pointer_dropped != UINT64_MAX) st->pointer_dropped++;
+        st->pointer_count--;
+    }
+    sample.epoch = st->pointer_epoch;
+    sample.flags |= st->pointer_flags;
+    st->pointer_samples[(st->pointer_head + st->pointer_count++) % HGFX_MAX_EVENTS] = sample;
+}
+
+static inline void hgfx_pointer_boundary(HgfxInputState *st, uint32_t flags, uint64_t time_ns) {
+    hgfx_pointer_lock(st);
+    if (st->pointer_flags != flags) {
+        st->pointer_flags = flags;
+        st->pointer_epoch++;
+        hgfx_pointer_push_locked(st, (HgfxPointerSample){ .kind = HGFX_POINTER_EPOCH,
+            .time_ns = time_ns });
+    }
+    hgfx_pointer_unlock(st);
+}
+
+static inline void hgfx_pointer_push(HgfxInputState *st, HgfxPointerSample sample,
+                                     uint32_t required_flags) {
+    hgfx_pointer_lock(st);
+    if ((st->pointer_flags & required_flags) == required_flags)
+        hgfx_pointer_push_locked(st, sample);
+    hgfx_pointer_unlock(st);
+}
+
+static inline int32_t hgfx_pointer_drain(HgfxInputState *st, uint8_t *out, uint64_t bytes,
+                                         uint64_t *meta, uint64_t words) {
+    if ((!out && bytes != 0) || !meta || words < 3) return HGFX_ERR_INVALID_ARG;
+    hgfx_pointer_lock(st);
+    uint64_t count = bytes / sizeof(HgfxPointerSample);
+    if (count > st->pointer_count) count = st->pointer_count;
+    for (uint64_t i = 0; i < count; ++i) {
+        __builtin_memcpy(out + i * sizeof(HgfxPointerSample), &st->pointer_samples[st->pointer_head],
+                         sizeof(HgfxPointerSample));
+        st->pointer_head = (st->pointer_head + 1u) % HGFX_MAX_EVENTS;
+    }
+    st->pointer_count -= (uint32_t)count;
+    meta[0] = st->pointer_dropped;
+    meta[1] = st->pointer_epoch;
+    meta[2] = st->pointer_flags;
+    hgfx_pointer_unlock(st);
+    return (int32_t)count;
 }
 
 static inline int32_t hgfx_input_drain_mouse(

@@ -22,6 +22,9 @@ pub fn get_surface_info(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle]
 pub fn poll_input(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut events_out: Bytes,
     mut raw_mouse_out: List[i64]) -> i32 waits
 
+pub fn poll_pointer_samples(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    mut samples: Bytes, mut meta: List[u64]) -> i32 waits
+
 pub fn drain_raw_mouse(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
     mut raw_mouse_out: List[i64]) -> i32 waits
 

@@ -203,6 +203,38 @@ pub type InputPoll {
     mouse: RawMouse
 }
 
+pub const POINTER_SAMPLE_BYTES: u64 = 48
+
+pub const POINTER_MOTION: u32 = 1
+
+pub const POINTER_BUTTON: u32 = 2
+
+pub const POINTER_EPOCH: u32 = 3
+
+pub const POINTER_FOCUSED: u32 = 1
+
+pub const POINTER_CAPTURED: u32 = 2
+
+pub const POINTER_RAW: u32 = 4
+
+pub type PointerSample {
+    kind: u32,
+    flags: u32,
+    code: u32,
+    value: u32,
+    epoch: u64,
+    time_ns: u64,
+    dx_fp16: i64,
+    dy_fp16: i64,
+}
+
+pub type PointerPoll {
+    count: u64,
+    dropped_total: u64,
+    epoch: u64,
+    flags: u32,
+}
+
 pub type TextureDesc {
     width: u32,
     height: u32,
@@ -436,6 +468,29 @@ pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, 
         return Error(error_for_code(count))
     }
     Ok(InputPoll(event_count: int.narrow(count), mouse: raw_mouse_from_words(ctx.mouse_words)))
+}
+
+/// Pumps the window and drains ordered pointer samples. The caller supplies
+/// initialized storage for whole 48-byte records and three metadata words.
+pub fn poll_pointer_samples(mut ctx: Context, mut samples: Bytes, mut meta: List[u64]) -> Result[
+    PointerPoll, GfxError] waits {
+    let count = native.poll_pointer_samples(ctx.f, ctx.p, mut samples, mut meta)
+    if count < 0 {
+        return Error(error_for_code(count))
+    }
+    Ok(PointerPoll(count: int.narrow(count), dropped_total: meta[0], epoch: meta[1],
+        flags: int.truncate(meta[2])))
+}
+
+pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] noalloc {
+    if index >= list.len(samples) / POINTER_SAMPLE_BYTES {
+        return None
+    }
+    let at = index * POINTER_SAMPLE_BYTES
+    Some(PointerSample(kind: list.word_le(samples, at), flags: list.word_le(samples, at + 4),
+        code: list.word_le(samples, at + 8), value: list.word_le(samples, at + 12),
+        epoch: list.word_le(samples, at + 16), time_ns: list.word_le(samples, at + 24),
+        dx_fp16: list.word_le(samples, at + 32), dy_fp16: list.word_le(samples, at + 40)))
 }
 
 pub fn drain_raw_mouse(mut ctx: Context) -> Result[RawMouse, GfxError] waits {

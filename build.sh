@@ -59,7 +59,7 @@ if [ "$OS" = "Linux" ]; then
         objs+=("$OUT_DIR/obj/${base}.o")
     done
 
-    # Relocatable link + keep only the exact 29 public hgfx_* symbols (FFI-3)
+    # Relocatable link + keep only the exact 30 public hgfx_* symbols (FFI-3)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports_elf.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 hgfx_create
@@ -69,6 +69,7 @@ hgfx_set_fullscreen
 hgfx_set_cursor_locked
 hgfx_get_surface_info
 hgfx_poll_input
+hgfx_poll_pointer_samples
 hgfx_drain_raw_mouse
 hgfx_load_shader_library
 hgfx_create_compute_pipeline
@@ -108,8 +109,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 29 ]; then
-        echo "FFI-3 VIOLATION: expected 29 hgfx_* exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 30 ]; then
+        echo "FFI-3 VIOLATION: expected 30 hgfx_* exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi
@@ -152,7 +153,7 @@ elif [ "$OS" = "Darwin" ]; then
     "$CC" "${OBJCFLAGS[@]}" -c "$ROOT/c/hgfx_win_macos.m" -o "$OUT_DIR/obj/hgfx_win_macos.o"
     "$CC" "${OBJCFLAGS[@]}" -c "$ROOT/c/hgfx_metal.m"     -o "$OUT_DIR/obj/hgfx_metal.o"
 
-    # Build export list for the 29 hgfx_* symbols (Mach-O leading underscore)
+    # Build export list for the 30 hgfx_* symbols (Mach-O leading underscore)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 _hgfx_create
@@ -162,6 +163,7 @@ _hgfx_set_fullscreen
 _hgfx_set_cursor_locked
 _hgfx_get_surface_info
 _hgfx_poll_input
+_hgfx_poll_pointer_samples
 _hgfx_drain_raw_mouse
 _hgfx_load_shader_library
 _hgfx_create_compute_pipeline
@@ -205,8 +207,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 29 ]; then
-        echo "FFI-3 VIOLATION: expected 29 _hgfx_ exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 30 ]; then
+        echo "FFI-3 VIOLATION: expected 30 _hgfx_ exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi

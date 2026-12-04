@@ -94,6 +94,8 @@ struct HgfxWindow {
     int      fullscreen;
     int      cursor_locked;
     int      pointer_focused;
+    int      pointer_capture_active;
+    uint64_t pointer_time_us;
     uint32_t pointer_enter_serial;
 };
 
@@ -301,6 +303,43 @@ static const struct wl_surface_listener g_surface_listener = {
     .leave = surface_leave,
 };
 
+static void pointer_boundary(HgfxWindow *w) {
+    if (!w->input) return;
+    uint32_t flags = w->pointer_focused ? HGFX_POINTER_FOCUSED : 0u;
+    if (w->pointer_focused && w->pointer_capture_active) flags |= HGFX_POINTER_CAPTURED;
+    hgfx_pointer_boundary(w->input, flags, w->pointer_time_us * 1000u);
+}
+
+static uint64_t pointer_button_ns(HgfxWindow *w, uint32_t ms) {
+    uint64_t last_ms = w->pointer_time_us / 1000u;
+    uint64_t near = (last_ms & ~UINT64_C(0xffffffff)) | ms;
+    if (last_ms != 0 && near + UINT64_C(0x80000000) < last_ms)
+        near += UINT64_C(0x100000000);
+    else if (near > last_ms + UINT64_C(0x80000000) && near >= UINT64_C(0x100000000))
+        near -= UINT64_C(0x100000000);
+    w->pointer_time_us = near * 1000u;
+    return near * 1000000u;
+}
+
+static void pointer_locked(void *data, struct zwp_locked_pointer_v1 *ptr) {
+    (void)ptr;
+    HgfxWindow *w = data;
+    w->pointer_capture_active = 1;
+    pointer_boundary(w);
+}
+
+static void pointer_unlocked(void *data, struct zwp_locked_pointer_v1 *ptr) {
+    (void)ptr;
+    HgfxWindow *w = data;
+    w->pointer_capture_active = 0;
+    pointer_boundary(w);
+}
+
+static const struct zwp_locked_pointer_v1_listener locked_listener = {
+    .locked = pointer_locked,
+    .unlocked = pointer_unlocked,
+};
+
 /* --- zwp_relative_pointer_v1 --- */
 static void rel_ptr_motion(
     void *data, struct zwp_relative_pointer_v1 *rp,
@@ -308,15 +347,20 @@ static void rel_ptr_motion(
     wl_fixed_t dx, wl_fixed_t dy,
     wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel)
 {
-    (void)rp; (void)utime_hi; (void)utime_lo; (void)dx; (void)dy;
+    (void)rp; (void)dx; (void)dy;
     HgfxWindow *w = (HgfxWindow *)data;
     if (!w->input) return;
     /* wl_fixed_t is 24.8 signed fixed point; shift << 8 to convert to 16.16 */
-    int64_t adx = (int64_t)dx_unaccel << 8;
-    int64_t ady = (int64_t)dy_unaccel << 8;
+    int64_t adx = (int64_t)dx_unaccel * 256;
+    int64_t ady = (int64_t)dy_unaccel * 256;
     atomic_fetch_add_explicit(&w->input->dx_fp16, adx, memory_order_acq_rel);
     atomic_fetch_add_explicit(&w->input->dy_fp16, ady, memory_order_acq_rel);
     atomic_store_explicit(&w->input->last_event_ns, hgfx_mono_ns(), memory_order_release);
+    w->pointer_time_us = ((uint64_t)utime_hi << 32) | utime_lo;
+    hgfx_pointer_push(w->input, (HgfxPointerSample){
+        .kind = HGFX_POINTER_MOTION, .flags = HGFX_POINTER_RAW,
+        .time_ns = w->pointer_time_us * 1000u, .dx_fp16 = adx, .dy_fp16 = ady,
+    }, HGFX_POINTER_FOCUSED);
 }
 
 static const struct zwp_relative_pointer_v1_listener g_rel_ptr_listener = {
@@ -391,10 +435,14 @@ static void update_pointer_constraint(HgfxWindow *w) {
             w->locked_ptr = zwp_pointer_constraints_v1_lock_pointer(
                 w->ptr_constraints, w->surface, w->pointer, NULL,
                 ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
+            if (w->locked_ptr)
+                zwp_locked_pointer_v1_add_listener(w->locked_ptr, &locked_listener, w);
         }
     } else if (w->locked_ptr) {
         zwp_locked_pointer_v1_destroy(w->locked_ptr);
         w->locked_ptr = NULL;
+        w->pointer_capture_active = 0;
+        pointer_boundary(w);
     }
 }
 
@@ -416,6 +464,7 @@ static void ptr_enter(void *data, struct wl_pointer *p, uint32_t serial,
     HgfxWindow *w = (HgfxWindow *)data;
     if (s != w->surface) return;
     w->pointer_focused = 1;
+    pointer_boundary(w);
     w->pointer_enter_serial = serial;
     pointer_position(w, now_ms(), sx, sy);
     update_cursor(w);
@@ -424,7 +473,10 @@ static void ptr_enter(void *data, struct wl_pointer *p, uint32_t serial,
 static void ptr_leave(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
     (void)p; (void)serial;
     HgfxWindow *w = (HgfxWindow *)data;
-    if (s == w->surface) w->pointer_focused = 0;
+    if (s == w->surface) {
+        w->pointer_focused = 0;
+        pointer_boundary(w);
+    }
 }
 
 static void ptr_motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
@@ -453,6 +505,10 @@ static void ptr_button(void *data, struct wl_pointer *p, uint32_t serial,
     ev.value = state;
     ev.time_ms = time;
     hgfx_input_push_event(w->input, &ev);
+    hgfx_pointer_push(w->input, (HgfxPointerSample){
+        .kind = HGFX_POINTER_BUTTON, .code = button, .value = state,
+        .time_ns = pointer_button_ns(w, time),
+    }, HGFX_POINTER_FOCUSED);
 }
 
 static void ptr_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value) {
@@ -601,6 +657,8 @@ static void add_cursor_shape(HgfxWindow *w) {
 
 static void destroy_pointer(HgfxWindow *w) {
     w->pointer_focused = 0;
+    w->pointer_capture_active = 0;
+    pointer_boundary(w);
     if (w->locked_ptr) {
         zwp_locked_pointer_v1_destroy(w->locked_ptr);
         w->locked_ptr = NULL;

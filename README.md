@@ -116,3 +116,19 @@ tools/ui-frame.sh hirsel build/ui
 | CPU draw loop (`bench/` only) | 2,048 | 49,328 B | 125.6 µs | 53.71 ms |
 
 Hardware GPU numbers (including Apple Silicon Metal 3) are recorded on target hardware; the paged single instanced draw is the sole shipped voxel render path so Metal 3 and Vulkan 1.3 share one uniform command stream.
+
+### Ordered pointer samples
+
+Use `poll_pointer_samples` for relative motion and button edges in one delivery
+order. It writes up to 512 retained 48-byte records. A short buffer drains a
+prefix. Compare the returned cumulative drop count with the last poll to
+detect overflow. A focus, capture or input-source transition starts a new epoch.
+Each record carries its epoch and flags, even when overflow drops the boundary
+record. The legacy input and accumulated delta calls retain their behavior.
+
+Wayland records the compositor's relative time in nanoseconds and extends
+button time across the 32-bit millisecond wrap. Cocoa records captured GCMouse
+motion and buttons on one serial handler queue, stamped when delivered.
+Outside raw capture, Cocoa uses ordered NSEvent motion and button timestamps.
+Treat timestamps as local to the source and epoch. The raw flag distinguishes
+unaccelerated samples from AppKit deltas.
