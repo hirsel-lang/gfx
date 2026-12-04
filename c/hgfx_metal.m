@@ -27,18 +27,6 @@
 #include "hgfx_internal.h"
 #include "hgfx_abi.h"
 
-/* The ABI section stores exactly the declaration bytes, without a NUL. */
-#if defined(__clang__)
-#pragma clang diagnostic push
-#if __has_warning("-Wunterminated-string-initialization")
-#pragma clang diagnostic ignored "-Wunterminated-string-initialization"
-#endif
-#endif
-HIRSEL_ABI_TEXT
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
-
 /* Matches Slang's generated `BindlessHeap_default_0` layout byte-for-byte */
 typedef struct HgfxMetalBindlessHeap {
     uint64_t buffers[HGFX_MAX_BUFFERS];   /* MTLBuffer.gpuAddress */

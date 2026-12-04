@@ -2,6 +2,10 @@
 fn headless_frame_readback(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
+    match gpu.validation_counts(ctx) {
+        Error(err) => assert(err.code == gpu.ERR_UNSUPPORTED),
+        Ok(_) => fail("validation counts were available on a context without validation"),
+    }
     let src = gpu.create_buffer(mut ctx, 16, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
     let dst = gpu.create_buffer(mut ctx, 24, gpu.USAGE_READBACK)?
     let words: List[u32] = [0x8034c7fe]

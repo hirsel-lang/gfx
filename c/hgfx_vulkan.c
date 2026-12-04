@@ -284,7 +284,10 @@ struct HgfxContext {
     HgfxInputState   input;
     HgfxPacer        pacer;
     _Atomic uint64_t refcount;
-    _Atomic uint32_t validation_errors;
+    _Atomic uint64_t validation_errors;
+    _Atomic uint64_t validation_warnings;
+    _Atomic uint64_t validation_info;
+    uint64_t validation_info_enabled;
 };
 
 static void hgfx_ctx_finalize(HgfxContext *ctx);
@@ -307,14 +310,25 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL hgfx_vk_debug_cb(
 {
     (void)type;
     HgfxContext *ctx = (HgfxContext *)user;
-    if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
-        if (ctx) {
-            atomic_fetch_add_explicit(&ctx->validation_errors, 1u, memory_order_relaxed);
-        }
-        fprintf(stderr, "[hgfx-vk-validation ERROR] %s\n", cb && cb->pMessage ? cb->pMessage : "(null)");
-    } else if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
-        fprintf(stderr, "[hgfx-vk-validation WARN] %s\n", cb && cb->pMessage ? cb->pMessage : "(null)");
+    const char *level;
+    switch (severity) {
+    case VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT:
+        atomic_fetch_add_explicit(&ctx->validation_errors, 1u, memory_order_relaxed);
+        level = "ERROR";
+        break;
+    case VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT:
+        atomic_fetch_add_explicit(&ctx->validation_warnings, 1u, memory_order_relaxed);
+        level = "WARN";
+        break;
+    case VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT:
+        atomic_fetch_add_explicit(&ctx->validation_info, 1u, memory_order_relaxed);
+        level = "INFO";
+        break;
+    default:
+        return VK_FALSE;
     }
+    fprintf(stderr, "[hgfx-vk-validation %s] %s\n", level,
+            cb && cb->pMessage ? cb->pMessage : "(null)");
     return VK_FALSE;
 }
 
@@ -588,6 +602,9 @@ void *hgfx_create(
     HgfxContext *ctx = (HgfxContext *)calloc(1, sizeof(HgfxContext));
     if (!ctx) return NULL;
     atomic_init(&ctx->refcount, 1u);
+    atomic_init(&ctx->validation_errors, 0u);
+    atomic_init(&ctx->validation_warnings, 0u);
+    atomic_init(&ctx->validation_info, 0u);
     ctx->headless     = (flags & HGFX_FLAG_HEADLESS) ? 1 : 0;
     ctx->create_flags = flags;
     ctx->present_mode = HGFX_PRESENT_LOW_LATENCY_PACED;
@@ -636,7 +653,8 @@ void *hgfx_create(
         req_iexts[req_iext_cnt++] = VK_KHR_SURFACE_EXTENSION_NAME;
         req_iexts[req_iext_cnt++] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
     }
-    int enable_validation = (flags & HGFX_FLAG_VALIDATION) &&
+    int enable_info = (flags & HGFX_FLAG_VALIDATION_INFO) != 0;
+    int enable_validation = ((flags & HGFX_FLAG_VALIDATION) || enable_info) &&
                             has_layer(layers, layer_cnt, "VK_LAYER_KHRONOS_validation");
     int enable_debug_utils = enable_validation &&
                              has_inst_ext(iexts, iext_cnt, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -718,18 +736,24 @@ void *hgfx_create(
     HGFX_VK_LOAD_INST(ctx, vkCreateDebugUtilsMessengerEXT);
     HGFX_VK_LOAD_INST(ctx, vkDestroyDebugUtilsMessengerEXT);
 
-    if (enable_debug_utils && ctx->fn.vkCreateDebugUtilsMessengerEXT) {
+    if (enable_debug_utils && ctx->fn.vkCreateDebugUtilsMessengerEXT &&
+        ctx->fn.vkDestroyDebugUtilsMessengerEXT) {
         VkDebugUtilsMessengerCreateInfoEXT dmci;
         memset(&dmci, 0, sizeof(dmci));
         dmci.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
         dmci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT |
                                VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
+        if (enable_info) dmci.messageSeverity |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT;
         dmci.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
                                VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                                VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
         dmci.pfnUserCallback = hgfx_vk_debug_cb;
         dmci.pUserData       = ctx;
-        ctx->fn.vkCreateDebugUtilsMessengerEXT(ctx->instance, &dmci, NULL, &ctx->debug_messenger);
+        VkDebugUtilsMessengerEXT messenger;
+        if (ctx->fn.vkCreateDebugUtilsMessengerEXT(ctx->instance, &dmci, NULL, &messenger) == VK_SUCCESS) {
+            ctx->debug_messenger = messenger;
+            ctx->validation_info_enabled = (uint64_t)enable_info;
+        }
     }
 
     if (!ctx->headless) {
@@ -2824,6 +2848,17 @@ int32_t hgfx_wait_idle(void *ctx_handle) {
     return (vr == VK_SUCCESS) ? HGFX_OK : HGFX_ERR_DEVICE_LOST;
 }
 
+int32_t hgfx_validation_counts(void *ctx_handle, uint64_t *out, uint64_t out_len) {
+    HgfxContext *ctx = ctx_handle;
+    if (!ctx || !out || out_len < 4u) return HGFX_ERR_INVALID_ARG;
+    if (!ctx->debug_messenger) return HGFX_ERR_UNSUPPORTED;
+    out[0] = atomic_load_explicit(&ctx->validation_errors, memory_order_relaxed);
+    out[1] = atomic_load_explicit(&ctx->validation_warnings, memory_order_relaxed);
+    out[2] = atomic_load_explicit(&ctx->validation_info, memory_order_relaxed);
+    out[3] = ctx->validation_info_enabled;
+    return HGFX_OK;
+}
+
 /* Internal test helpers (localized out of shipped FFI-3 archive) */
 int32_t hgfx_download_u8(void *ctx_handle, void *src_handle, uint64_t src_off, uint8_t *dst, uint64_t len) {
     HgfxBuffer *src = src_handle;
@@ -2844,7 +2879,7 @@ int32_t hgfx_internal_readback_buffer(
 }
 
 uint32_t hgfx_internal_validation_error_count(HgfxContext *ctx) {
-    return ctx ? atomic_load_explicit(&ctx->validation_errors, memory_order_acquire) : 0u;
+    return ctx ? atomic_load_explicit(&ctx->validation_errors, memory_order_relaxed) : 0u;
 }
 
 uint32_t hgfx_pipeline_id(void *pso_handle) {

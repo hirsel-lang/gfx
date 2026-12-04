@@ -60,6 +60,16 @@ jobs:
             lld \
             llvm
 
+      - name: Verify Vulkan validation severity counts and INFO opt-in
+        run: |
+          mkdir -p build
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L \
+            -Ic -Ic/wayland_gen tests/c/test_vulkan_validation_counts.c \
+            c/hgfx_cmd.c c/hgfx_win_wayland.c c/wayland_gen/*-protocol.c \
+            -lvulkan -lwayland-client -lxkbcommon -pthread -lm \
+            -o build/test_vulkan_validation_counts
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./build/test_vulkan_validation_counts
+
       - name: Test Wayland pointer and output protocols
         run: |
           mkdir -p build

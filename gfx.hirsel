@@ -44,6 +44,9 @@ pub const FLAG_FAIL_ON_PSO_MISS: u32 = 8
 
 pub const FLAG_HEADLESS: u32 = 16
 
+/// Enable Vulkan validation and subscribe to INFO messages as well as errors and warnings.
+pub const FLAG_VALIDATION_INFO: u32 = 32
+
 // Present modes
 pub const PRESENT_LOW_LATENCY_PACED: u32 = 0
 
@@ -251,6 +254,14 @@ pub type PointerSample {
     dy_fp16: i64,
 }
 
+/// Cumulative counts of messages delivered to the context's Vulkan debug messenger.
+pub type ValidationCounts {
+    errors: u64,
+    warnings: u64,
+    info: u64,
+    info_enabled: bool,
+}
+
 pub type PointerPoll {
     count: u64,
     dropped_total: u64,
@@ -437,6 +448,19 @@ pub fn create(f: Foreign[Gfx], width: u32, height: u32, flags: u32, title: Strin
             },
         },
     }
+}
+
+/// Read independent, non-resetting counters from the live context. Returns `ERR_UNSUPPORTED`
+/// if the backend or Vulkan configuration has no active validation messenger.
+pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] waits {
+    let mut counts: List[u64] = [0, 0, 0, 0]
+    status(native.validation_counts(ctx.f, ctx.p, mut counts))?
+    Ok(ValidationCounts(
+        errors: counts[0],
+        warnings: counts[1],
+        info: counts[2],
+        info_enabled: counts[3] != 0,
+    ))
 }
 
 pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] waits {

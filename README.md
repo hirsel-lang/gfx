@@ -3,7 +3,7 @@
 Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux `x86_64`/`aarch64`) GPU, windowing, and raw input library for Hirsel.
 
 - **Zero SDL3 / SDL_gpu**, **zero `dlopen`/`dlsym`**, **zero runtime shader compilers**, **zero callbacks into Hirsel (FFI-1)**, and **zero `CAMetalDisplayLink`**.
-- **Exact 29 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
+- **Exact 32 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
 - **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 18 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, face-aligned instanced SDF decals (`HGFX_OP_DRAW_SDF_DECALS`), timestamps, and texture readback. Every packet, vertex, instance and push-constant layout shared by Hirsel, C and the shaders is in [`docs/layouts.md`](docs/layouts.md).
 - **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, instanced face-aligned SDF decals with slope-scaled depth bias over memoryless depth (caller-supplied single-channel SDF atlas; zero shipped glyphs or icons), and buffer capacities.
 - **Pipelines**: paged voxel forward (caller `voxel_size` and RGBA8 material palette), hirsel.ai/ui_im immediate-mode UI (24-byte vertex with per-vertex mode flags), instanced SDF decals, and an instanced static-mesh pipeline (per-instance affine transform and color, flat face normals; `cmd.draw_mesh_instances`).
@@ -15,7 +15,7 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 | Path | Description |
 | --- | --- |
 | `hirsel.hcfg`, `gfx.hirsel`, `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel`, `native.hirsel`, `tests.hirsel` | Hirsel 1.0.0 package, native interface, command-stream encoder/decoder, pacer, packed geometry helpers, and pure-Hirsel laws |
-| `c/hgfx.h` | Public 29-symbol C ABI |
+| `c/hgfx.h` | Public 32-symbol C ABI |
 | `c/hgfx_cmd.h`, `c/hgfx_cmd.c` | Bounds-checked 18-opcode binary command-stream decoder |
 | `c/hgfx_pacer.h`, `c/hgfx_internal.h` | Shared empty-queue pacer and lock-free raw mouse/event ring |
 | `c/hgfx_vulkan.c`, `c/hgfx_win_wayland.c`, `c/wayland_gen/` | Direct Vulkan 1.3 (6 bootstrap symbols) + Wayland + `xkbcommon` backend |
@@ -72,6 +72,28 @@ color or MSAA resolve target with `gfx.TEX_SAMPLED`.
 viewport depth range. It requires `cmd.DYN_VIEWPORT` and finite endpoints ordered
 within `[0, 1]`. `cmd.set_dynamic_state` keeps its 48-byte format and uses `[0, 1]`
 when setting a viewport.
+
+### Vulkan validation counts
+
+Create a context with `gfx.FLAG_VALIDATION` to capture error and warning messages. Use
+`gfx.FLAG_VALIDATION_INFO` to enable validation and capture INFO as well. The C flags
+are `HGFX_FLAG_VALIDATION` and `HGFX_FLAG_VALIDATION_INFO`. The messenger subscribes
+to general, validation, and performance messages at those severities. Each delivered
+message increments its severity counter and goes to stderr. Layer settings may filter
+messages before delivery.
+
+Read `gfx.validation_counts(ctx)` or `hgfx_validation_counts` on a live context.
+The counters start when Vulkan installs the context's messenger, after instance creation.
+They include messages emitted during subsequent setup, so take a baseline after
+`create` and compare deltas after the operation under test. Wait for any submitted work
+under test before taking the second reading. Each counter is read atomically on its
+own and wraps modulo 2^64. Reads do not reset counters. Instance creation and final
+destruction are outside the query lifetime.
+
+The API returns `ERR_UNSUPPORTED` when validation was disabled, the Khronos validation
+layer or debug-utils messenger is unavailable, or the backend is Metal. The WebGPU
+backend has no Vulkan validation messenger. `info_enabled` reports the messenger's INFO
+subscription. When it is false, `info` is zero.
 
 ### Native threads in the shipped archives
 

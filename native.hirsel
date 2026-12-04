@@ -1,4 +1,4 @@
-// Foreign declarations for all 29 `hgfx_*` symbols (c/hgfx.h).
+// Foreign declarations for all 32 `hgfx_*` symbols (c/hgfx.h).
 // The manifest pins this interface to the process's initial thread.
 // --- 1. Lifecycle & Windowing ---
 pub fn create(f: Foreign[gfx.Gfx], width: u32, height: u32, flags: u32, title_utf8: Bytes,
@@ -17,6 +17,9 @@ pub fn set_cursor_locked(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle
 
 pub fn get_surface_info(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut out_u32: List[
     u32]) -> i32 waits
+
+pub fn validation_counts(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut counts: List[
+    u64]) -> i32 waits
 
 // --- 2. Raw Input & Events ---
 pub fn poll_input(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut events_out: Bytes,

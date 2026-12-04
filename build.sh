@@ -59,7 +59,7 @@ if [ "$OS" = "Linux" ]; then
         objs+=("$OUT_DIR/obj/${base}.o")
     done
 
-    # Relocatable link + keep only the exact 31 public hgfx_* symbols (FFI-3)
+    # Relocatable link + keep only the exact 32 public hgfx_* symbols (FFI-3)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports_elf.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 hgfx_create
@@ -68,6 +68,7 @@ hgfx_set_present_mode
 hgfx_set_fullscreen
 hgfx_set_cursor_locked
 hgfx_get_surface_info
+hgfx_validation_counts
 hgfx_poll_input
 hgfx_poll_pointer_samples
 hgfx_drain_raw_mouse
@@ -110,8 +111,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 31 ]; then
-        echo "FFI-3 VIOLATION: expected 31 hgfx_* exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 32 ]; then
+        echo "FFI-3 VIOLATION: expected 32 hgfx_* exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi
@@ -154,7 +155,9 @@ elif [ "$OS" = "Darwin" ]; then
     "$CC" "${OBJCFLAGS[@]}" -c "$ROOT/c/hgfx_win_macos.m" -o "$OUT_DIR/obj/hgfx_win_macos.o"
     "$CC" "${OBJCFLAGS[@]}" -c "$ROOT/c/hgfx_metal.m"     -o "$OUT_DIR/obj/hgfx_metal.o"
 
-    # Build export list for the 31 hgfx_* symbols (Mach-O leading underscore)
+    "$CC" "${CFLAGS[@]}"    -c "$ROOT/c/hgfx_metal_validation.c" -o "$OUT_DIR/obj/hgfx_metal_validation.o"
+
+    # Build export list for the Metal and Cocoa objects (Mach-O leading underscore)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 _hgfx_create
@@ -198,10 +201,10 @@ EOF
         -o "$OUT_DIR/hgfx.o"
 
     rm -f "$OUT_DIR/libhgfx.a"
-    ar rcs "$OUT_DIR/libhgfx.a" "$OUT_DIR/hgfx.o"
+    ar rcs "$OUT_DIR/libhgfx.a" "$OUT_DIR/hgfx.o" "$OUT_DIR/obj/hgfx_metal_validation.o"
 
     echo "--- FFI-3 Mach-O Audit ($OUT_DIR/libhgfx.a) ---"
-    EXPORTS="$(nm -g -j --defined-only "$OUT_DIR/hgfx.o" | sort -u)"
+    EXPORTS="$( { nm -g -j --defined-only "$OUT_DIR/hgfx.o"; nm -g -j --defined-only "$OUT_DIR/obj/hgfx_metal_validation.o"; } | sort -u)"
     EXPORT_COUNT="$(printf '%s\n' "$EXPORTS" | grep -c '^_hgfx_' || true)"
     NON_HGFX="$(printf '%s\n' "$EXPORTS" | grep -v '^_hgfx_' || true)"
     if [ -n "$NON_HGFX" ]; then
@@ -209,12 +212,12 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 31 ]; then
-        echo "FFI-3 VIOLATION: expected 31 _hgfx_ exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 32 ]; then
+        echo "FFI-3 VIOLATION: expected 32 _hgfx_ exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi
-    if otool -l "$OUT_DIR/hgfx.o" | grep -E '__objc_classlist|__mod_init_func|__mod_term_func|LC_LINKER_OPTION' >/dev/null; then
+    if otool -l "$OUT_DIR/hgfx.o" "$OUT_DIR/obj/hgfx_metal_validation.o" | grep -E '__objc_classlist|__mod_init_func|__mod_term_func|LC_LINKER_OPTION' >/dev/null; then
         echo "FFI-3 VIOLATION: forbidden Mach-O section or load command (__objc_classlist / __mod_init_func / LC_LINKER_OPTION)"
         exit 1
     fi

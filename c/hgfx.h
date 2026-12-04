@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 31 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
+ * Exactly 32 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
  * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -53,6 +53,7 @@ enum {
     HGFX_FLAG_VALIDATION      = 1u << 2,
     HGFX_FLAG_FAIL_ON_PSO_MISS = 1u << 3,
     HGFX_FLAG_HEADLESS        = 1u << 4, /* offscreen device without WSI / window */
+    HGFX_FLAG_VALIDATION_INFO = 1u << 5, /* Vulkan validation, including INFO */
 };
 
 /* Present modes (mapped cleanly to Metal + Vulkan; no CAMetalDisplayLink per A6) */
@@ -219,6 +220,12 @@ int32_t  hgfx_set_fullscreen(void *ctx, uint32_t fullscreen);
 int32_t  hgfx_set_cursor_locked(void *ctx, uint32_t locked);
 int32_t  hgfx_get_surface_info(void *ctx, uint32_t *out_u32, uint64_t out_len);
 /* out_u32: [pixel_w, pixel_h, scale_x120, refresh_mhz, backend_id(1=Metal,2=Vk,3=WebGPU), caps_bits] */
+
+/* Read four u64s: errors, warnings, info, info_enabled (0 or 1).
+ * Counters are independent cumulative reads modulo 2^64 from messenger creation
+ * until context release. Returns HGFX_ERR_UNSUPPORTED if no messenger is active.
+ * On failure no output is written. See README.md for capture and lifetime details. */
+int32_t hgfx_validation_counts(void *ctx, uint64_t *out, uint64_t out_len);
 
 /* --- 2. Raw Input & Events (Zero Callbacks, Lock-Free Atomic Accumulation) --- */
 int32_t  hgfx_poll_input(
