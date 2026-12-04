@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hgfx WebGPU replay</title>
+<script type="module">
+import { replay } from './replay.js';
+import { invalidTable } from './invalid.js';
+async function text(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.text();
+}
+window.hgfxReplay = async (traceUrl, wgslDir, variant) => {
+  const trace = (await text(traceUrl)).split('\n').filter(Boolean).map(l => JSON.parse(l));
+  const manifest = JSON.parse(await text(`${wgslDir}/manifest.json`));
+  const sources = {};
+  for (const rec of Object.values(manifest.entries)) sources[rec.file] = await text(`${wgslDir}/${rec.file}`);
+  return replay(trace, { manifest, sources }, variant);
+};
+window.hgfxInvalid = async wgslDir => {
+  const manifest = JSON.parse(await text(`${wgslDir}/manifest.json`));
+  const sources = {};
+  for (const rec of Object.values(manifest.entries)) sources[rec.file] = await text(`${wgslDir}/${rec.file}`);
+  return invalidTable({ manifest, sources });
+};
+window.hgfxReady = true;
+</script>

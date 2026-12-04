@@ -118,6 +118,43 @@ jobs:
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
             ./build/test_vulkan_smoke shaders/out "$RUNNER_TEMP/gfx/ui"
 
+      - name: Install LLVM 21 for the WebAssembly command decoder
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update && sudo apt-get install -y clang-21 lld-21
+
+      - name: Rebuild the WebAssembly command decoder and check the committed module reproduces
+        run: |
+          web/build_wasm.sh /usr/lib/llvm-21/bin/clang
+          git diff --exit-code -- web/hgfx_cmd.wasm
+
+      - name: Install Chrome for Testing 158.0.8127.88
+        run: |
+          v=158.0.8127.88
+          base=https://storage.googleapis.com/chrome-for-testing-public/$v/linux64
+          mkdir -p "$RUNNER_TEMP/cft" && cd "$RUNNER_TEMP/cft"
+          curl -fLsSO "$base/chrome-linux64.zip"
+          curl -fLsSO "$base/chromedriver-linux64.zip"
+          sha256sum chrome-linux64.zip chromedriver-linux64.zip
+          unzip -q chrome-linux64.zip && unzip -q chromedriver-linux64.zip
+          # Chrome's sandbox needs unprivileged user namespaces, which Ubuntu 24.04 restricts.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Replay the smoke suite through the WebGPU backend in Chrome (docs/webgpu.md#qualification)
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: |
+          mkdir -p build/web
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -D_POSIX_C_SOURCE=200809L \
+            -D_DEFAULT_SOURCE -Ic -Itests/c -include tests/c/hgfx_trace.h tests/c/test_vulkan_smoke.c build/hgfx_combined.o \
+            -lvulkan -lwayland-client -lxkbcommon -lm -lpthread \
+            -o build/test_vulkan_smoke_trace
+          HGFX_TRACE=build/web/vulkan_smoke.jsonl HGFX_TRACE_SHADERS=shaders/out \
+            ./build/test_vulkan_smoke_trace shaders/out "$RUNNER_TEMP/gfx/ui"
+          python3 tests/web/run_replay.py "$RUNNER_TEMP/cft/chrome-linux64/chrome" \
+            "$RUNNER_TEMP/cft/chromedriver-linux64/chromedriver" build/web/vulkan_smoke.jsonl
+
       - name: Verify multi-frame Wayland swapchain and indirect draw under Vulkan SyncVal
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L \

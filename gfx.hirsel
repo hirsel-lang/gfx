@@ -56,6 +56,8 @@ pub const BACKEND_METAL: u32 = 1
 
 pub const BACKEND_VULKAN: u32 = 2
 
+pub const BACKEND_WEBGPU: u32 = 3
+
 // Capability bits
 pub const CAP_PRESENT_TIMING: u32 = 1
 

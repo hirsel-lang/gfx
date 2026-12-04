@@ -7,3 +7,4 @@ build/
 *.hpack
 .hirsel/
 .hirsel-core/
+__pycache__/

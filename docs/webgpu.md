@@ -74,3 +74,132 @@ is a sampled texture that is also depth or multisampled. Each
 slot keeps its texture until the texture is destroyed. During a render
 pass, a placeholder texture fills the slot of any texture that pass writes
 as an attachment, so a pass cannot sample its own attachment.
+
+## Host library
+
+`web/hgfx_webgpu.js` is an ES module with the `hgfx_*` API as methods on
+a context. Its constants have the values in `c/hgfx.h`.
+`hgfx.create({canvas | width, height, flags})` returns the context or
+throws an `Error` whose `code` is the native status. `surfaceInfo` reports
+`HGFX_BACKEND_WEBGPU` (3).
+
+Calls that block natively return promises: `create`,
+`createComputePipeline`, `createGraphicsPipeline`, `frameBegin`, `waitIdle`
+and `download`. `tryFrameBegin` never waits. Every other call returns the
+native status code, or a handle or `null`, and `ctx.lastError` names the
+reason for the most recent refusal. A Hirsel consumer that runs in wasm
+therefore needs an async boundary (JSPI or an async FFI) only for those
+six calls.
+
+Pipelines are created from a shader library: the `manifest.json` written
+by `shaders/build_wgsl.py` plus the WGSL sources, loaded with
+`ctx.loadShaderLibrary({manifest, sources})`. Entries are named by their
+WGSL entry function.
+
+Command bytes are decoded by `web/hgfx_cmd.wasm`, which is
+`c/hgfx_cmd.c` built for wasm32 by `web/build_wasm.sh`. Packet framing and
+argument checks are therefore the native code. CI rebuilds the module with
+LLVM 21 and checks that it matches the committed bytes. The released
+Hirsel compute clang has no WebAssembly backend, so the build uses a
+system LLVM.
+
+The adapter must expose `indirect-first-instance` and a nonzero
+`maxImmediateSize`. Without them `create` fails with
+`HGFX_ERR_UNSUPPORTED`. `HGFX_FLAG_HDR` is also refused with
+`HGFX_ERR_UNSUPPORTED`.
+
+## Refusals
+
+Where the native backend returns a code, this backend returns the same
+code: unknown buffers, pipelines and textures, a swapchain pass without
+an acquired image, a render-to-sampled barrier inside a pass, and
+`HGFX_OP_DRAW_INDEXED_INDIRECT_COUNT` (`HGFX_ERR_UNSUPPORTED`; the
+capability bit is clear). WebGPU validates more than Vulkan does, so
+these streams are refused before they reach the device:
+
+| Stream | Code |
+| --- | --- |
+| Draw outside a render pass, or a copy, fill or texture copy inside one | `HGFX_ERR_INVALID_CMD` |
+| Copy, fill, index or indirect range outside its buffer | `HGFX_ERR_INVALID_CMD` |
+| Fill offset or size not a multiple of 4 | `HGFX_ERR_INVALID_CMD` |
+| Texture copy from a texture without `HGFX_TEX_TRANSFER_SRC` | `HGFX_ERR_INVALID_CMD` |
+| Copy offset or size not a multiple of 4 | `HGFX_ERR_UNSUPPORTED` |
+| Render area smaller than the attachments | `HGFX_ERR_UNSUPPORTED` |
+| Texture copy row pitch or offset not a multiple of 4 | `HGFX_ERR_UNSUPPORTED` |
+| Viewport outside the render target, or depth range outside 0 <= min <= max <= 1 | `HGFX_ERR_UNSUPPORTED` |
+| Depth bias constant that is not an integer | `HGFX_ERR_UNSUPPORTED` |
+| Camera latch offset not a multiple of 4 | `HGFX_ERR_UNSUPPORTED` |
+
+WebGPU writes whole 4-byte words, so an upload whose offset is not a
+multiple of 4 is refused with `HGFX_ERR_UNSUPPORTED`. So is an upload whose
+length is not a multiple of 4, unless it ends at the buffer end. That
+last word is padded into the allocation slack.
+
+A refused stream leaves the frame active and unencoded, as it does
+natively.
+
+`DISPATCH_INDIRECT` cannot read arguments from the arena while the arena
+is bound to the same compute pass. The encoder therefore copies the 12
+argument bytes to a per-frame ring buffer first. A copy within one buffer
+goes through a scratch buffer. A pipeline that uses dynamic cull or depth
+bias gets a variant per state, created synchronously the first time a
+frame uses it.
+
+## Frames, canvas and loss
+
+A canvas context sizes its drawable from a `ResizeObserver`
+(`devicePixelContentBoxSize`), or from `ctx.resize(w, h)`. After a size
+change, `tryFrameBegin` returns `HGFX_STATUS_RECREATE` and leaves the
+surface as it was. `frameBegin` applies the new size and returns
+`HGFX_STATUS_RESIZED`, and the next begin acquires an image of the new
+size. A hidden document returns `HGFX_STATUS_OCCLUDED`. `tryFrameBegin`
+returns `HGFX_STATUS_BUSY` while the frame slot's previous submission is
+still on the GPU. There are two frames in flight. The swapchain image is
+acquired at begin and presented when the task that submitted it ends.
+
+After the device is lost (`device.lost`, or `ctx.forceLoss()` in tests),
+every call returns `HGFX_ERR_DEVICE_LOST` or `null`. To recover, destroy
+the context and create a new one. A handle from the old context passed to
+the new one is refused with `HGFX_ERR_INVALID_ARG`.
+
+## Qualification
+
+The native smoke suite is the oracle. `tests/c/hgfx_trace.h` is
+force-included into `tests/c/test_vulkan_smoke.c`. It records every
+`hgfx_*` call as one JSON line: arguments, command bytes, the returned
+code and readback bytes. `tests/web/run_replay.py` serves the repository,
+starts Chrome for Testing through chromedriver, and replays the trace
+through `web/hgfx_webgpu.js` (`tests/web/replay.js`). It compares every
+return code, resource ID and readback with the native run. Readbacks may
+differ by 1 per channel. In a multisampled frame, up to 2% of pixels may
+differ by more, because sample positions and alpha-to-coverage dithering
+are implementation-defined.
+
+The trace is replayed three times. The plain replay comes first. In the
+second, every `DISPATCH` becomes a `DISPATCH_INDIRECT` reading the same
+counts from an indirect buffer. In the third, every push longer than 16
+bytes is split into two packets, delivered in reverse order. These two
+variants must produce the same bytes. Then `tests/web/invalid.js` runs:
+
+- the refusal table above, plus the native-equivalent codes;
+- the frame-state refusals and `HGFX_STATUS_BUSY`;
+- forced loss and recovery;
+- a canvas context that clears, resizes through the `ResizeObserver`
+  (`RECREATE`, then `RESIZED`) and renders at the new size.
+
+After each refused stream, the case re-encodes a valid stream in the same
+frame and checks its pixels. A failure therefore cannot hide behind a
+refusal that left the context broken.
+
+```sh
+cc ... -include tests/c/hgfx_trace.h tests/c/test_vulkan_smoke.c build/hgfx_combined.o ... -o build/test_vulkan_smoke_trace
+HGFX_TRACE=build/web/vulkan_smoke.jsonl HGFX_TRACE_SHADERS=shaders/out \
+    VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./build/test_vulkan_smoke_trace shaders/out UI_DIR
+python3 tests/web/run_replay.py CHROME CHROMEDRIVER build/web/vulkan_smoke.jsonl
+```
+
+On a host without a GPU, Chrome must composite through SwiftShader Vulkan
+(`--use-vulkan=swiftshader --enable-features=Vulkan --use-angle=vulkan`).
+The default GL compositor has no shared-image backing for WebGPU canvas
+textures, and the device is lost at the first present.
+`run_replay.py` passes these flags.

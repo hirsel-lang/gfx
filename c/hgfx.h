@@ -66,6 +66,7 @@ enum {
 enum {
     HGFX_BACKEND_METAL  = 1u,
     HGFX_BACKEND_VULKAN = 2u,
+    HGFX_BACKEND_WEBGPU = 3u, /* web/hgfx_webgpu.js */
 };
 
 /* Surface capability bits reported in hgfx_get_surface_info out_u32[5] */
@@ -216,7 +217,7 @@ int32_t  hgfx_set_present_mode(void *ctx, uint32_t mode);
 int32_t  hgfx_set_fullscreen(void *ctx, uint32_t fullscreen);
 int32_t  hgfx_set_cursor_locked(void *ctx, uint32_t locked);
 int32_t  hgfx_get_surface_info(void *ctx, uint32_t *out_u32, uint64_t out_len);
-/* out_u32: [pixel_w, pixel_h, scale_x120, refresh_mhz, backend_id(1=Metal,2=Vk), caps_bits] */
+/* out_u32: [pixel_w, pixel_h, scale_x120, refresh_mhz, backend_id(1=Metal,2=Vk,3=WebGPU), caps_bits] */
 
 /* --- 2. Raw Input & Events (Zero Callbacks, Lock-Free Atomic Accumulation) --- */
 int32_t  hgfx_poll_input(
