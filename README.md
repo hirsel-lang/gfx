@@ -127,11 +127,16 @@ Each record carries its epoch and flags, even when overflow drops the boundary
 record. The legacy input and accumulated delta calls retain their behavior.
 
 Wayland records the compositor's relative time in nanoseconds and extends
-button time across the 32-bit millisecond wrap. Cocoa records captured GCMouse
-motion and buttons on one serial handler queue, stamped when delivered.
-Outside raw capture, Cocoa uses ordered NSEvent motion and button timestamps.
-Treat timestamps as local to the source and epoch. The raw flag distinguishes
-unaccelerated samples from AppKit deltas.
+button time across the 32-bit millisecond wrap. A compositor can use different
+clock origins for relative motion and button events within one capture epoch.
+Process samples in delivery order. Compare timestamps only when you have
+established a shared clock, and use your current input boundary to date events
+with an unknown clock relationship.
+
+Cocoa records captured GCMouse motion and buttons on one serial handler queue,
+stamped when delivered. Outside raw capture, Cocoa uses ordered NSEvent motion
+and button timestamps. The raw flag distinguishes unaccelerated samples from
+AppKit deltas.
 
 ### Frame availability
 
