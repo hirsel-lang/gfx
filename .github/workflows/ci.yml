@@ -166,6 +166,16 @@ jobs:
       - name: Build libhgfx.a and audit FFI-3 Mach-O rules
         run: ./build.sh
 
+      - name: Verify Cocoa ordered pointer callbacks
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+            -fno-objc-arc -fno-objc-msgsend-selector-stubs \
+            -Ic -Itests/c tests/c/test_cocoa_ordered_pointer.m \
+            -framework QuartzCore -framework Cocoa -framework GameController \
+            -framework CoreGraphics -framework Foundation \
+            -lm -o build/test_cocoa_ordered_pointer
+          ./build/test_cocoa_ordered_pointer
+
       - name: Compile, link, and run Darwin Metal smoke and lifecycle tests
         run: |
           clang -std=c11 -O2 -fno-objc-arc -fno-objc-msgsend-selector-stubs \

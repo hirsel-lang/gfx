@@ -320,14 +320,14 @@ HgfxWindow *hgfx_win_create(
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         w->mouse_connect_obs = [[nc addObserverForName:GCMouseDidConnectNotification
                                                 object:nil
-                                                 queue:nil
+                                                 queue:[NSOperationQueue mainQueue]
                                             usingBlock:^(NSNotification *n) {
             GCMouse *m = (GCMouse *)[n object];
             if (m) attach_gcmouse(w, m);
         }] retain];
         w->mouse_disconnect_obs = [[nc addObserverForName:GCMouseDidDisconnectNotification
                                                    object:nil
-                                                    queue:nil
+                                                    queue:[NSOperationQueue mainQueue]
                                                usingBlock:^(NSNotification *n) {
             GCMouse *m = (GCMouse *)[n object];
             if (m && m == w->active_mouse) {
