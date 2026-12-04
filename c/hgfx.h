@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 30 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
+ * Exactly 31 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
  * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -36,6 +36,8 @@ enum {
     HGFX_OK                 =  0,
     HGFX_STATUS_OCCLUDED    =  1,  /* macOS window occluded or Wayland 0x0; skip frame */
     HGFX_STATUS_RESIZED     =  2,  /* swapchain resized; Hirsel rebuilds offscreen attachments */
+    HGFX_STATUS_BUSY        =  3,  /* try-begin: slot or image unavailable */
+    HGFX_STATUS_RECREATE    =  4,  /* try-begin: use frame_begin to recreate */
     HGFX_ERR_DEVICE_LOST    = -1,
     HGFX_ERR_PSO_CACHE_MISS = -2,  /* strict CI FailOnBinaryArchiveMiss */
     HGFX_ERR_INVALID_CMD    = -3,
@@ -261,6 +263,7 @@ int32_t      hgfx_upload_texture_u8(void *ctx, void *dst, uint32_t mip, uint32_t
 
 /* --- 5. Frame Loop, Single-Loan Command Stream & Late-Latching --- */
 int32_t  hgfx_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len);
+int32_t  hgfx_try_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len);
 /* timing_out: [frame_id, now_ns, target_present_ns, last_on_glass_ns, last_gpu_ns, refresh_period_ns, flags] */
 
 int32_t  hgfx_frame_encode(void *ctx, const uint8_t *cmd_bytes, uint64_t cmd_len);

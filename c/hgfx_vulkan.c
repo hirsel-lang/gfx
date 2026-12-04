@@ -234,6 +234,7 @@ struct HgfxContext {
     uint32_t         acquired_image_idx;
     int              has_acquired_image;
     int              swapchain_needs_recreate;
+    int              swapchain_pending_resize;
 
     /* Per frame-in-flight command pools & timeline semaphore */
     VkCommandPool    cmd_pools[HGFX_FRAMES_IN_FLIGHT];
@@ -2021,27 +2022,35 @@ int32_t hgfx_upload_texture_u8(
     return HGFX_OK;
 }
 
-int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing_len) {
-    HgfxContext *ctx = ctx_handle;
+static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timing_len,
+                           int try_only) {
     if (!ctx || ctx->frame_active) return HGFX_ERR_INVALID_ARG;
 
     if (ctx->window) {
         int occluded = 0, resized = 0;
         uint32_t pw = 0, ph = 0;
         hgfx_win_get_info(ctx->window, &pw, &ph, NULL, NULL, &occluded, &resized);
+        if (resized) {
+            ctx->swapchain_needs_recreate = 1;
+            ctx->swapchain_pending_resize = 1;
+        }
         if (occluded) return HGFX_STATUS_OCCLUDED;
-        if (resized || ctx->swapchain_needs_recreate) {
+        if (ctx->swapchain_needs_recreate) {
+            if (try_only) return HGFX_STATUS_RECREATE;
             hgfx_wait_idle(ctx);
             int32_t rc = create_swapchain(ctx, pw, ph);
             if (rc != HGFX_OK) return rc;
-            if (resized) return HGFX_STATUS_RESIZED;
+            if (ctx->swapchain_pending_resize) {
+                ctx->swapchain_pending_resize = 0;
+                return HGFX_STATUS_RESIZED;
+            }
         }
     }
 
     /* A6 Empty-Queue Pacer: delay before sampling input so GPU queue drains */
     uint64_t now = hgfx_mono_ns();
     uint64_t delay_ns = hgfx_pacer_compute_delay_ns(&ctx->pacer, now, ctx->present_mode, ctx->headless);
-    if (delay_ns > 0) {
+    if (!try_only && delay_ns > 0) {
         hgfx_sleep_ns(delay_ns);
         now = hgfx_mono_ns();
     }
@@ -2055,7 +2064,10 @@ int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing
         wi.semaphoreCount = 1;
         wi.pSemaphores    = &ctx->timeline_sem;
         wi.pValues        = &wait_val;
-        ctx->fn.vkWaitSemaphores(ctx->device, &wi, UINT64_MAX);
+        VkResult wr = ctx->fn.vkWaitSemaphores(ctx->device, &wi, try_only ? 0u : UINT64_MAX);
+        if (wr == VK_TIMEOUT) return HGFX_STATUS_BUSY;
+        if (wr != VK_SUCCESS) return HGFX_ERR_DEVICE_LOST;
+        ctx->frame_slot_values[slot] = 0;
         uint64_t done_ns = hgfx_mono_ns();
         hgfx_pacer_record_completion(&ctx->pacer, ctx->frame_submit_ns[slot], done_ns);
         now = done_ns;
@@ -2092,8 +2104,12 @@ int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing
     if (!ctx->headless && ctx->swapchain) {
         uint32_t img_idx = 0;
         VkResult ar = ctx->fn.vkAcquireNextImageKHR(
-            ctx->device, ctx->swapchain, UINT64_MAX, ctx->acquire_sems[slot], VK_NULL_HANDLE, &img_idx);
+            ctx->device, ctx->swapchain, try_only ? 0u : UINT64_MAX, ctx->acquire_sems[slot],
+            VK_NULL_HANDLE, &img_idx);
+        if (ar == VK_NOT_READY || ar == VK_TIMEOUT) return HGFX_STATUS_BUSY;
         if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
+            ctx->swapchain_needs_recreate = 1;
+            if (try_only) return HGFX_STATUS_RECREATE;
             hgfx_wait_idle(ctx);
             int32_t rc = create_swapchain(ctx, ctx->swapchain_w, ctx->swapchain_h);
             if (rc != HGFX_OK) return rc;
@@ -2125,6 +2141,14 @@ int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing
         timing_out[6] = ctx->caps_bits;
     }
     return HGFX_OK;
+}
+
+int32_t hgfx_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len) {
+    return frame_begin(ctx, timing_out, timing_len, 0);
+}
+
+int32_t hgfx_try_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len) {
+    return frame_begin(ctx, timing_out, timing_len, 1);
 }
 
 static VkAttachmentLoadOp to_load_op(uint32_t op) {
@@ -2787,6 +2811,7 @@ int32_t hgfx_frame_latch_and_submit(
         }
     }
 
+    ctx->has_acquired_image = 0;
     ctx->frame_active  = 0;
     ctx->frame_encoded = 0;
     return rc;

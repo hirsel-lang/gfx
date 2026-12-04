@@ -83,6 +83,9 @@ pub fn upload_texture_u8(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle
 pub fn frame_begin(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut timing_out: List[
     u64]) -> i32 waits
 
+pub fn try_frame_begin(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle],
+    mut timing_out: List[u64]) -> i32 waits
+
 pub fn frame_encode(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], cmd_bytes: Bytes) ->
     i32 waits
 

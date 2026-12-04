@@ -40,7 +40,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
-                    sha256: "eafaafa483a4d09f802050e741f89c9a1829e2bec4e45a9c38b6f397ba75419f",
+                    sha256: "597cb13de485f66225d87c3c15876d1564947ce8fa07a10fce75fa6c06673dd2",
                     system: Some(["vulkan", "wayland-client", "xkbcommon"]),
                 ),
             ],

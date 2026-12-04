@@ -17,6 +17,10 @@ pub const STATUS_OCCLUDED: i32 = 1
 
 pub const STATUS_RESIZED: i32 = 2
 
+const STATUS_BUSY: i32 = 3
+
+const STATUS_RECREATE: i32 = 4
+
 pub const ERR_DEVICE_LOST: i32 = -1
 
 pub const ERR_PSO_CACHE_MISS: i32 = -2
@@ -180,6 +184,8 @@ pub type FrameTiming {
 }
 
 pub type FrameBegin = Ready(FrameTiming) | Occluded | Resized
+
+pub type TryFrameBegin = Started(FrameBegin) | Busy | NeedsRecreate
 
 pub type RawMouse {
     dx_fp16: i64,
@@ -634,7 +640,29 @@ pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
         return Ok(Resized)
     }
     status(rc)?
-    Ok(Ready(FrameTiming(
+    Ok(Ready(frame_timing(ctx)))
+}
+
+/// Tries to start a frame without waiting on the pacer, GPU or presenter.
+/// On Busy, the caller can poll input and try again. NeedsRecreate requires
+/// a regular frame_begin to rebuild the swapchain at a suitable boundary.
+pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] waits {
+    let rc = native.try_frame_begin(ctx.f, ctx.p, mut ctx.timing_words)
+    if rc == STATUS_BUSY {
+        return Ok(Busy)
+    }
+    if rc == STATUS_RECREATE {
+        return Ok(NeedsRecreate)
+    }
+    if rc == STATUS_OCCLUDED {
+        return Ok(Started(Occluded))
+    }
+    status(rc)?
+    Ok(Started(Ready(frame_timing(ctx))))
+}
+
+fn frame_timing(ctx: Context) -> FrameTiming {
+    FrameTiming(
         frame_id: ctx.timing_words[0],
         now_ns: ctx.timing_words[1],
         target_present_ns: ctx.timing_words[2],
@@ -642,7 +670,7 @@ pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
         last_gpu_ns: ctx.timing_words[4],
         refresh_period_ns: ctx.timing_words[5],
         flags: ctx.timing_words[6],
-    )))
+    )
 }
 
 pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {

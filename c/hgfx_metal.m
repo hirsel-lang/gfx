@@ -89,12 +89,16 @@ struct HgfxContext {
     HgfxWindow          *window;
     CAMetalLayer        *layer;
     id<CAMetalDrawable>  current_drawable;
+    dispatch_queue_t    drawable_queue;
+    dispatch_semaphore_t drawable_ready;
+    id<CAMetalDrawable>  staged_drawable;
+    int                 drawable_pending;
     id<MTLCommandBuffer> current_cmd;
 
     dispatch_semaphore_t in_flight_sem;
     _Atomic uint64_t     last_gpu_complete_ns;
     _Atomic uint64_t     last_gpu_submit_ns;
-    _Atomic uint64_t     last_presented_ns;
+    NSMutableData       *presentation_stamp;
 
     int                  headless;
     uint32_t             create_flags;
@@ -233,6 +237,12 @@ void *hgfx_create(
         ctx->next_tex_slot = 1u;
         ctx->next_pso_slot = 1u;
         ctx->in_flight_sem = dispatch_semaphore_create(HGFX_FRAMES_IN_FLIGHT);
+        ctx->presentation_stamp = [[NSMutableData alloc] initWithLength:sizeof(_Atomic uint64_t)];
+        if (!ctx->presentation_stamp) {
+            hgfx_destroy(ctx);
+            return NULL;
+        }
+        atomic_init((_Atomic uint64_t *)[ctx->presentation_stamp mutableBytes], 0);
         hgfx_pacer_init(&ctx->pacer, 16666667ull);
 
         ctx->caps_bits = HGFX_CAP_ALPHA_TO_COVERAGE | HGFX_CAP_MSAA_4X;
@@ -282,6 +292,13 @@ void *hgfx_create(
             ctx->layer.device = dev;
             ctx->layer.pixelFormat = (flags & HGFX_FLAG_HDR)
                 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm_sRGB;
+            ctx->drawable_queue = dispatch_queue_create("ai.hirsel.gfx.drawable", DISPATCH_QUEUE_SERIAL);
+            ctx->drawable_ready = dispatch_semaphore_create(0);
+            if (!ctx->drawable_queue || !ctx->drawable_ready) {
+                hgfx_destroy(ctx);
+                return NULL;
+            }
+            ctx->layer.allowsNextDrawableTimeout = YES;
             ctx->layer.framebufferOnly = YES;
             ctx->layer.displaySyncEnabled = YES;
         }
@@ -293,6 +310,13 @@ static void hgfx_ctx_finalize(HgfxContext *ctx) {
     @autoreleasepool {
         if (ctx->queue) hgfx_wait_idle(ctx);
         end_active_encoders(ctx);
+        if (ctx->drawable_queue) {
+            dispatch_sync(ctx->drawable_queue, ^{});
+            if (ctx->staged_drawable) [ctx->staged_drawable release];
+            dispatch_release(ctx->drawable_queue);
+        }
+        if (ctx->drawable_ready) dispatch_release(ctx->drawable_ready);
+        [ctx->presentation_stamp release];
         if (ctx->current_drawable) [ctx->current_drawable release];
         if (ctx->current_cmd)      [ctx->current_cmd release];
         for (uint32_t s = 0; s < 2u; ++s) {
@@ -823,8 +847,8 @@ int32_t hgfx_upload_texture_u8(
     }
 }
 
-int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing_len) {
-    HgfxContext *ctx = ctx_handle;
+static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timing_len,
+                           int try_only) {
     if (!ctx || ctx->frame_active) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
         if (!ctx->headless && ctx->window && hgfx_win_macos_is_occluded(ctx->window)) {
@@ -837,29 +861,55 @@ int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing
         if (done_ns > ctx->pacer.last_complete_ns && sub_ns > 0) {
             hgfx_pacer_record_completion(&ctx->pacer, sub_ns, done_ns);
         }
-        ctx->pacer.last_on_glass_ns = atomic_load_explicit(&ctx->last_presented_ns, memory_order_acquire);
+        _Atomic uint64_t *stamp = [ctx->presentation_stamp mutableBytes];
+        ctx->pacer.last_on_glass_ns = atomic_load_explicit(stamp, memory_order_acquire);
 
         uint64_t now = hgfx_mono_ns();
         uint64_t delay_ns = hgfx_pacer_compute_delay_ns(&ctx->pacer, now, ctx->present_mode, ctx->headless);
-        if (delay_ns > 0) {
+        if (!try_only && delay_ns > 0) {
             hgfx_sleep_ns(delay_ns);
             now = hgfx_mono_ns();
         }
 
-        dispatch_semaphore_wait(ctx->in_flight_sem, DISPATCH_TIME_FOREVER);
+        dispatch_time_t deadline = try_only ? DISPATCH_TIME_NOW : DISPATCH_TIME_FOREVER;
+        if (dispatch_semaphore_wait(ctx->in_flight_sem, deadline) != 0)
+            return HGFX_STATUS_BUSY;
 
         if (ctx->current_drawable) {
             [ctx->current_drawable release];
             ctx->current_drawable = nil;
         }
         if (!ctx->headless && ctx->layer) {
-            /* A6: present with nextDrawable (zero CAMetalDisplayLink) */
-            id<CAMetalDrawable> drawable = [ctx->layer nextDrawable];
-            if (!drawable) {
-                dispatch_semaphore_signal(ctx->in_flight_sem);
-                return HGFX_STATUS_OCCLUDED;
+            if (try_only && !ctx->drawable_pending) {
+                ctx->drawable_pending = 1;
+                dispatch_async(ctx->drawable_queue, ^{
+                    @autoreleasepool {
+                        ctx->staged_drawable = [[ctx->layer nextDrawable] retain];
+                        dispatch_semaphore_signal(ctx->drawable_ready);
+                    }
+                });
             }
-            ctx->current_drawable = [drawable retain];
+            if (ctx->drawable_pending) {
+                if (dispatch_semaphore_wait(ctx->drawable_ready, deadline) != 0) {
+                    dispatch_semaphore_signal(ctx->in_flight_sem);
+                    return HGFX_STATUS_BUSY;
+                }
+                ctx->drawable_pending = 0;
+                ctx->current_drawable = ctx->staged_drawable;
+                ctx->staged_drawable = nil;
+                CGSize size = ctx->layer.drawableSize;
+                id<MTLTexture> tex = ctx->current_drawable.texture;
+                if (tex && (tex.width != (NSUInteger)size.width || tex.height != (NSUInteger)size.height)) {
+                    [ctx->current_drawable release];
+                    ctx->current_drawable = nil;
+                }
+            }
+            if (!ctx->current_drawable && !try_only)
+                ctx->current_drawable = [[ctx->layer nextDrawable] retain];
+            if (!ctx->current_drawable) {
+                dispatch_semaphore_signal(ctx->in_flight_sem);
+                return try_only ? HGFX_STATUS_BUSY : HGFX_STATUS_OCCLUDED;
+            }
         }
 
         ctx->frame_active   = 1;
@@ -878,6 +928,14 @@ int32_t hgfx_frame_begin(void *ctx_handle, uint64_t *timing_out, uint64_t timing
         }
         return HGFX_OK;
     }
+}
+
+int32_t hgfx_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len) {
+    return frame_begin(ctx, timing_out, timing_len, 0);
+}
+
+int32_t hgfx_try_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len) {
+    return frame_begin(ctx, timing_out, timing_len, 1);
 }
 
 static MTLLoadAction to_mtl_load(uint32_t op) {
@@ -1251,10 +1309,13 @@ int32_t hgfx_frame_latch_and_submit(
         }];
 
         if (ctx->current_drawable) {
-            _Atomic uint64_t *pres_ptr = &ctx->last_presented_ns;
+            /* The drawable can finish presenting after the context's GPU
+             * queue drains. Its copied block owns the timestamp storage. */
+            NSMutableData *presentation_stamp = ctx->presentation_stamp;
             [ctx->current_drawable addPresentedHandler:^(id<MTLDrawable> d) {
                 (void)d;
-                atomic_store_explicit(pres_ptr, hgfx_mono_ns(), memory_order_release);
+                _Atomic uint64_t *stamp = [presentation_stamp mutableBytes];
+                atomic_store_explicit(stamp, hgfx_mono_ns(), memory_order_release);
             }];
             int live_resize = ctx->window ? hgfx_win_macos_in_live_resize(ctx->window) : 0;
             if (ctx->layer) ctx->layer.presentsWithTransaction = live_resize ? YES : NO;

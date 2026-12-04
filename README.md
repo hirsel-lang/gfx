@@ -132,3 +132,12 @@ motion and buttons on one serial handler queue, stamped when delivered.
 Outside raw capture, Cocoa uses ordered NSEvent motion and button timestamps.
 Treat timestamps as local to the source and epoch. The raw flag distinguishes
 unaccelerated samples from AppKit deltas.
+
+### Frame availability
+
+Use `try_frame_begin` when input must keep moving under rendering pressure.
+`Busy` leaves the context ready to poll input and try again. A Vulkan
+`NeedsRecreate` means a regular `frame_begin` must perform swapchain
+recreation, which may wait for the device. Metal acquires at most one drawable
+on a serial queue. Only a ready frame owns a slot and drawable on the
+window thread. Finish that frame with the usual encode and submit calls.
