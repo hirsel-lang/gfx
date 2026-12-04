@@ -142,8 +142,6 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Replay the smoke suite through the WebGPU backend in Chrome (docs/webgpu.md#qualification)
-        env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
         run: |
           mkdir -p build/web
           cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -D_POSIX_C_SOURCE=200809L \
@@ -151,7 +149,7 @@ jobs:
             -lvulkan -lwayland-client -lxkbcommon -lm -lpthread \
             -o build/test_vulkan_smoke_trace
           HGFX_TRACE=build/web/vulkan_smoke.jsonl HGFX_TRACE_SHADERS=shaders/out \
-            ./build/test_vulkan_smoke_trace shaders/out "$RUNNER_TEMP/gfx/ui"
+            VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./build/test_vulkan_smoke_trace shaders/out "$RUNNER_TEMP/gfx/ui"
           python3 tests/web/run_replay.py "$RUNNER_TEMP/cft/chrome-linux64/chrome" \
             "$RUNNER_TEMP/cft/chromedriver-linux64/chromedriver" build/web/vulkan_smoke.jsonl
 
@@ -170,6 +168,22 @@ jobs:
       - name: Verify render-to-sampled and viewport depth bands under Vulkan validation
         run: |
           ./tests/c/render-targets.sh
+
+      - name: Replay render-to-sampled and depth bands through the WebGPU backend in Chrome
+        run: |
+          python3 shaders/build_wgsl.py --out build/web/rt_wgsl --source tests/c \
+            --entry render_targets_vs=render_targets.slang:vertex:vs_render_targets \
+            --entry fill_target_fs=render_targets.slang:fragment:fs_fill_target \
+            --entry read_target_fs=render_targets.slang:fragment:fs_read_target
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -D_POSIX_C_SOURCE=200809L \
+            -D_DEFAULT_SOURCE -Ic -Itests/c -include tests/c/hgfx_trace.h tests/c/test_render_targets.c build/hgfx_combined.o \
+            -lvulkan -lwayland-client -lxkbcommon -lm -lpthread \
+            -o build/test_render_targets_trace
+          HGFX_TRACE=build/web/render_targets.jsonl HGFX_TRACE_SHADERS=build \
+            VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./build/test_render_targets_trace build
+          python3 tests/web/run_replay.py "$RUNNER_TEMP/cft/chrome-linux64/chrome" \
+            "$RUNNER_TEMP/cft/chromedriver-linux64/chromedriver" build/web/render_targets.jsonl \
+            --wgsl build/web/rt_wgsl --refused "R32_FLOAT is not resolvable" --no-table
 
       - name: Run Linux Vulkan context-vs-child lifecycle test under ASan
         run: |

@@ -9,12 +9,12 @@ async function text(url) {
   if (!r.ok) throw new Error(`${url}: ${r.status}`);
   return r.text();
 }
-window.hgfxReplay = async (traceUrl, wgslDir, variant) => {
+window.hgfxReplay = async (traceUrl, wgslDir, variant, refusals) => {
   const trace = (await text(traceUrl)).split('\n').filter(Boolean).map(l => JSON.parse(l));
   const manifest = JSON.parse(await text(`${wgslDir}/manifest.json`));
   const sources = {};
   for (const rec of Object.values(manifest.entries)) sources[rec.file] = await text(`${wgslDir}/${rec.file}`);
-  return replay(trace, { manifest, sources }, variant);
+  return replay(trace, { manifest, sources }, variant, refusals);
 };
 window.hgfxInvalid = async wgslDir => {
   const manifest = JSON.parse(await text(`${wgslDir}/manifest.json`));

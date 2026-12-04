@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Replay a native Gfx call trace in Chrome's WebGPU and compare with the native run.
 
-usage: run_replay.py CHROME CHROMEDRIVER TRACE.jsonl [WGSL_DIR]
+usage: run_replay.py CHROME CHROMEDRIVER TRACE.jsonl [--wgsl DIR] [--refused TEXT]... [--no-table]
+
+--refused names a documented WebGPU refusal (docs/webgpu.md#refusals) the
+trace must hit where native succeeded; see replay() in tests/web/replay.js.
+--no-table skips the invalid-input table (run it once per CI job).
 
 Serves the repository over loopback, drives Chrome through chromedriver's
 WebDriver protocol, runs tests/web/replay.html and exits nonzero on any
 difference. Standard library only.
 """
+import argparse
 import functools
 import http.server
 import json
@@ -60,11 +65,15 @@ def wd(base, method, path, body=None, timeout=600):
 
 
 def main():
-    if len(sys.argv) not in (4, 5):
-        print(__doc__, file=sys.stderr)
-        return 2
-    chrome, driver, trace = sys.argv[1:4]
-    wgsl = sys.argv[4] if len(sys.argv) == 5 else os.path.join(ROOT, "shaders/out/wgsl")
+    ap = argparse.ArgumentParser(usage=__doc__)
+    ap.add_argument("chrome")
+    ap.add_argument("driver")
+    ap.add_argument("trace")
+    ap.add_argument("--wgsl", default=os.path.join(ROOT, "shaders/out/wgsl"))
+    ap.add_argument("--refused", action="append", default=[])
+    ap.add_argument("--no-table", action="store_true")
+    a = ap.parse_args()
+    chrome, driver, trace, wgsl = a.chrome, a.driver, a.trace, a.wgsl
     Handler.trace = os.path.abspath(trace)
     http_port = free_port()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", http_port), functools.partial(Handler, directory=ROOT))
@@ -101,10 +110,10 @@ def main():
         for variant in VARIANTS:
             results[variant] = wd(base, "POST", s + "/execute/async", {"script": """
                 const done = arguments[arguments.length - 1];
-                window.hgfxReplay('/trace.jsonl', arguments[0], arguments[1]).then(done,
+                window.hgfxReplay('/trace.jsonl', arguments[0], arguments[1], arguments[2]).then(done,
                     e => done({ failures: [{ op: 'exception', why: String(e && e.stack || e) }], log: [] }));
-            """, "args": [wgsl_url, variant]})
-        table = wd(base, "POST", s + "/execute/async", {"script": """
+            """, "args": [wgsl_url, variant, a.refused]})
+        table = [] if a.no_table else wd(base, "POST", s + "/execute/async", {"script": """
             const done = arguments[arguments.length - 1];
             window.hgfxInvalid(arguments[0]).then(done,
                 e => done([{ name: 'exception', ok: false, got: String(e && e.stack || e), want: '', why: '' }]));
@@ -120,14 +129,18 @@ def main():
         server.shutdown()
     failed = 0
     for variant, result in results.items():
-        print(f"variant {variant or 'as-traced'}:")
+        print(f"variant {variant or 'as-traced'}: adapter {json.dumps(result.get('adapter'))}")
         for r in result["log"]:
+            if "refused" in r or "skipped" in r:
+                print(f"  line {r['line']:>3} {r['op']}: {r.get('refused') and 'refused: ' + r['refused'] or 'skipped: ' + r['skipped']}")
+                continue
             print(f"  line {r['line']:>3} {r['op']}{' msaa' if r['msaa'] else ''}: "
                   f"{r['over']}/{r['pixels']} px over 1 (allowed {r['allowed']}), worst {r['worst']}")
         for f in result["failures"]:
             print(f"  FAIL line {f.get('line', '-')} {f['op']}: {f['why']}")
         failed += len(result["failures"])
-    print("invalid-input table:")
+    if not a.no_table:
+        print("invalid-input table:")
     for t in table:
         if not t["ok"]:
             failed += 1

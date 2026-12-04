@@ -85,11 +85,12 @@ throws an `Error` whose `code` is the native status. `surfaceInfo` reports
 
 Calls that block natively return promises: `create`,
 `createComputePipeline`, `createGraphicsPipeline`, `frameBegin`, `waitIdle`
-and `download`. `tryFrameBegin` never waits. Every other call returns the
+and `download`. So does `loadShaderLibrary`, which has no native
+counterpart. `tryFrameBegin` never waits. Every other call returns the
 native status code, or a handle or `null`, and `ctx.lastError` names the
 reason for the most recent refusal. A Hirsel consumer that runs in wasm
 therefore needs an async boundary (JSPI or an async FFI) only for those
-six calls.
+seven calls.
 
 Pipelines are created from a shader library: the `manifest.json` written
 by `shaders/build_wgsl.py` plus the WGSL sources, loaded with
@@ -125,6 +126,7 @@ these streams are refused before they reach the device:
 | Texture copy from a texture without `HGFX_TEX_TRANSFER_SRC` | `HGFX_ERR_INVALID_CMD` |
 | Copy offset or size not a multiple of 4 | `HGFX_ERR_UNSUPPORTED` |
 | Render area smaller than the attachments | `HGFX_ERR_UNSUPPORTED` |
+| Resolve of an `HGFX_FORMAT_R32_FLOAT` attachment (WebGPU cannot resolve `r32float`) | `HGFX_ERR_UNSUPPORTED` |
 | Texture copy row pitch or offset not a multiple of 4 | `HGFX_ERR_UNSUPPORTED` |
 | Viewport outside the render target, or depth range outside 0 <= min <= max <= 1 | `HGFX_ERR_UNSUPPORTED` |
 | Depth bias constant that is not an integer | `HGFX_ERR_UNSUPPORTED` |
@@ -175,7 +177,11 @@ differ by 1 per channel. In a multisampled frame, up to 2% of pixels may
 differ by more, because sample positions and alpha-to-coverage dithering
 are implementation-defined.
 
-The trace is replayed three times. The plain replay comes first. In the
+CI replays two traces: the smoke suite, and `tests/c/test_render_targets.c`
+(render-to-sampled R32F targets and viewport depth bands). The second
+trace resolves a 4× R32F target, which this backend refuses. Its replay
+names that refusal with `--refused`: the frame must be refused, and its
+readback is skipped. The smoke trace is replayed three times. The plain replay comes first. In the
 second, every `DISPATCH` becomes a `DISPATCH_INDIRECT` reading the same
 counts from an indirect buffer. In the third, every push longer than 16
 bytes is split into two packets, delivered in reverse order. These two
@@ -195,7 +201,7 @@ refusal that left the context broken.
 cc ... -include tests/c/hgfx_trace.h tests/c/test_vulkan_smoke.c build/hgfx_combined.o ... -o build/test_vulkan_smoke_trace
 HGFX_TRACE=build/web/vulkan_smoke.jsonl HGFX_TRACE_SHADERS=shaders/out \
     VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./build/test_vulkan_smoke_trace shaders/out UI_DIR
-python3 tests/web/run_replay.py CHROME CHROMEDRIVER build/web/vulkan_smoke.jsonl
+python3 tests/web/run_replay.py CHROME CHROMEDRIVER build/web/vulkan_smoke.jsonl [--wgsl DIR] [--refused TEXT] [--no-table]
 ```
 
 On a host without a GPU, Chrome must composite through SwiftShader Vulkan

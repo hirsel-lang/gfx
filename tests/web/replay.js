@@ -72,12 +72,18 @@ function rewrite(variant, cmd, ctx) {
   return out;
 }
 
-export async function replay(trace, library, variant = null) {
+// `refusals` lists lastError texts of documented WebGPU refusals
+// (docs/webgpu.md#refusals) that this trace is expected to hit where native
+// returned OK. Such a frame is closed with an empty stream and its readbacks
+// are skipped. Each listed refusal must occur.
+export async function replay(trace, library, variant = null, refusals = []) {
   const handles = [null];
   const log = [];
   const failures = [];
   let ctx = null;
   let msaaFrame = false;
+  let refusedFrame = false;
+  const refusedSeen = new Set();
   const fail = (i, rec, why) => failures.push({ line: i + 1, op: rec.op, why });
   for (let i = 0; i < trace.length; i++) {
     const rec = trace[i];
@@ -122,11 +128,18 @@ export async function replay(trace, library, variant = null) {
       }
       case 'upload': got = ctx.upload(h(rec.dst), rec.off, hex(rec.data)); break;
       case 'upload_texture': got = ctx.uploadTexture(h(rec.dst), rec.mip, rec.layer, hex(rec.data)); break;
-      case 'frame_begin': got = await ctx.frameBegin(new Float64Array(7)); msaaFrame = false; break;
+      case 'frame_begin': got = await ctx.frameBegin(new Float64Array(7)); msaaFrame = false; refusedFrame = false; break;
       case 'frame_encode': {
         const cmd = rewrite(variant, hex(rec.cmd), ctx);
         msaaFrame = usesMultisample(cmd, handles, ctx);
         got = ctx.frameEncode(cmd);
+        const why = got === hgfx.ERR_UNSUPPORTED && rec.ret === hgfx.OK ? refusals.find(r => ctx.lastError.includes(r)) : undefined;
+        if (why !== undefined) {
+          refusedSeen.add(why);
+          refusedFrame = true;
+          log.push({ line: i + 1, op: rec.op, refused: ctx.lastError });
+          got = ctx.frameEncode(new Uint8Array(0));
+        }
         break;
       }
       case 'latch_and_submit': {
@@ -139,7 +152,9 @@ export async function replay(trace, library, variant = null) {
       case 'readback': {
         const dst = new Uint8Array(rec.len);
         got = rec.op === 'download' ? await ctx.download(h(rec.src), rec.off, dst) : await ctx.readback(h(rec.src), rec.off, dst);
-        if (got === hgfx.OK && rec.ret === hgfx.OK) {
+        if (refusedFrame) {
+          log.push({ line: i + 1, op: rec.op, skipped: 'frame refused' });
+        } else if (got === hgfx.OK && rec.ret === hgfx.OK) {
           const c = compare(hex(rec.expect), dst, { msaa: msaaFrame });
           log.push({ line: i + 1, op: rec.op, msaa: msaaFrame, ...c });
           if (!c.ok) fail(i, rec, `readback differs: ${c.over} of ${c.pixels} pixels by >1 (allowed ${c.allowed}), worst ${c.worst}, first at ${c.firstBad}`);
@@ -153,9 +168,11 @@ export async function replay(trace, library, variant = null) {
     }
     if (got !== rec.ret) fail(i, rec, `returned ${got}, native ${rec.ret}${got !== hgfx.OK ? ': ' + ctx.lastError : ''}`);
   }
+  for (const r of refusals) if (!refusedSeen.has(r)) failures.push({ op: 'refusal', why: `expected refusal never occurred: ${r}` });
   const errors = ctx ? ctx.validationErrors.slice() : [];
   for (const e of errors) failures.push({ op: 'webgpu', why: e.split('\n')[0] });
-  return { failures, log };
+  const ai = ctx?.adapter.info;
+  return { failures, log, adapter: ai ? { vendor: ai.vendor, architecture: ai.architecture, device: ai.device, description: ai.description } : null };
 }
 
 // True when a frame renders into a multisampled target (see compare()).

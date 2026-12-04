@@ -3,7 +3,8 @@
 // contract; this file follows c/hgfx_vulkan.c call for call.
 //
 // Calls that block natively return promises here: create, the two pipeline
-// creators, frameBegin, waitIdle and download. tryFrameBegin never waits.
+// creators, frameBegin, waitIdle and download, plus loadShaderLibrary, which
+// has no native counterpart. tryFrameBegin never waits.
 // Everything else returns the native status code, or a handle / null.
 // `ctx.lastError` names the reason for the most recent refusal.
 //
@@ -1030,6 +1031,8 @@ class Encoder {
       const att = { view: t.attachView, loadOp: loadOp(cl), storeOp: cs === 0 ? 'discard' : 'store', clearValue: [r, g, b, a] };
       if (cs === 2 && resolve !== TEX_ID_NONE) {
         att.storeOp = 'discard';
+        // WebGPU has no resolve for r32float; native resolves it.
+        if (t.fmt === FORMAT_R32_FLOAT) return this.bad(ERR_UNSUPPORTED, 'R32_FLOAT is not resolvable on WebGPU');
         if (resolve === TEX_ID_SWAPCHAIN) {
           if (!this.ctx.acquired) return this.bad(ERR_INVALID_CMD, 'resolve to the swapchain without an acquired image');
           if (t.fmt !== FORMAT_BGRA8_SRGB || this.ctx.width !== t.w || this.ctx.height !== t.h) {
