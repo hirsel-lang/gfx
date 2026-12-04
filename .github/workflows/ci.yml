@@ -70,6 +70,20 @@ jobs:
             -o build/test_vulkan_validation_counts
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./build/test_vulkan_validation_counts
 
+      - name: Verify Vulkan pipeline retirement and slot reuse with work in flight
+        run: |
+          if ! VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
+            VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
+            VK_KHRONOS_VALIDATION_SYNCVAL_SUBMIT_TIME_VALIDATION=true \
+            VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+            ./build/test_vulkan_validation_counts shaders/out/voxel_cull.spv \
+            2>build/vulkan_pipeline_retirement.log; then
+            cat build/vulkan_pipeline_retirement.log >&2
+            exit 1
+          fi
+          cat build/vulkan_pipeline_retirement.log >&2
+          ! grep -F '[hgfx-vk-validation ERROR]' build/vulkan_pipeline_retirement.log
+
       - name: Test Wayland pointer and output protocols
         run: |
           mkdir -p build

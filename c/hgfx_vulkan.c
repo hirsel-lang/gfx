@@ -187,7 +187,8 @@ struct HgfxPipeline {
     HgfxContext *ctx;
     VkPipeline   pipeline;
     int          is_compute;
-    uint32_t     slot_id;
+    uint32_t     slot_id; /* zero after public destruction */
+    uint32_t     frame_mask;
 };
 
 typedef struct HgfxPendingCopy {
@@ -244,6 +245,8 @@ struct HgfxContext {
     uint64_t         timeline_value;
     uint64_t         frame_slot_values[HGFX_FRAMES_IN_FLIGHT];
     uint64_t         frame_submit_ns[HGFX_FRAMES_IN_FLIGHT];
+    HgfxPipeline    *frame_pipelines[HGFX_FRAMES_IN_FLIGHT][HGFX_MAX_PIPELINES];
+    uint32_t         frame_pipeline_counts[HGFX_FRAMES_IN_FLIGHT];
     uint32_t         frame_slot;
     int              frame_active;
     int              frame_encoded;
@@ -299,6 +302,27 @@ static inline void hgfx_ctx_retain(HgfxContext *ctx) {
 static inline void hgfx_ctx_release(HgfxContext *ctx) {
     if (atomic_fetch_sub_explicit(&ctx->refcount, 1u, memory_order_acq_rel) == 1u) {
         hgfx_ctx_finalize(ctx);
+    }
+}
+
+static void free_pipeline(HgfxContext *ctx, HgfxPipeline *pso) {
+    ctx->fn.vkDestroyPipeline(ctx->device, pso->pipeline, NULL);
+    free(pso);
+}
+
+static void release_frame_pipelines(HgfxContext *ctx, uint32_t slot) {
+    for (uint32_t i = 0; i < ctx->frame_pipeline_counts[slot]; ++i) {
+        HgfxPipeline *pso = ctx->frame_pipelines[slot][i];
+        pso->frame_mask &= ~(1u << slot);
+        if (pso->frame_mask == 0 && pso->slot_id == 0) free_pipeline(ctx, pso);
+    }
+    ctx->frame_pipeline_counts[slot] = 0;
+}
+
+static void release_completed_pipelines(HgfxContext *ctx, uint64_t completed) {
+    for (uint32_t slot = 0; slot < HGFX_FRAMES_IN_FLIGHT; ++slot) {
+        uint64_t submitted = ctx->frame_slot_values[slot];
+        if (submitted != 0 && submitted <= completed) release_frame_pipelines(ctx, slot);
     }
 }
 
@@ -1219,6 +1243,9 @@ void *hgfx_create(
 static void hgfx_ctx_finalize(HgfxContext *ctx) {
     if (ctx->device) {
         ctx->fn.vkDeviceWaitIdle(ctx->device);
+        for (uint32_t slot = 0; slot < HGFX_FRAMES_IN_FLIGHT; ++slot) {
+            release_frame_pipelines(ctx, slot);
+        }
         destroy_swapchain(ctx);
 
         if (ctx->staging_mapped) ctx->fn.vkUnmapMemory(ctx->device, ctx->staging_mem);
@@ -1258,7 +1285,7 @@ int32_t hgfx_destroy(void *ctx_handle) {
     HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_OK;
     if (ctx->device) {
-        ctx->fn.vkDeviceWaitIdle(ctx->device);
+        hgfx_wait_idle(ctx);
     }
     hgfx_ctx_release(ctx);
     return HGFX_OK;
@@ -1584,14 +1611,16 @@ int32_t hgfx_destroy_pipeline(void *pso_handle) {
     HgfxPipeline *pso = pso_handle;
     if (!pso) return HGFX_OK;
     HgfxContext *ctx = pso->ctx;
-    if (ctx && pso->slot_id < HGFX_MAX_PIPELINES) {
-        ctx->pipelines[pso->slot_id] = NULL;
+    if (pso->frame_mask != 0) {
+        uint64_t completed;
+        if (ctx->fn.vkGetSemaphoreCounterValue(ctx->device, ctx->timeline_sem, &completed) == VK_SUCCESS) {
+            release_completed_pipelines(ctx, completed);
+        }
     }
-    if (ctx && ctx->device && pso->pipeline) {
-        ctx->fn.vkDestroyPipeline(ctx->device, pso->pipeline, NULL);
-    }
-    free(pso);
-    if (ctx) hgfx_ctx_release(ctx);
+    ctx->pipelines[pso->slot_id] = NULL;
+    pso->slot_id = 0;
+    if (pso->frame_mask == 0) free_pipeline(ctx, pso);
+    hgfx_ctx_release(ctx);
     return HGFX_OK;
 }
 
@@ -2091,6 +2120,7 @@ static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timi
         VkResult wr = ctx->fn.vkWaitSemaphores(ctx->device, &wi, try_only ? 0u : UINT64_MAX);
         if (wr == VK_TIMEOUT) return HGFX_STATUS_BUSY;
         if (wr != VK_SUCCESS) return HGFX_ERR_DEVICE_LOST;
+        release_completed_pipelines(ctx, wait_val);
         ctx->frame_slot_values[slot] = 0;
         uint64_t done_ns = hgfx_mono_ns();
         hgfx_pacer_record_completion(&ctx->pacer, ctx->frame_submit_ns[slot], done_ns);
@@ -2184,6 +2214,19 @@ static VkAttachmentLoadOp to_load_op(uint32_t op) {
 static VkAttachmentStoreOp to_store_op(uint32_t op) {
     if (op == HGFX_STORE_DONT_CARE) return VK_ATTACHMENT_STORE_OP_DONT_CARE;
     return VK_ATTACHMENT_STORE_OP_STORE;
+}
+
+static void bind_pipeline(HgfxContext *ctx, VkCommandBuffer cmd, HgfxPipeline *pso,
+                          VkPipelineBindPoint bind_point) {
+    uint32_t slot = ctx->frame_slot;
+    uint32_t bit = 1u << slot;
+    if ((pso->frame_mask & bit) == 0) {
+        /* Record the object so reuse of its public ID cannot change this frame. */
+        ctx->frame_pipelines[slot][ctx->frame_pipeline_counts[slot]++] = pso;
+        pso->frame_mask |= bit;
+    }
+    ctx->fn.vkCmdBindPipeline(cmd, bind_point, pso->pipeline);
+    ctx->fn.vkCmdBindDescriptorSets(cmd, bind_point, ctx->pipe_layout, 0, 1, &ctx->desc_set, 0, NULL);
 }
 
 static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
@@ -2326,9 +2369,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (c->u.bind_pipeline.pso_id >= HGFX_MAX_PIPELINES) return HGFX_ERR_INVALID_CMD;
         HgfxPipeline *pso = ctx->pipelines[c->u.bind_pipeline.pso_id];
         if (!pso || !pso->is_compute) return HGFX_ERR_INVALID_CMD;
-        ctx->fn.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso->pipeline);
-        ctx->fn.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-            ctx->pipe_layout, 0, 1, &ctx->desc_set, 0, NULL);
+        bind_pipeline(ctx, cmd, pso, VK_PIPELINE_BIND_POINT_COMPUTE);
         return HGFX_OK;
     }
 
@@ -2336,9 +2377,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (c->u.bind_pipeline.pso_id >= HGFX_MAX_PIPELINES) return HGFX_ERR_INVALID_CMD;
         HgfxPipeline *pso = ctx->pipelines[c->u.bind_pipeline.pso_id];
         if (!pso || pso->is_compute) return HGFX_ERR_INVALID_CMD;
-        ctx->fn.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso->pipeline);
-        ctx->fn.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-            ctx->pipe_layout, 0, 1, &ctx->desc_set, 0, NULL);
+        bind_pipeline(ctx, cmd, pso, VK_PIPELINE_BIND_POINT_GRAPHICS);
         return HGFX_OK;
     }
 
@@ -2630,9 +2669,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (!pso || pso->is_compute || !ib) return HGFX_ERR_INVALID_CMD;
         if (d->decal_count == 0u) return HGFX_OK;
 
-        ctx->fn.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso->pipeline);
-        ctx->fn.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-            ctx->pipe_layout, 0, 1, &ctx->desc_set, 0, NULL);
+        bind_pipeline(ctx, cmd, pso, VK_PIPELINE_BIND_POINT_GRAPHICS);
         ctx->fn.vkCmdSetDepthBias(cmd, d->depth_bias_const, 0.0f, d->depth_bias_slope);
 
         uint32_t pc[8] = {
@@ -2659,7 +2696,11 @@ int32_t hgfx_frame_encode(void *ctx_handle, const uint8_t *cmd_bytes, uint64_t c
     uint32_t slot = ctx->frame_slot;
     VkCommandPool pool = ctx->cmd_pools[slot];
     VkCommandBuffer cmd = ctx->cmd_bufs[slot];
-    ctx->fn.vkResetCommandPool(ctx->device, pool, 0);
+    ctx->frame_encoded = 0;
+    if (ctx->fn.vkResetCommandPool(ctx->device, pool, 0) != VK_SUCCESS) {
+        return HGFX_ERR_DEVICE_LOST;
+    }
+    release_frame_pipelines(ctx, slot);
 
     VkCommandBufferBeginInfo bi;
     memset(&bi, 0, sizeof(bi));
@@ -2845,7 +2886,9 @@ int32_t hgfx_wait_idle(void *ctx_handle) {
     HgfxContext *ctx = ctx_handle;
     if (!ctx || !ctx->device) return HGFX_ERR_INVALID_ARG;
     VkResult vr = ctx->fn.vkDeviceWaitIdle(ctx->device);
-    return (vr == VK_SUCCESS) ? HGFX_OK : HGFX_ERR_DEVICE_LOST;
+    if (vr != VK_SUCCESS) return HGFX_ERR_DEVICE_LOST;
+    release_completed_pipelines(ctx, ctx->timeline_value);
+    return HGFX_OK;
 }
 
 int32_t hgfx_validation_counts(void *ctx_handle, uint64_t *out, uint64_t out_len) {
