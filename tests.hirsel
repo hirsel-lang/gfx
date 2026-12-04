@@ -240,3 +240,33 @@ fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
     }
     Ok(())
 }
+
+/// Native pointer timestamps keep their full payload and clock through the
+/// 48-byte decoder, independently of capture, focus and raw-motion flags.
+@test
+fn law_pointer_sample_clock_crosses_packed_boundary() -> Result[(), ()] {
+    let mut records: Bytes = list.with_capacity(48u64 * 32u64)
+    let raw_time: u64 = 1796367850047760000u64
+    for flags in 0u32 .. 32u32 {
+        list.put_word_le(mut records, 1u32)
+        list.put_word_le(mut records, flags)
+        list.put_word_le(mut records, 0u32)
+        list.put_word_le(mut records, 0u32)
+        list.put_word_le(mut records, 101u64)
+        list.put_word_le(mut records, raw_time - int.widen(flags))
+        list.put_word_le(mut records, -65536i64)
+        list.put_word_le(mut records, 32768i64)
+    }
+    for i in 0u64 .. 32u64 {
+        let rec = option.unwrap(gfx.read_pointer_sample(records, i))
+        assert(rec.epoch == 101u64 && rec.time_ns == raw_time - i)
+        assert(rec.dx_fp16 == -65536i64 && rec.dy_fp16 == 32768i64)
+        let expected = match i / 8u64 {
+            1u64 => gfx.WaylandRelativeClock,
+            2u64 => gfx.WaylandButtonClock,
+            _ => gfx.UnspecifiedClock,
+        }
+        assert(gfx.pointer_clock(rec) == expected)
+    }
+    Ok(())
+}

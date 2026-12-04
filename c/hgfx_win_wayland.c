@@ -95,7 +95,7 @@ struct HgfxWindow {
     int      cursor_locked;
     int      pointer_focused;
     int      pointer_capture_active;
-    uint64_t pointer_time_us;
+    uint64_t pointer_button_ms;
     uint32_t pointer_enter_serial;
 };
 
@@ -307,17 +307,19 @@ static void pointer_boundary(HgfxWindow *w) {
     if (!w->input) return;
     uint32_t flags = w->pointer_focused ? HGFX_POINTER_FOCUSED : 0u;
     if (w->pointer_focused && w->pointer_capture_active) flags |= HGFX_POINTER_CAPTURED;
-    hgfx_pointer_boundary(w->input, flags, w->pointer_time_us * 1000u);
+    hgfx_pointer_boundary(w->input, flags, 0);
 }
 
 static uint64_t pointer_button_ns(HgfxWindow *w, uint32_t ms) {
-    uint64_t last_ms = w->pointer_time_us / 1000u;
+    /* wl_pointer time has its own origin; only earlier button times can
+     * anchor this modulo-2^32 timestamp. */
+    uint64_t last_ms = w->pointer_button_ms;
     uint64_t near = (last_ms & ~UINT64_C(0xffffffff)) | ms;
     if (last_ms != 0 && near + UINT64_C(0x80000000) < last_ms)
         near += UINT64_C(0x100000000);
     else if (near > last_ms + UINT64_C(0x80000000) && near >= UINT64_C(0x100000000))
         near -= UINT64_C(0x100000000);
-    w->pointer_time_us = near * 1000u;
+    w->pointer_button_ms = near;
     return near * 1000000u;
 }
 
@@ -356,10 +358,11 @@ static void rel_ptr_motion(
     atomic_fetch_add_explicit(&w->input->dx_fp16, adx, memory_order_acq_rel);
     atomic_fetch_add_explicit(&w->input->dy_fp16, ady, memory_order_acq_rel);
     atomic_store_explicit(&w->input->last_event_ns, hgfx_mono_ns(), memory_order_release);
-    w->pointer_time_us = ((uint64_t)utime_hi << 32) | utime_lo;
+    uint64_t time_us = ((uint64_t)utime_hi << 32) | utime_lo;
     hgfx_pointer_push(w->input, (HgfxPointerSample){
-        .kind = HGFX_POINTER_MOTION, .flags = HGFX_POINTER_RAW,
-        .time_ns = w->pointer_time_us * 1000u, .dx_fp16 = adx, .dy_fp16 = ady,
+        .kind = HGFX_POINTER_MOTION,
+        .flags = HGFX_POINTER_RAW | HGFX_POINTER_CLOCK_WAYLAND_RELATIVE,
+        .time_ns = time_us * 1000u, .dx_fp16 = adx, .dy_fp16 = ady,
     }, HGFX_POINTER_FOCUSED);
 }
 
@@ -507,7 +510,7 @@ static void ptr_button(void *data, struct wl_pointer *p, uint32_t serial,
     hgfx_input_push_event(w->input, &ev);
     hgfx_pointer_push(w->input, (HgfxPointerSample){
         .kind = HGFX_POINTER_BUTTON, .code = button, .value = state,
-        .time_ns = pointer_button_ns(w, time),
+        .flags = HGFX_POINTER_CLOCK_WAYLAND_BUTTON, .time_ns = pointer_button_ns(w, time),
     }, HGFX_POINTER_FOCUSED);
 }
 

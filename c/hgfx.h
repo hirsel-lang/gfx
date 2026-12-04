@@ -171,6 +171,10 @@ enum {
     HGFX_POINTER_FOCUSED = 1u,
     HGFX_POINTER_CAPTURED = 2u,
     HGFX_POINTER_RAW = 4u,
+    /* Time origins for ordered samples. These bits are absent from poll metadata. */
+    HGFX_POINTER_CLOCK_WAYLAND_RELATIVE = 8u,
+    HGFX_POINTER_CLOCK_WAYLAND_BUTTON = 16u,
+    HGFX_POINTER_CLOCK_MASK = 24u,
 };
 
 typedef struct HgfxPointerSample {

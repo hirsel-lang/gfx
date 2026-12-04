@@ -126,17 +126,21 @@ detect overflow. A focus, capture or input-source transition starts a new epoch.
 Each record carries its epoch and flags, even when overflow drops the boundary
 record. The legacy input and accumulated delta calls retain their behavior.
 
-Wayland records the compositor's relative time in nanoseconds and extends
-button time across the 32-bit millisecond wrap. A compositor can use different
-clock origins for relative motion and button events within one capture epoch.
-Process samples in delivery order. Compare timestamps only when you have
-established a shared clock, and use your current input boundary to date events
-with an unknown clock relationship.
+On Wayland, `pointer_clock(sample)` identifies `WaylandRelativeClock` for
+relative motion and `WaylandButtonClock` for button edges. The former converts
+the compositor's 64-bit microseconds to nanoseconds. The latter extends the
+32-bit millisecond clock using preceding button timestamps, independently of
+motion and capture changes. Its first sample starts at the reported raw
+millisecond value. Wrap reconstruction assumes adjacent button edges are
+less than half a 32-bit cycle apart. Consume the samples in delivery order.
+Cross-clock timestamp comparisons require an independently established
+relationship. Wayland epoch markers have an unspecified clock and time zero.
+The native record stays 48 bytes and the new bits appear only in sample flags.
 
 Cocoa records captured GCMouse motion and buttons on one serial handler queue,
 stamped when delivered. Outside raw capture, Cocoa uses ordered NSEvent motion
 and button timestamps. The raw flag distinguishes unaccelerated samples from
-AppKit deltas.
+AppKit deltas. Cocoa reports `UnspecifiedClock` through the new accessor.
 
 ### Frame availability
 

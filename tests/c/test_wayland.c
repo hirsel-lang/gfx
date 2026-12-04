@@ -153,7 +153,7 @@ static void raw_motion(struct Fixture *f, uint64_t time_us, int dx, int dy) {
 enum Command {
     SNAPSHOT, CLICK_WITHOUT_MOTION, MOTION, LEAVE_POINTER, REENTER, DROP_POINTER, ADD_POINTER,
     ENTER_ONE, ENTER_TWO, SCALE_THREE_PENDING, SCALE_DONE, LEAVE_TWO, REMOVE_TWO,
-    PREFER_240, PREFER_150, ORDERED_MOTION, OVERFLOW_MOTION, STOP,
+    PREFER_240, PREFER_150, ORDERED_MOTION, RELEASE_AFTER_CAPTURE, OVERFLOW_MOTION, STOP,
 };
 
 static int control_ready(int fd, uint32_t mask, void *data) {
@@ -191,11 +191,21 @@ static int control_ready(int fd, uint32_t mask, void *data) {
         case PREFER_150: wl_resource_post_event(f->fractional, 0, 150u); break;
         case ORDERED_MOTION: {
             uint64_t wrap = (UINT64_C(1) << 32) * 1000;
-            raw_motion(f, wrap - 100, -3, 5);
-            wl_pointer_send_button(f->pointer, 1, 0, 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
-            raw_motion(f, wrap + 350, 7, -2);
+            uint64_t foreign_us = (UINT64_C(418248) << 32) | 931632304u;
+            /* Related clocks first, then the observed shape of an unrelated motion clock. */
+            raw_motion(f, wrap - 1100, -3, 5);
+            wl_pointer_send_button(f->pointer, 1, UINT32_MAX, 0x110,
+                WL_POINTER_BUTTON_STATE_PRESSED);
+            raw_motion(f, wrap - 700, 7, -2);
+            raw_motion(f, foreign_us, 11, -7);
+            wl_pointer_send_button(f->pointer, 2, 0, 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
+            raw_motion(f, foreign_us + 350, 1, 2);
+            wl_pointer_send_button(f->pointer, 3, 1, 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
             break;
         }
+        case RELEASE_AFTER_CAPTURE:
+            wl_pointer_send_button(f->pointer, 4, 2, 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
+            break;
         case OVERFLOW_MOTION:
             for (unsigned i = 0; i < HGFX_MAX_EVENTS + 2; ++i)
                 raw_motion(f, 5000000 + i, (int)i, 0);
@@ -296,27 +306,50 @@ static void test_ordered_motion(HgfxWindow *w, HgfxInputState *input, int fd) {
     command(fd, w, ORDERED_MOTION);
     assert(hgfx_pointer_drain(input, (uint8_t *)samples, 2 * sizeof(samples[0]), meta, 3) == 2);
     assert(meta[0] == 0 && meta[1] == initial_epoch + 1);
+    const uint64_t wrap_ns = (UINT64_C(1) << 32) * 1000000;
+    const uint64_t foreign_ns = ((UINT64_C(418248) << 32) | 931632304u) * 1000u;
     assert(samples[0].kind == HGFX_POINTER_EPOCH && samples[0].epoch == meta[1]);
+    assert(samples[0].time_ns == 0 && (samples[0].flags & HGFX_POINTER_CLOCK_MASK) == 0);
     assert(samples[1].kind == HGFX_POINTER_MOTION && samples[1].epoch == meta[1]);
-    assert((samples[1].flags & (HGFX_POINTER_CAPTURED | HGFX_POINTER_RAW)) ==
-        (HGFX_POINTER_CAPTURED | HGFX_POINTER_RAW));
+    assert(samples[1].flags == (HGFX_POINTER_FOCUSED | HGFX_POINTER_CAPTURED |
+        HGFX_POINTER_RAW | HGFX_POINTER_CLOCK_WAYLAND_RELATIVE));
     assert(samples[1].dx_fp16 == -3 * 65536 && samples[1].dy_fp16 == 5 * 65536);
-    uint64_t wrap_ns = (UINT64_C(1) << 32) * 1000000;
-    assert(samples[1].time_ns == wrap_ns - 100000);
-    assert(hgfx_pointer_drain(input, (uint8_t *)samples, sizeof(samples), meta, 3) == 2);
-    assert(samples[0].kind == HGFX_POINTER_BUTTON && samples[0].code == 0x110 &&
-        samples[0].value == 1 && samples[0].time_ns == wrap_ns);
-    assert(samples[1].kind == HGFX_POINTER_MOTION && samples[1].dx_fp16 == 7 * 65536 &&
-        samples[1].dy_fp16 == -2 * 65536 && samples[1].time_ns == wrap_ns + 350000);
-    assert(samples[0].epoch == meta[1] && samples[1].epoch == meta[1]);
+    assert(samples[1].time_ns == wrap_ns - 1100000);
+    assert(hgfx_pointer_drain(input, (uint8_t *)samples, sizeof(samples), meta, 3) == 6);
+    const uint32_t kinds[] = { HGFX_POINTER_BUTTON, HGFX_POINTER_MOTION, HGFX_POINTER_MOTION,
+        HGFX_POINTER_BUTTON, HGFX_POINTER_MOTION, HGFX_POINTER_BUTTON };
+    const uint64_t times[] = { wrap_ns - 1000000, wrap_ns - 700000, foreign_ns,
+        wrap_ns, foreign_ns + 350000, wrap_ns + 1000000 };
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(kinds[0]); ++i) {
+        assert(samples[i].kind == kinds[i] && samples[i].time_ns == times[i] &&
+            samples[i].epoch == meta[1]);
+        if (kinds[i] == HGFX_POINTER_BUTTON) {
+            assert((samples[i].flags & HGFX_POINTER_CLOCK_MASK) == HGFX_POINTER_CLOCK_WAYLAND_BUTTON);
+            assert(samples[i].code == 0x110 && samples[i].value == (i != 3));
+        } else {
+            assert((samples[i].flags & HGFX_POINTER_CLOCK_MASK) == HGFX_POINTER_CLOCK_WAYLAND_RELATIVE);
+        }
+    }
+    assert(samples[1].dx_fp16 == 7 * 65536 && samples[1].dy_fp16 == -2 * 65536);
+    assert(samples[2].dx_fp16 == 11 * 65536 && samples[2].dy_fp16 == -7 * 65536);
 
     assert(hgfx_win_set_cursor_locked(w, 0) == HGFX_OK);
+    command(fd, w, RELEASE_AFTER_CAPTURE);
+    assert(hgfx_pointer_drain(input, (uint8_t *)samples, sizeof(samples), meta, 3) == 2);
+    assert(samples[0].kind == HGFX_POINTER_EPOCH && samples[0].epoch == initial_epoch + 2);
+    assert(samples[1].kind == HGFX_POINTER_BUTTON && samples[1].value == 0 &&
+        samples[1].epoch == meta[1] && samples[1].time_ns == wrap_ns + 2000000 &&
+        samples[1].flags == (HGFX_POINTER_FOCUSED | HGFX_POINTER_CLOCK_WAYLAND_BUTTON));
     command(fd, w, OVERFLOW_MOTION);
     assert(hgfx_pointer_drain(input, (uint8_t *)samples, sizeof(samples), meta, 3) == HGFX_MAX_EVENTS);
-    assert(meta[0] == 3 && meta[1] == initial_epoch + 2 && meta[2] == HGFX_POINTER_FOCUSED);
-    assert(samples[0].dx_fp16 == 2 * 65536 && samples[0].epoch == meta[1]);
-    assert(samples[HGFX_MAX_EVENTS - 1].dx_fp16 == (HGFX_MAX_EVENTS + 1) * 65536);
-    assert(hgfx_pointer_drain(input, NULL, 0, meta, 3) == 0 && meta[0] == 3);
+    assert(meta[0] == 2 && meta[1] == initial_epoch + 2 && meta[2] == HGFX_POINTER_FOCUSED);
+    for (unsigned i = 0; i < HGFX_MAX_EVENTS; ++i) {
+        assert(samples[i].dx_fp16 == (int64_t)(i + 2) * 65536 && samples[i].epoch == meta[1]);
+        assert(samples[i].time_ns == (UINT64_C(5000002) + i) * 1000u);
+        assert(samples[i].flags == (HGFX_POINTER_FOCUSED | HGFX_POINTER_RAW |
+            HGFX_POINTER_CLOCK_WAYLAND_RELATIVE));
+    }
+    assert(hgfx_pointer_drain(input, NULL, 0, meta, 3) == 0 && meta[0] == 2);
 }
 
 static void test_session(int fractional) {

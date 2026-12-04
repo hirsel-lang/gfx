@@ -132,6 +132,9 @@ int main(void) {
         samples[2].value == 1 && samples[2].time_ns == 2000000);
     assert(samples[3].kind == HGFX_POINTER_MOTION && samples[3].dx_fp16 == -3 * 65536 &&
         samples[3].dy_fp16 == 4 * 65536 && samples[3].time_ns == 3000000);
+    assert((samples[1].flags & HGFX_POINTER_CLOCK_MASK) == HGFX_POINTER_CLOCK_WAYLAND_RELATIVE);
+    assert((samples[2].flags & HGFX_POINTER_CLOCK_MASK) == HGFX_POINTER_CLOCK_WAYLAND_BUTTON);
+    assert((samples[3].flags & HGFX_POINTER_CLOCK_MASK) == HGFX_POINTER_CLOCK_WAYLAND_RELATIVE);
     expect_busy(ctx);
     command(&f, ctl[1], 'r');
     assert(hgfx_poll_input(ctx, NULL, 0, NULL, 0) >= 0);

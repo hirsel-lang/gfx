@@ -223,6 +223,17 @@ pub const POINTER_CAPTURED: u32 = 2
 
 pub const POINTER_RAW: u32 = 4
 
+pub const POINTER_CLOCK_WAYLAND_RELATIVE: u32 = 8
+
+pub const POINTER_CLOCK_WAYLAND_BUTTON: u32 = 16
+
+const POINTER_CLOCK_MASK: u32 = 24
+
+pub type PointerClock: key + send + cross =
+    UnspecifiedClock
+    | WaylandRelativeClock
+    | WaylandButtonClock
+
 pub type PointerSample {
     kind: u32,
     flags: u32,
@@ -497,6 +508,18 @@ pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] 
         code: list.word_le(samples, at + 8), value: list.word_le(samples, at + 12),
         epoch: list.word_le(samples, at + 16), time_ns: list.word_le(samples, at + 24),
         dx_fp16: list.word_le(samples, at + 32), dy_fp16: list.word_le(samples, at + 40)))
+}
+
+/// The origin of a sample's timestamp when the backend identifies it.
+pub fn pointer_clock(sample: PointerSample) -> PointerClock noalloc {
+    let clock = sample.flags & POINTER_CLOCK_MASK
+    if clock == POINTER_CLOCK_WAYLAND_RELATIVE {
+        WaylandRelativeClock
+    } else if clock == POINTER_CLOCK_WAYLAND_BUTTON {
+        WaylandButtonClock
+    } else {
+        UnspecifiedClock
+    }
 }
 
 pub fn drain_raw_mouse(mut ctx: Context) -> Result[RawMouse, GfxError] waits {
