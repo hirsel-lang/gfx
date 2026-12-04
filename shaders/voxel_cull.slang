@@ -25,7 +25,14 @@ ConstantBuffer<CullPush> g_pc;
 
 ParameterBlock<BindlessHeap> g_heap;
 
+#ifdef HGFX_WGSL
+// WGSL has no InterlockedAdd on a plain groupshared uint (Slang 2026.23).
+groupshared Atomic<uint> gs_group_count;
+#define GS_GROUP_COUNT gs_group_count.load()
+#else
+#define GS_GROUP_COUNT gs_group_count
 groupshared uint gs_group_count;
+#endif
 groupshared uint gs_group_base;
 
 bool aabb_in_frustum(float3 bmin, float3 bmax, CullUniforms u) {
@@ -57,7 +64,11 @@ bool face_visible(uint face_dir, float3 bmin, float3 bmax, float3 cam_pos) {
 [numthreads(64, 1, 1)]
 void cs_voxel_cull(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
     if (gtid == 0u) {
+#ifdef HGFX_WGSL
+        gs_group_count.store(0u);
+#else
         gs_group_count = 0u;
+#endif
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -82,14 +93,18 @@ void cs_voxel_cull(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
 
     uint local_slot = 0u;
     if (keep) {
+#ifdef HGFX_WGSL
+        local_slot = gs_group_count.add(1u);
+#else
         InterlockedAdd(gs_group_count, 1u, local_slot);
+#endif
     }
     GroupMemoryBarrierWithGroupSync();
 
-    if (gtid == 0u && gs_group_count > 0u) {
+    if (gtid == 0u && GS_GROUP_COUNT > 0u) {
         // Indirect args layout: [0]=indexCount(6), [4]=instanceCount(blocks*64), [8]=firstIndex(0), [12]=vertexOffset(0), [16]=firstInstance(0)
         uint prev_instances = 0u;
-        g_heap.buffers[NonUniformResourceIndex(g_pc.indirect_buf_id)].InterlockedAdd(4u, gs_group_count * 64u, prev_instances);
+        g_heap.buffers[NonUniformResourceIndex(g_pc.indirect_buf_id)].InterlockedAdd(4u, GS_GROUP_COUNT * 64u, prev_instances);
         // Ensure indexCount = 6 is written (idempotent 32-bit store)
         g_heap.buffers[NonUniformResourceIndex(g_pc.indirect_buf_id)].Store(0u, 6u);
         gs_group_base = prev_instances >> 6;

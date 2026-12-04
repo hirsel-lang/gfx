@@ -1,0 +1,130 @@
+{
+  "entries": {
+    "mesh_fs": {
+      "bindings": [],
+      "entry": "fs_mesh",
+      "file": "mesh_fs.wgsl",
+      "push_bytes": 32,
+      "sha256": "9d7871412e516662a73eba989aeacde6d16e468d837ad6aa61cd502533fd09f7",
+      "stage": "fragment"
+    },
+    "mesh_vs": {
+      "bindings": [
+        0,
+        1
+      ],
+      "entry": "vs_mesh",
+      "file": "mesh_vs.wgsl",
+      "push_bytes": 32,
+      "sha256": "c94e1250b05d1626bc005e5ed5b92b88436a70d9207a6dc405e81d15cc3d531d",
+      "stage": "vertex"
+    },
+    "sdf_decal_fs": {
+      "bindings": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "entry": "fs_sdf_decal",
+      "file": "sdf_decal_fs.wgsl",
+      "push_bytes": 32,
+      "sha256": "f770a425966425c312966b7176d74f60b626d6ed4932f8de611f075b8e597755",
+      "stage": "fragment"
+    },
+    "sdf_decal_vs": {
+      "bindings": [
+        0,
+        1
+      ],
+      "entry": "vs_sdf_decal",
+      "file": "sdf_decal_vs.wgsl",
+      "push_bytes": 32,
+      "sha256": "0eeb1011a40c98f813da999bb8369f4b69f73b1eaa4f9eff0a8a3eb78ff728ec",
+      "stage": "vertex"
+    },
+    "ui_fs": {
+      "bindings": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "entry": "fs_ui",
+      "file": "ui_fs.wgsl",
+      "push_bytes": 20,
+      "sha256": "0e2349dc7816a2dbf3bedf04638d0a954d5e3e93c9e65c244c101b141ff9b453",
+      "stage": "fragment"
+    },
+    "ui_vs": {
+      "bindings": [
+        0,
+        1
+      ],
+      "entry": "vs_ui",
+      "file": "ui_vs.wgsl",
+      "push_bytes": 20,
+      "sha256": "90e99a501a491040233d77ed73bed3f093a51800da569492a427c46fde2fedc3",
+      "stage": "vertex"
+    },
+    "voxel_cull": {
+      "bindings": [
+        0,
+        1,
+        13
+      ],
+      "entry": "cs_voxel_cull",
+      "file": "voxel_cull.wgsl",
+      "push_bytes": 32,
+      "sha256": "c7ecfc2e8c4594eb46e4de1ca8c73fc5eb9d99fde99b2889eb0898a69884fb97",
+      "stage": "compute",
+      "workgroup_size": [
+        64,
+        1,
+        1
+      ]
+    },
+    "voxel_fs_cutout": {
+      "bindings": [],
+      "entry": "fs_voxel_cutout",
+      "file": "voxel_fs_cutout.wgsl",
+      "push_bytes": 40,
+      "sha256": "ba517c1d778973e27ea239ee6b4e4676b7a3378901c1a8d2321d8885cb8b2501",
+      "stage": "fragment"
+    },
+    "voxel_fs_opaque": {
+      "bindings": [],
+      "entry": "fs_voxel_opaque",
+      "file": "voxel_fs_opaque.wgsl",
+      "push_bytes": 40,
+      "sha256": "b66f75ecb8b4d73c5c99c7b2cfc3f0f0c0f1c23ab473463f50bb55a96a85e9f5",
+      "stage": "fragment"
+    },
+    "voxel_vs": {
+      "bindings": [
+        0,
+        1
+      ],
+      "entry": "vs_voxel",
+      "file": "voxel_vs.wgsl",
+      "push_bytes": 40,
+      "sha256": "77ea91bdb466f463373f7271ad1ec1b8af00accf21a6eaafa05d6471267bab27",
+      "stage": "vertex"
+    }
+  },
+  "slangc": "2026.23"
+}

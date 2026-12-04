@@ -10,11 +10,16 @@ module common;
 // Global bindless resource heap:
 //   - Vulkan 1.3: Descriptor Set 0 (binding 0 = storage buffers, binding 1 = textures, binding 2 = samplers)
 //   - Metal 3:    Tier-2 Argument Buffer passed at [[buffer(1)]] (push constants at [[buffer(0)]])
+//   - WebGPU:   shaders/web/hgfx_web_heap.slang (arena + fixed slots, docs/webgpu.md)
+#ifdef HGFX_WGSL
+__exported import hgfx_web_heap;
+#else
 public struct BindlessHeap {
     public RWByteAddressBuffer buffers[4096];
     public Texture2D<float4>   textures[4096];
     public SamplerState        samplers[32];
 };
+#endif
 
 // 8-byte packed voxel quad (PROSPECT-VOXEL-GFX §3)
 public struct Quad8 {

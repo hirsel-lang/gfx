@@ -100,6 +100,12 @@ jobs:
       - name: Build and verify shaders (SPIR-V 1.6 + Metal 3 MSL + portability rules)
         run: ./shaders/build_shaders.sh
 
+      - name: Build WebGPU WGSL and check every committed shader output reproduces
+        run: |
+          python3 shaders/build_wgsl.py --out shaders/out/wgsl
+          git diff --exit-code -- shaders/out
+          test -z "$(git status --porcelain -- shaders/out)"
+
       - name: Build libhgfx.a and audit FFI-3 ELF rules
         run: ./build.sh
 
