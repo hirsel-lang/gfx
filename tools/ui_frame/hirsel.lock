@@ -1,27 +1,32 @@
-# hirsel.lock: written by hirsel; do not edit.
-version = 2
-
-[[package]]
-id = "hirsel.ai/math3d@1"
-version = "1.0.0"
-root = "sha256:ce0b1fa72f5ac4ca8fe4d39c47cb15dc090b562eb2d14783adcd2dee587d23bf"
-source = "via:hirsel.ai/ui_im@1"
-edges = ["std@1"]
-
-[[package]]
-id = "hirsel.ai/ui_im@1"
-version = "1.0.0"
-root = "sha256:8409d1217e062450f397b8701918e5d7b5ac7e7d99cd4cb5a2ddf760a7046688"
-source = "git:https://github.com/hirsel-lang/ui_im#b91d2b9201fd77c07143c3c59458686166800bf2"
-edges = ["hirsel.ai/math3d@1", "std@1"]
-
-[[package]]
-id = "local/gfx_ui_frame@0"
-version = "0.1.0"
-source = "member:."
-edges = ["hirsel.ai/ui_im@1", "std@1"]
-
-[[package]]
-id = "std@1"
-source = "toolchain"
-edges = []
+// hirsel.lock: written by hirsel; do not edit.
+pkg_v1.Lock(
+    packages: [
+        ("hirsel.ai/math3d@1", LockRow(
+            kind: Published(
+                version: "1.0.0",
+                root: "sha256:ce0b1fa72f5ac4ca8fe4d39c47cb15dc090b562eb2d14783adcd2dee587d23bf",
+                source: Via("hirsel.ai/ui_im@1"),
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/ui_im@1", LockRow(
+            kind: Published(
+                version: "1.0.0",
+                root: "sha256:8409d1217e062450f397b8701918e5d7b5ac7e7d99cd4cb5a2ddf760a7046688",
+                source: Git(url: "https://github.com/hirsel-lang/ui_im", rev: "b91d2b9201fd77c07143c3c59458686166800bf2"),
+            ),
+            edges: ["hirsel.ai/math3d@1", "std@1"],
+        )),
+        ("local/gfx_ui_frame@0", LockRow(
+            kind: Member(
+                version: "0.1.0",
+                dir: ".",
+            ),
+            edges: ["hirsel.ai/ui_im@1", "std@1"],
+        )),
+        ("std@1", LockRow(
+            kind: Toolchain,
+            edges: [],
+        )),
+    ],
+)
