@@ -132,3 +132,23 @@ fn assert_idle_mouse(mouse: gpu.RawMouse) {
     assert(mouse.wheel_x_fp16 == 0 && mouse.wheel_y_fp16 == 0)
     assert(mouse.buttons_mask == 0 && mouse.last_event_ns == 0)
 }
+
+@test
+fn headless_nonblocking_begin_and_pointer_poll(f: Foreign[gpu.Gfx]) -> Result[(),
+    gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
+    let mut samples: Bytes = list.with_capacity(gpu.POINTER_SAMPLE_BYTES)
+    list.fill(mut samples, gpu.POINTER_SAMPLE_BYTES, 0)
+    let mut meta: List[u64] = [99u64, 99u64, 99u64]
+    let polled = gpu.poll_pointer_samples(mut ctx, mut samples, mut meta)?
+    assert(polled.count == 0u64 && polled.dropped_total == 0u64 && polled.epoch == 0u64)
+    let camera = gpu.create_buffer(mut ctx, 16, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
+    match gpu.try_frame_begin(mut ctx)? {
+        Started(Ready(timing)) => assert(timing.frame_id == 1u64),
+        _ => fail("idle headless frame did not start"),
+    }
+    gpu.frame_encode(mut ctx, empty)?
+    gpu.frame_latch_and_submit(mut ctx, camera, 0, list.new())?
+    gpu.wait_idle(mut ctx)
+}
