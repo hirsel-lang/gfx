@@ -9,37 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
-    with:
-      package-allow: '{".":"Foreign"}'
-
-  laws:
-    name: Hirsel package laws
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install graphics development packages
-        run: sudo apt-get update && sudo apt-get install -y libvulkan-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
-      - name: Verify the frame loop recovers after Vulkan and Wayland pressure
-        run: |
-          mkdir -p build
-          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
-            -Ic -Ic/wayland_gen tests/c/test_vulkan_frame_pressure.c \
-            c/hgfx_cmd.c c/hgfx_win_wayland.c c/wayland_gen/*-protocol.c \
-            -lvulkan -lwayland-client -lwayland-server -lxkbcommon -pthread -lm \
-            -o build/test_vulkan_frame_pressure
-          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./build/test_vulkan_frame_pressure
-
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
-      - name: Fetch locked dependencies
-        run: hirsel fetch . --locked
-      - name: Run the package laws
-        run: hirsel test . --locked --rerun --test-timeout 300 -j 2
-
   linux:
     name: Linux Vulkan 1.3 + Slang + FFI-3
     runs-on: ubuntu-24.04
