@@ -1,0 +1,33 @@
+name: Package laws
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '35 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@c80739d56db14466115377517ea348059ed8fb93
+    with:
+      allow: '{".":"Foreign"}'
+      setup: sudo apt-get update && sudo apt-get install -y libvulkan-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
+      # The frame loop recovers after Vulkan and Wayland pressure.
+      checks: |
+        sudo apt-get update
+        sudo apt-get install -y libvulkan-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
+        mkdir -p build
+        cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+          -Ic -Ic/wayland_gen tests/c/test_vulkan_frame_pressure.c \
+          c/hgfx_cmd.c c/hgfx_win_wayland.c c/wayland_gen/*-protocol.c \
+          -lvulkan -lwayland-client -lwayland-server -lxkbcommon -pthread -lm \
+          -o build/test_vulkan_frame_pressure
+        VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./build/test_vulkan_frame_pressure
