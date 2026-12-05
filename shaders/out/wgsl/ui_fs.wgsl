@@ -143,6 +143,26 @@ fn HgfxSmpTable_operatorx5Bx5D_get_0( i_1 : u32) -> HgfxSampler_0
     return HgfxSampler_x24init_0(i_1);
 }
 
+fn ui_ring_0( offset_0 : vec2<f32>,  inner_color_0 : vec4<f32>,  outer_color_0 : vec4<f32>,  radii_0 : vec2<f32>) -> vec4<f32>
+{
+    var d_0 : f32 = length(offset_0);
+    var _S3 : f32 = radii_0.x;
+    var _S4 : f32 = radii_0.y;
+    var t_0 : f32 = saturate((d_0 - _S3) / (_S4 - _S3));
+    var cover_0 : f32 = saturate(0.5f + _S4 - d_0);
+    var cover_1 : f32;
+    if((_S3 > 0.0f))
+    {
+        cover_1 = cover_0 * saturate(0.5f + d_0 - _S3);
+    }
+    else
+    {
+        cover_1 = cover_0;
+    }
+    var c_0 : vec4<f32> = mix(inner_color_0, outer_color_0, vec4<f32>(t_0));
+    return vec4<f32>(c_0.xyz, c_0.w * cover_1);
+}
+
 struct pixelOutput_0
 {
     @location(0) output_0 : vec4<f32>,
@@ -154,20 +174,28 @@ struct pixelInput_0
     @location(3) color_0 : vec4<f32>,
     @interpolate(flat) @location(1) mode_0 : u32,
     @interpolate(flat) @location(2) px_range_0 : f32,
+    @interpolate(flat) @location(4) ring_inner_color_0 : vec4<f32>,
+    @interpolate(flat) @location(5) ring_outer_color_0 : vec4<f32>,
+    @interpolate(flat) @location(6) ring_radii_0 : vec2<f32>,
 };
 
 @fragment
-fn fs_ui( _S3 : pixelInput_0, @builtin(position) pos_0 : vec4<f32>) -> pixelOutput_0
+fn fs_ui( _S5 : pixelInput_0, @builtin(position) pos_0 : vec4<f32>) -> pixelOutput_0
 {
-    var _S4 : HgfxTex_0 = HgfxTexTable_operatorx5Bx5D_get_0(g_pc_0.texture_id_0);
-    var s_1 : vec4<f32> = HgfxTex_Sample_0(_S4, HgfxSmpTable_operatorx5Bx5D_get_0(g_pc_0.sampler_id_0), _S3.uv_1);
-    if((_S3.mode_0) != u32(1))
+    var _S6 : HgfxTex_0 = HgfxTexTable_operatorx5Bx5D_get_0(g_pc_0.texture_id_0);
+    var s_1 : vec4<f32> = HgfxTex_Sample_0(_S6, HgfxSmpTable_operatorx5Bx5D_get_0(g_pc_0.sampler_id_0), _S5.uv_1);
+    if((_S5.mode_0) == u32(3))
     {
-        var _S5 : pixelOutput_0 = pixelOutput_0( _S3.color_0 * s_1 );
-        return _S5;
+        var _S7 : pixelOutput_0 = pixelOutput_0( ui_ring_0(_S5.uv_1, _S5.ring_inner_color_0, _S5.ring_outer_color_0, _S5.ring_radii_0) );
+        return _S7;
     }
-    var w_0 : f32 = 0.5f / max(_S3.px_range_0, 1.0f);
-    var _S6 : pixelOutput_0 = pixelOutput_0( vec4<f32>(_S3.color_0.xyz, _S3.color_0.w * smoothstep(0.5f - w_0, 0.5f + w_0, s_1.x)) );
-    return _S6;
+    if((_S5.mode_0) != u32(1))
+    {
+        var _S8 : pixelOutput_0 = pixelOutput_0( _S5.color_0 * s_1 );
+        return _S8;
+    }
+    var w_0 : f32 = 0.5f / max(_S5.px_range_0, 1.0f);
+    var _S9 : pixelOutput_0 = pixelOutput_0( vec4<f32>(_S5.color_0.xyz, _S5.color_0.w * smoothstep(0.5f - w_0, 0.5f + w_0, s_1.x)) );
+    return _S9;
 }
 

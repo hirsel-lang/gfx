@@ -67,6 +67,9 @@ struct UiVsOut_0
     @location(3) color_0 : vec4<f32>,
     @interpolate(flat) @location(1) mode_0 : u32,
     @interpolate(flat) @location(2) px_range_0 : f32,
+    @interpolate(flat) @location(4) ring_inner_color_0 : vec4<f32>,
+    @interpolate(flat) @location(5) ring_outer_color_0 : vec4<f32>,
+    @interpolate(flat) @location(6) ring_radii_0 : vec2<f32>,
 };
 
 @vertex
@@ -77,8 +80,39 @@ fn vs_ui(@builtin(vertex_index) vertex_id_0 : u32) -> UiVsOut_0
     o_0.pos_1 = vec4<f32>(v_0.pos_0.x * g_pc_0.inv_screen_w_0 * 2.0f - 1.0f, 1.0f - v_0.pos_0.y * g_pc_0.inv_screen_h_0 * 2.0f, 0.0f, 1.0f);
     o_0.uv_1 = v_0.uv_0;
     o_0.color_0 = vec4<f32>(f32(((((v_0.color_rgba_0) >> (u32(0)))) & (u32(255)))) / 255.0f, f32(((((v_0.color_rgba_0) >> (u32(8)))) & (u32(255)))) / 255.0f, f32(((((v_0.color_rgba_0) >> (u32(16)))) & (u32(255)))) / 255.0f, f32(((((v_0.color_rgba_0) >> (u32(24)))) & (u32(255)))) / 255.0f);
-    o_0.mode_0 = ((v_0.flags_0) & (u32(3)));
+    var _S4 : u32 = ((v_0.flags_0) & (u32(3)));
+    o_0.mode_0 = _S4;
     o_0.px_range_0 = f32(((v_0.flags_0) >> (u32(16)))) / 256.0f;
+    const _S5 : vec4<f32> = vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f);
+    o_0.ring_inner_color_0 = _S5;
+    o_0.ring_outer_color_0 = _S5;
+    o_0.ring_radii_0 = vec2<f32>(0.0f, 0.0f);
+    if(_S4 == u32(3))
+    {
+        var p_0 : UiVertex_0 = HgfxBuf_Load_0(HgfxBufTable_operatorx5Bx5D_get_0(g_pc_0.vertex_buf_id_0), ((vertex_id_0 ^ (u32(1)))) * u32(24));
+        var odd_0 : bool = ((vertex_id_0 & (u32(1)))) != u32(0);
+        var vi_0 : UiVertex_0;
+        if(odd_0)
+        {
+            vi_0 = p_0;
+        }
+        else
+        {
+            vi_0 = v_0;
+        }
+        var vo_0 : UiVertex_0;
+        if(odd_0)
+        {
+            vo_0 = v_0;
+        }
+        else
+        {
+            vo_0 = p_0;
+        }
+        o_0.ring_inner_color_0 = vec4<f32>(f32(((((vi_0.color_rgba_0) >> (u32(0)))) & (u32(255)))) / 255.0f, f32(((((vi_0.color_rgba_0) >> (u32(8)))) & (u32(255)))) / 255.0f, f32(((((vi_0.color_rgba_0) >> (u32(16)))) & (u32(255)))) / 255.0f, f32(((((vi_0.color_rgba_0) >> (u32(24)))) & (u32(255)))) / 255.0f);
+        o_0.ring_outer_color_0 = vec4<f32>(f32(((((vo_0.color_rgba_0) >> (u32(0)))) & (u32(255)))) / 255.0f, f32(((((vo_0.color_rgba_0) >> (u32(8)))) & (u32(255)))) / 255.0f, f32(((((vo_0.color_rgba_0) >> (u32(16)))) & (u32(255)))) / 255.0f, f32(((((vo_0.color_rgba_0) >> (u32(24)))) & (u32(255)))) / 255.0f);
+        o_0.ring_radii_0 = vec2<f32>((bitcast<f32>((((vi_0.flags_0) & (u32(4294967292)))))), (bitcast<f32>((((vo_0.flags_0) & (u32(4294967292)))))));
+    }
     return o_0;
 }
 

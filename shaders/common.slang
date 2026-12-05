@@ -163,3 +163,19 @@ public float4 unpack_rgba8(uint c) {
         float((c >> 16) & 255u) / 255.0,
         float((c >> 24) & 255u) / 255.0);
 }
+
+// hirsel.ai/ui_im ring (mode 3, docs/layouts.md#ui-vertex): `offset` is the pixel centre minus
+// the ring centre, `radii` is (inner, outer). Returns the colour blended from `inner_color` at
+// the inner radius to `outer_color` at the outer one, with alpha scaled by the one-pixel
+// antialiased coverage clamp(0.5 + outer - d) * clamp(0.5 + d - inner) (inner factor 1 when
+// inner <= 0). The colours stay in the encoding of the vertex colour.
+public float4 ui_ring(float2 offset, float4 inner_color, float4 outer_color, float2 radii) {
+    float d = length(offset);
+    float t = saturate((d - radii.x) / (radii.y - radii.x));
+    float cover = saturate(0.5 + radii.y - d);
+    if (radii.x > 0.0) {
+        cover *= saturate(0.5 + d - radii.x);
+    }
+    float4 c = lerp(inner_color, outer_color, t);
+    return float4(c.rgb, c.a * cover);
+}

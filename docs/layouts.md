@@ -10,7 +10,8 @@ Checked by:
 - `tests/c/test_cmd_stream.c`: the Hirsel encoder's bytes (`tools/cmd-stream.sh`) through the C
   decoder, every field of every opcode and of one instanced-mesh draw.
 - `tests/c/test_vulkan_smoke.c` test 7: a real ui_im frame (`tools/ui-frame.sh`) through the UI
-  shader. Test 8: hand-packed Quad8 faces at `voxel_size` 0.5 with a caller palette. Test 9: the
+  shader. Test 7b: ui_im rings (mode 3), hand-derived coverage and gradient pixels. Test 8:
+  hand-packed Quad8 faces at `voxel_size` 0.5 with a caller palette. Test 9: the
   instanced-mesh pipeline.
 
 ## Command stream
@@ -73,10 +74,18 @@ The hirsel.ai/ui_im draw-list vertex (`pack_draw_list`), read from a storage buf
 | 0 | f32 ×2 | position, screen pixels |
 | 8 | f32 ×2 | uv |
 | 16 | u32 | color, RGBA8 |
-| 20 | u32 | flags: bits 0..1 mode (0 solid or textured, 1 SDF text, 2 bitmap text), bits 16..31 SDF screen pixel range in unsigned 8.8 fixed point |
+| 20 | u32 | flags: bits 0..1 mode (0 solid or textured, 1 SDF text, 2 bitmap text, 3 ring), bits 16..31 SDF screen pixel range in unsigned 8.8 fixed point; mode 3: bits 2..31 radius as f32 bits 2..31 |
 
 Modes 0 and 2 output `color * texture`. Mode 1 outputs `color` with alpha
 `smoothstep(0.5 - w, 0.5 + w, sample.r)`, `w = 0.5 / max(px_range, 1)`.
+
+Mode 3 (`ui_im.draw.ring`) uses one quad per ring. uv is the vertex offset from the ring
+centre in pixels. Even vertices carry the inner colour and radius, odd vertices the outer ones,
+and quads start on a multiple of four vertices. `common.slang`'s `ui_ring` gives the output: at
+distance `d = length(uv)` the colour blends linearly from inner to outer, and alpha is scaled by
+`clamp(0.5 + outer - d, 0, 1) * clamp(0.5 + d - inner, 0, 1)` (inner factor 1 when inner is 0).
+A fragment shader paired with `vs_ui` declares the ring parameters after the original four
+varyings, as `ui_im.slang` does (semantics `RING0..2`), so their locations stay put.
 
 UI push constants, 20 bytes: 0: u32 vertex_buf, 4: u32 texture, 8: u32 sampler,
 12: f32 1/screen_width, 16: f32 1/screen_height.

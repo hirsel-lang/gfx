@@ -1,5 +1,6 @@
-// Prints, as two lines of lowercase hex, a ui_im frame packed by draw.pack_draw_list and the
-// built-in 128x64 RGBA8 bitmap atlas. tests/c/test_vulkan_smoke.c renders the frame through
+// Prints, as three lines of lowercase hex, a ui_im frame packed by draw.pack_draw_list, the
+// built-in 128x64 RGBA8 bitmap atlas and a packed 192 x 48 frame of rings (test 7b lists them).
+// tests/c/test_vulkan_smoke.c renders the frame through
 // shaders/ui_im.slang and checks its pixels against values derived by hand from this widget:
 //   viewport 48 x 16
 //   solid rect (1, 1, 6, 6), color (200, 40, 20, 255)             -> mode 0, texture 0
@@ -55,9 +56,21 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     ui_im.draw.pack_draw_list(mut frame, ctx.draw_list)
     let mut atlas: Bytes = list.new()
     ui_im.font.bitmap_atlas_rgba8(mut atlas)
+    let mut rings = ui_im.new_context(64, 64, 8, 8, 16)
+    ui_im.begin_frame(mut rings, 192.0f32, 48.0f32, ui_im.empty_input())
+    let white = ui_im.color_rgba(255u8, 255u8, 255u8, 255u8)
+    let black = ui_im.color_rgba(0u8, 0u8, 0u8, 255u8)
+    ui_im.draw.ring(mut rings, math3d.Vec2(x: 24.5f32, y: 24.5f32), 10.0f32, 20.0f32, white, white)
+    ui_im.draw.ring(mut rings, math3d.Vec2(x: 72.0f32, y: 24.5f32), 10.0f32, 20.0f32, white, white)
+    ui_im.draw.ring(mut rings, math3d.Vec2(x: 120.5f32, y: 24.5f32), 10.0f32, 20.0f32, black, white)
+    ui_im.draw.circle_filled(mut rings, math3d.Vec2(x: 168.5f32, y: 24.5f32), 20.0f32, white)
+    ui_im.end_frame(mut rings)
+    let mut ring_frame: Bytes = list.new()
+    ui_im.draw.pack_draw_list(mut ring_frame, rings.draw_list)
     let mut text = string.new()
     push_hex(mut text, frame)
     push_hex(mut text, atlas)
+    push_hex(mut text, ring_frame)
     match stdout.write(out, text) {
         Ok(()) => Ok(()),
         Error(_) => Error(Exit(status: 1)),

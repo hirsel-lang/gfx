@@ -666,6 +666,91 @@ int main(int argc, char **argv) {
         assert(ui_bad == 0u);
         printf("  PASS\n");
 
+        /* Test 7b: ui_im rings (draw.ring, mode 3) on a transparent 192x48 target. tools/ui_frame
+         * draws, one 42 px quad each, A: centre (24.5, 24.5), radii 10..20, white; B: centre
+         * (72, 24.5), radii 10..20, white; C: centre (120.5, 24.5), radii 10..20, black to white;
+         * D: circle_filled centre (168.5, 24.5), r 20, white. Pixel (x, y) has its centre at
+         * (x + 0.5, y + 0.5), so the half-pixel centres put pixel centres exactly at the distances
+         * below. Hand values from coverage = clamp(0.5 + 20 - d) * clamp(0.5 + d - 10), straight
+         * alpha blending onto (0, 0, 0, 0) leaving rgb = alpha = 255 * coverage for white:
+         *   A (39,24) d 15 -> 255; (44,24) d 20 -> 127.5; (34,24) d 10 -> 127.5;
+         *     (24,4) d 20 straight up -> 127.5; (24,24) d 0 -> 0
+         *   B (92,24) d 20.5 -> 0; (81,24) d 9.5 -> 0; (87,24) d 15.5 -> 255
+         *   C (135,24) d 15 -> rgb 127.5 (midpoint of black and white), alpha 255
+         *   D (168,24) d 0 -> 255 (inner factor 1 at inner radius 0) */
+        printf("[test 7b] ui_im ring coverage and gradient through the UI shader...\n");
+        {
+            const uint32_t RW = 192u, RH = 48u;
+            size_t ring_len = 0;
+            snprintf(ui_path, sizeof(ui_path), "%s/ring_frame.bin", ui_dir);
+            uint8_t *ring = oracle_read_file(ui_path, &ring_len);
+            assert(ring && ring_len >= 32u);
+            uint32_t rh[6];
+            memcpy(rh, ring, sizeof(rh));
+            const uint32_t rnv = rh[3], rni = rh[4], rnc = rh[5];
+            assert(ring_len == 32u + rnv * 24u + rni * 4u + rnc * 32u && rnv == 16u && rnc == 1u);
+            const uint8_t *rverts = ring + 32u;
+            const uint8_t *ridx = rverts + rnv * 24u;
+            const uint8_t *rcmds = ridx + rni * 4u;
+            uint32_t rcmd[4];
+            memcpy(rcmd, rcmds, sizeof(rcmd));
+            assert(rcmd[2] == 0u && rcmd[3] == 3u);
+            uint32_t td_ring_rt[7] = { RW, RH, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_RT | HGFX_TEX_TRANSFER_SRC, 1u };
+            HgfxTexture *ring_rt = hgfx_create_texture(ctx, td_ring_rt, 7u);
+            HgfxBuffer *ring_rb = hgfx_create_buffer(ctx, RW * RH * 4u, HGFX_USAGE_READBACK);
+            assert(ring_rt && ring_rb);
+            assert(hgfx_upload_u8(ctx, ui_vb, 0u, rverts, rnv * 24u) == HGFX_OK);
+            assert(hgfx_upload_u8(ctx, ui_ib, 0u, ridx, rni * 4u) == HGFX_OK);
+            const float clear0[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
+            cmd_reset(&cb);
+            cmd_begin_render(&cb, hgfx_texture_bindless_id(ctx, ring_rt, 0u), HGFX_TEX_ID_NONE, HGFX_TEX_ID_NONE,
+                             hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, HGFX_LOAD_DONT_CARE, HGFX_STORE_DONT_CARE, 1u),
+                             clear0, 1.0f, (uint16_t)RW, (uint16_t)RH);
+            cmd_set_viewport_scissor(&cb, RW, RH);
+            cmd_bind_graphics(&cb, 6u);
+            cmd_bind_index(&cb, hgfx_buffer_bindless_id(ctx, ui_ib), 0u, HGFX_INDEX_U32);
+            struct { uint32_t vb, tex, sampler; float inv_w, inv_h; } rpush = {
+                hgfx_buffer_bindless_id(ctx, ui_vb), hgfx_texture_bindless_id(ctx, ui_tex[0], 0u),
+                ui_sampler[0], 1.0f / (float)RW, 1.0f / (float)RH };
+            cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &rpush, sizeof(rpush));
+            cmd_draw_indexed(&cb, rcmd[1], 1u, rcmd[0], 0, 0u);
+            cmd_end_render(&cb);
+            cmd_barrier(&cb, HGFX_BARRIER_RENDER_TO_TRANSFER);
+            cmd_copy_tex_to_buf(&cb, hgfx_texture_bindless_id(ctx, ring_rt, 0u), hgfx_buffer_bindless_id(ctx, ring_rb), 0u, RW, RH);
+            assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+            assert(hgfx_frame_latch_and_submit(ctx, buf_cam, 0u, vp_a, 16u) == HGFX_OK);
+            assert(hgfx_wait_idle(ctx) == HGFX_OK);
+            uint8_t ring_px[192 * 48 * 4];
+            assert(hgfx_internal_readback_buffer(ctx, ring_rb, 0u, ring_px, sizeof(ring_px)) == HGFX_OK);
+            /* x, y, wanted rgb and alpha in 8-bit steps times two (255 = 510, 127.5 = 255) */
+            static const uint32_t probes[][4] = {
+                { 39u, 24u, 510u, 510u }, { 44u, 24u, 255u, 255u }, { 34u, 24u, 255u, 255u },
+                { 24u, 4u, 255u, 255u },  { 24u, 24u, 0u, 0u },
+                { 92u, 24u, 0u, 0u },     { 81u, 24u, 0u, 0u },     { 87u, 24u, 510u, 510u },
+                { 135u, 24u, 255u, 510u },
+                { 168u, 24u, 510u, 510u },
+            };
+            uint32_t ring_bad = 0u;
+            for (size_t k = 0; k < sizeof(probes) / sizeof(probes[0]); ++k) {
+                const uint8_t *got = ring_px + (probes[k][1] * RW + probes[k][0]) * 4u;
+                int ok = 1;
+                for (uint32_t ch = 0; ch < 4u; ++ch) {
+                    int want2 = (int)(ch < 3u ? probes[k][2] : probes[k][3]);
+                    if (abs(2 * (int)got[ch] - want2) > 2) ok = 0;
+                }
+                printf("  ring pixel (%u,%u) = (%u,%u,%u,%u), want rgb %.1f alpha %.1f%s\n", probes[k][0],
+                       probes[k][1], got[0], got[1], got[2], got[3], probes[k][2] / 2.0, probes[k][3] / 2.0,
+                       ok ? "" : "  MISMATCH");
+                if (!ok) ring_bad++;
+            }
+            assert(ring_bad == 0u);
+            printf("  PASS\n");
+            free(ring);
+            hgfx_destroy_buffer(ring_rb);
+            hgfx_destroy_texture(ring_rt);
+        }
+
         free(frame); free(atlas);
         hgfx_destroy_buffer(ui_vb); hgfx_destroy_buffer(ui_ib); hgfx_destroy_buffer(ui_rb);
         for (uint32_t i = 0; i < 3u; ++i) hgfx_destroy_texture(ui_tex[i]);

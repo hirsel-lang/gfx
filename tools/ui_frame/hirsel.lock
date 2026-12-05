@@ -3,17 +3,17 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/math3d@1", LockRow(
             kind: Published(
-                version: "1.0.0",
-                root: "sha256:ce0b1fa72f5ac4ca8fe4d39c47cb15dc090b562eb2d14783adcd2dee587d23bf",
-                source: Via("hirsel.ai/ui_im@1"),
+                version: "1.1.0",
+                root: "sha256:98970fa94c946649f019c142083c6948e9928a69bd777f779bfac306c65c576d",
+                source: Git(url: "https://github.com/hirsel-lang/math3d", rev: "fe05e99c670dd415c0cdc6bb3e4c33cab69a64de"),
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/ui_im@1", LockRow(
             kind: Published(
-                version: "1.0.0",
-                root: "sha256:8409d1217e062450f397b8701918e5d7b5ac7e7d99cd4cb5a2ddf760a7046688",
-                source: Git(url: "https://github.com/hirsel-lang/ui_im", rev: "b91d2b9201fd77c07143c3c59458686166800bf2"),
+                version: "1.1.0",
+                root: "sha256:2cef10611874d3b7b5bbe7e3ac926b18bd1b4de53b634c5ade3af00aef6e04dd",
+                source: Git(url: "https://github.com/hirsel-lang/ui_im", rev: "3533744d6269c918021bde608c9bdb79818ecae0"),
             ),
             edges: ["hirsel.ai/math3d@1", "std@1"],
         )),
@@ -22,7 +22,7 @@ pkg_v1.Lock(
                 version: "0.1.0",
                 dir: ".",
             ),
-            edges: ["hirsel.ai/ui_im@1", "std@1"],
+            edges: ["hirsel.ai/math3d@1", "hirsel.ai/ui_im@1", "std@1"],
         )),
         ("std@1", LockRow(
             kind: Toolchain,

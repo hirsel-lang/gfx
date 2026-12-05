@@ -67,7 +67,7 @@
       "entry": "fs_ui",
       "file": "ui_fs.wgsl",
       "push_bytes": 20,
-      "sha256": "0e2349dc7816a2dbf3bedf04638d0a954d5e3e93c9e65c244c101b141ff9b453",
+      "sha256": "891ed748bff64e79ac68d01b8dd7672450b05d1c5eb7cc7b23eab28fc12f70ae",
       "stage": "fragment"
     },
     "ui_vs": {
@@ -78,7 +78,7 @@
       "entry": "vs_ui",
       "file": "ui_vs.wgsl",
       "push_bytes": 20,
-      "sha256": "90e99a501a491040233d77ed73bed3f093a51800da569492a427c46fde2fedc3",
+      "sha256": "11370ce39748f5a5912e3076e230cfeb7cd992c63eeeb2dc33c17dcb0791e58e",
       "stage": "vertex"
     },
     "voxel_cull": {
