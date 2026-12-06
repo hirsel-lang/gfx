@@ -189,7 +189,7 @@ tools/ui-frame.sh hirsel build/ui
 
 # Display listing and placement on a real compositor (weston's headless backend)
 cc -std=c11 -Wall -Wextra -Werror -Ic tests/c/test_wayland_weston.c build/libhgfx.a \
-  -lvulkan -lwayland-client -lxkbcommon -lm -o build/test_wayland_weston
+  -lvulkan -lwayland-client -lxkbcommon -pthread -lm -o build/test_wayland_weston
 tools/weston-law.sh build/test_wayland_weston
 
 # Clipboard text read back by a second client (sway's headless backend and a virtual keyboard)

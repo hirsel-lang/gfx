@@ -108,7 +108,7 @@ jobs:
       - name: List the output and place the window on weston's headless backend
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Werror -Ic tests/c/test_wayland_weston.c build/libhgfx.a \
-            -lvulkan -lwayland-client -lxkbcommon -lm -o build/test_wayland_weston
+            -lvulkan -lwayland-client -lxkbcommon -pthread -lm -o build/test_wayland_weston
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json tools/weston-law.sh build/test_wayland_weston
 
       - name: Round-trip clipboard text through a second client on sway's headless backend

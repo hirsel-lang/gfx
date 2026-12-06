@@ -9,7 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -811,30 +810,23 @@ static const struct wl_data_device_listener g_data_device_listener = {
     .selection = device_selection,
 };
 
-// Hirsel gap: hl tools/native-toolchain/linux/glibc.symbols admits `syscall` and `write` but
-// not read, pthread_sigmask, sigemptyset, sigaddset, sigismember, sigpending or sigtimedwait, so
-// these reach the kernel through syscall with the kernel's 64-bit signal set.
-#define HGFX_SIGPIPE_BIT (1ull << (SIGPIPE - 1))
-
-static ssize_t read_fd(int fd, uint8_t *buf, size_t len) {
-    return (ssize_t)syscall(SYS_read, fd, buf, len);
-}
-
 /* Writes to a pipe whose reader may have gone, without letting SIGPIPE end the process: the
  * signal is blocked on this thread around the write, and one the write raised is consumed
  * before the old mask returns, unless one was already pending. */
 static ssize_t write_no_sigpipe(int fd, const uint8_t *buf, size_t len) {
-    uint64_t pipe_set = HGFX_SIGPIPE_BIT, old_mask = 0u, pending = 0u;
-    syscall(SYS_rt_sigpending, &pending, sizeof(pending));
-    int was_pending = (pending & HGFX_SIGPIPE_BIT) != 0u;
-    syscall(SYS_rt_sigprocmask, SIG_BLOCK, &pipe_set, &old_mask, sizeof(pipe_set));
+    sigset_t pipe_set, old_mask, pending;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    sigpending(&pending);
+    int was_pending = sigismember(&pending, SIGPIPE) == 1;
+    pthread_sigmask(SIG_BLOCK, &pipe_set, &old_mask);
     ssize_t n = write(fd, buf, len);
     int err = errno;
     if (n < 0 && err == EPIPE && !was_pending) {
         const struct timespec zero = {0, 0};
-        syscall(SYS_rt_sigtimedwait, &pipe_set, NULL, &zero, sizeof(pipe_set));
+        sigtimedwait(&pipe_set, NULL, &zero);
     }
-    syscall(SYS_rt_sigprocmask, SIG_SETMASK, &old_mask, NULL, sizeof(old_mask));
+    pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
     errno = err;
     return n;
 }
@@ -1367,7 +1359,7 @@ int32_t hgfx_win_get_clipboard_text(HgfxWindow *w, uint8_t **text, uint64_t *len
             buf = next;
             cap = grown;
         }
-        ssize_t n = read_fd(fds[0], buf + used, (size_t)(cap - used));
+        ssize_t n = read(fds[0], buf + used, (size_t)(cap - used));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) {
             rc = HGFX_ERR_DEVICE_LOST;

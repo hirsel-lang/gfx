@@ -711,13 +711,6 @@ int32_t hgfx_win_place(HgfxWindow *w, uint32_t kind, uint32_t display_id,
     return HGFX_OK;
 }
 
-/* The value of NSPasteboardTypeString (public.utf8-plain-text). */
-// Hirsel gap: hl tools/native-toolchain/darwin/AppKit.symbols does not admit the
-// _NSPasteboardTypeString constant, so its documented value is spelled here.
-static NSString *pasteboard_text_type(void) {
-    return @"public.utf8-plain-text";
-}
-
 int32_t hgfx_win_set_clipboard_text(HgfxWindow *w, const uint8_t *text, uint64_t len) {
     (void)w;
     if (len > NSUIntegerMax) return HGFX_ERR_INVALID_ARG;
@@ -728,7 +721,7 @@ int32_t hgfx_win_set_clipboard_text(HgfxWindow *w, const uint8_t *text, uint64_t
         if (!str) return HGFX_ERR_INVALID_ARG;
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         [pb clearContents];
-        BOOL ok = [pb setString:str forType:pasteboard_text_type()];
+        BOOL ok = [pb setString:str forType:NSPasteboardTypeString];
         [str release];
         return ok ? HGFX_OK : HGFX_ERR_UNSUPPORTED;
     }
@@ -739,7 +732,7 @@ int32_t hgfx_win_get_clipboard_text(HgfxWindow *w, uint8_t **text, uint64_t *len
     *text = NULL;
     *len = 0u;
     @autoreleasepool {
-        NSString *str = [[NSPasteboard generalPasteboard] stringForType:pasteboard_text_type()];
+        NSString *str = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
         if (!str) return HGFX_STATUS_NO_TEXT;
         NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
         if (!data) return HGFX_STATUS_NO_TEXT;

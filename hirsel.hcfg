@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.4.0",
+    version: "1.4.1",
     min_hirsel: "0.4.4",
     charge: ChargeV1,
     sources: [
@@ -40,7 +40,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
-                    sha256: "be2f2fcd16bee3c84f54d8ff79ce53758b90953f43b14159e59383137a7cf547",
+                    sha256: "0e1d4ba8b6ec88e315e44bb0ebc4cde4971f2d2e748ffd91f85b4bb5359a01db",
                     system: Some(["vulkan", "wayland-client", "xkbcommon"]),
                 ),
             ],
