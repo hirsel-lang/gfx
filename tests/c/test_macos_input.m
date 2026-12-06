@@ -15,17 +15,29 @@
  *     the window the asked size;
  *   - a wheel turned down and right adds positive wheel_y and wheel_x (wl_pointer.axis);
  *   - a Command key event carrying only the generic Command flag is a press and its release;
+ *   - with the pointer captured, synthesized relative motion and a left click (which no GCMouse
+ *     sees: VMs, Screen Sharing, automation) arrive through hgfx_poll_pointer_samples as captured
+ *     motion deltas and one button press and release, counted once whether or not a GCMouse is
+ *     attached (zwp_relative_pointer_v1 motion and wl_pointer buttons while locked);
+ *   - after the green button's full screen and its exit, the window has the content size it had
+ *     before entering, also when accessibility gave it that size;
+ *   - Control-Command-F (View > Enter Full Screen) enters full screen and a second one leaves it;
  *   - Command-Q is a close request (EVENT_CLOSE), not a key press.
- */
+ * Run as `test_macos_input ax-frame PID X Y W H` or `ax-fullscreen PID`, it is the separate
+ * accessibility client that moves and sizes the window or presses its full screen button. */
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <GameController/GameController.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #include <objc/runtime.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <mach-o/dyld.h>
 
 #include "hgfx.h"
 #include "hgfx_display_layout.h"
@@ -377,6 +389,214 @@ static void law_quit_is_close(void) {
     printf("quit: Command-Q arrived as EVENT_CLOSE only\n");
 }
 
+static HgfxPointerSample g_samples[LOG_CAP];
+static size_t g_sample_count;
+
+static void drain_samples(void) {
+    HgfxPointerSample batch[64];
+    uint64_t meta[3];
+    for (;;) {
+        int32_t n = hgfx_poll_pointer_samples(g_ctx, (uint8_t *)batch, sizeof(batch), meta, 3u);
+        if (n < 0) fail("hgfx_poll_pointer_samples failed");
+        for (int32_t i = 0; i < n && g_sample_count < LOG_CAP; ++i) g_samples[g_sample_count++] = batch[i];
+        if (n < 64) return;
+    }
+}
+
+static void post_relative(int dx, int dy) {
+    CGEventRef here = CGEventCreate(NULL);
+    CGPoint p = CGEventGetLocation(here);
+    CFRelease(here);
+    CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p, kCGMouseButtonLeft);
+    CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, dx);
+    CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, dy);
+    post(ev);
+}
+
+static void post_button(CGEventType type) {
+    CGEventRef here = CGEventCreate(NULL);
+    CGPoint p = CGEventGetLocation(here);
+    CFRelease(here);
+    post(CGEventCreateMouseEvent(NULL, type, p, kCGMouseButtonLeft));
+}
+
+static int64_t g_sum_dx, g_sum_dy;
+static int g_presses, g_releases;
+
+static void tally_samples(void) {
+    g_sum_dx = g_sum_dy = 0;
+    g_presses = g_releases = 0;
+    const uint32_t captured = HGFX_POINTER_FOCUSED | HGFX_POINTER_CAPTURED;
+    for (size_t i = 0; i < g_sample_count; ++i) {
+        HgfxPointerSample s = g_samples[i];
+        if ((s.flags & captured) != captured) continue;
+        if (s.kind == HGFX_POINTER_MOTION) {
+            g_sum_dx += s.dx_fp16;
+            g_sum_dy += s.dy_fp16;
+        } else if (s.kind == HGFX_POINTER_BUTTON && s.code == 0u) {
+            if (s.value) ++g_presses;
+            else ++g_releases;
+        }
+    }
+}
+
+static int captured_input_arrived(void) {
+    drain_samples();
+    tally_samples();
+    return g_sum_dx == 35 * 65536 && g_sum_dy == -15 * 65536 && g_presses == 1 && g_releases == 1;
+}
+
+/* Synthesized input (CGEvent, Screen Sharing, a VM) reaches no GCMouse, attached or not (the
+ * hosted runner has one); the captured pointer takes its deltas and buttons from AppKit's events.
+ * The first motion after the lock is dropped (it carries the warp to the window's centre), so a
+ * priming motion goes first. */
+static void law_captured_synthesized(void) {
+    printf("captured: GCMouse current %d, mice %lu\n", [GCMouse current] != nil,
+           (unsigned long)[[GCMouse mice] count]);
+    if (hgfx_set_cursor_locked(g_ctx, 1u) != HGFX_OK) fail("hgfx_set_cursor_locked(1)");
+    pump(0.3, NULL);
+    post_relative(50, 50); /* the first motion after the lock: dropped */
+    pump(0.3, NULL);
+    drain_samples();
+    g_sample_count = 0;
+    for (int i = 0; i < 5; ++i) post_relative(7, -3);
+    post_button(kCGEventLeftMouseDown);
+    post_button(kCGEventLeftMouseUp);
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
+    while (!captured_input_arrived() && [deadline timeIntervalSinceNow] > 0.0) {
+        poll_once();
+        usleep(5000);
+    }
+    pump(0.3, NULL);
+    drain_samples();
+    tally_samples();
+    printf("captured: samples %zu, dx %lld dy %lld (fp16), presses %d releases %d\n",
+           g_sample_count, (long long)g_sum_dx, (long long)g_sum_dy, g_presses, g_releases);
+    if (hgfx_set_cursor_locked(g_ctx, 0u) != HGFX_OK) fail("hgfx_set_cursor_locked(0)");
+    if (g_sum_dx != 35 * 65536 || g_sum_dy != -15 * 65536)
+        fail("captured relative motion (5 x (7, -3)) did not arrive as pointer sample deltas");
+    if (g_presses != 1 || g_releases != 1)
+        fail("a captured left click did not arrive as one button press and one release sample");
+    printf("captured: motion and a click arrived as captured pointer samples\n");
+}
+
+/* View > Enter Full Screen's key equivalent, as a user types it. */
+static void law_ctrl_cmd_f(void) {
+    pump(0.5, NULL);
+    if (in_fullscreen()) fail("the window was in full screen before Control-Command-F");
+    key(kVK_ANSI_F, kCGEventFlagMaskControl | kCGEventFlagMaskCommand);
+    if (!pump(6.0, in_fullscreen)) fail("Control-Command-F did not enter full screen");
+    pump(2.0, NULL); /* let the enter animation end */
+    key(kVK_ANSI_F, kCGEventFlagMaskControl | kCGEventFlagMaskCommand);
+    if (!pump(6.0, out_of_fullscreen)) fail("a second Control-Command-F did not leave full screen");
+    pump(2.0, NULL);
+    printf("full screen: Control-Command-F entered it and a second one left it\n");
+}
+
+static char g_self[1024];
+
+/* Runs this binary as the accessibility client (a separate process, as a user's tool is). */
+static void ax_client(const char *const *args) {
+    char *argv[10] = { g_self };
+    size_t n = 1;
+    for (; args[n - 1] && n < 9; ++n) argv[n] = (char *)args[n - 1];
+    argv[n] = NULL;
+    pid_t pid;
+    if (posix_spawn(&pid, g_self, NULL, NULL, argv, NULL) != 0) fail("posix_spawn");
+    /* The client's AX requests are answered by this process's run loop. */
+    int status = 0;
+    while (waitpid(pid, &status, WNOHANG) == 0) {
+        poll_once();
+        usleep(5000);
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) fail("the accessibility client failed");
+}
+
+static NSSize content_size(NSWindow *win) {
+    return [win contentRectForFrameRect:[win frame]].size;
+}
+
+/* Ramshoot's report: sized by accessibility, entering and leaving full screen by the green
+ * button gave back a different content size (AppKit's own saved frame, from before the
+ * accessibility resize). */
+static void law_frame_after_fullscreen(NSWindow *win) {
+    char pid[16];
+    snprintf(pid, sizeof(pid), "%d", (int)getpid());
+    const char *frame[] = { "ax-frame", pid, "40", "40", "1600", "900", NULL };
+    ax_client(frame);
+    pump(1.0, NULL);
+    NSSize before = content_size(win);
+    NSRect fb = [win frame];
+    const char *press[] = { "ax-fullscreen", pid, NULL };
+    ax_client(press);
+    if (!pump(6.0, in_fullscreen)) fail("the green button did not enter full screen");
+    pump(2.0, NULL);
+    ax_client(press);
+    if (!pump(6.0, out_of_fullscreen)) fail("the green button did not leave full screen");
+    pump(2.0, NULL);
+    NSSize after = content_size(win);
+    NSRect fa = [win frame];
+    printf("frame: before %.0fx%.0f content, frame %.0f,%.0f %.0fx%.0f; after %.0fx%.0f content, "
+           "frame %.0f,%.0f %.0fx%.0f\n", before.width, before.height, fb.origin.x, fb.origin.y,
+           fb.size.width, fb.size.height, after.width, after.height, fa.origin.x, fa.origin.y,
+           fa.size.width, fa.size.height);
+    /* toggleFullScreen: in both directions, as a program does. */
+    [win toggleFullScreen:nil];
+    if (!pump(6.0, in_fullscreen)) fail("toggleFullScreen: did not enter full screen");
+    pump(2.0, NULL);
+    [win toggleFullScreen:nil];
+    if (!pump(6.0, out_of_fullscreen)) fail("toggleFullScreen: did not leave full screen");
+    pump(2.0, NULL);
+    NSSize after2 = content_size(win);
+    printf("frame: toggleFullScreen: round trip gave %.0fx%.0f content\n", after2.width, after2.height);
+    if (after.width != before.width || after.height != before.height ||
+        after2.width != before.width || after2.height != before.height)
+        fail("leaving full screen did not give back the content size from before entering");
+    printf("frame: leaving full screen gave back the content size from before entering\n");
+}
+
+static AXUIElementRef ax_window(const char *pid) {
+    AXUIElementRef app = AXUIElementCreateApplication((pid_t)atoi(pid));
+    CFArrayRef wins = NULL;
+    AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, (CFTypeRef *)&wins);
+    CFRelease(app);
+    if (!wins || CFArrayGetCount(wins) == 0) {
+        fprintf(stderr, "ax: no window\n");
+        exit(1);
+    }
+    AXUIElementRef w = (AXUIElementRef)CFRetain(CFArrayGetValueAtIndex(wins, 0));
+    CFRelease(wins);
+    return w;
+}
+
+static int ax_main(int argc, char **argv) {
+    AXUIElementRef w = ax_window(argv[2]);
+    AXError rc = kAXErrorSuccess;
+    if (!strcmp(argv[1], "ax-frame") && argc == 7) {
+        CGPoint pos = CGPointMake(atof(argv[3]), atof(argv[4]));
+        CGSize size = CGSizeMake(atof(argv[5]), atof(argv[6]));
+        AXValueRef p = AXValueCreate(kAXValueCGPointType, &pos);
+        AXValueRef s = AXValueCreate(kAXValueCGSizeType, &size);
+        rc = AXUIElementSetAttributeValue(w, kAXPositionAttribute, p);
+        if (rc == kAXErrorSuccess) rc = AXUIElementSetAttributeValue(w, kAXSizeAttribute, s);
+        CFRelease(p);
+        CFRelease(s);
+    } else if (!strcmp(argv[1], "ax-fullscreen") && argc == 3) {
+        AXUIElementRef button = NULL;
+        rc = AXUIElementCopyAttributeValue(w, kAXFullScreenButtonAttribute, (CFTypeRef *)&button);
+        if (rc == kAXErrorSuccess) {
+            rc = AXUIElementPerformAction(button, kAXPressAction);
+            CFRelease(button);
+        }
+    } else {
+        fprintf(stderr, "ax: bad arguments\n");
+        return 2;
+    }
+    CFRelease(w);
+    if (rc != kAXErrorSuccess) fprintf(stderr, "ax: %s failed: %d\n", argv[1], (int)rc);
+    return rc == kAXErrorSuccess ? 0 : 1;
+}
+
 static void print_session(NSWindow *win) {
     TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
     CFStringRef id = source ? TISGetInputSourceProperty(source, kTISPropertyInputSourceID) : NULL;
@@ -395,8 +615,11 @@ static int window_is_key(void) {
     return win && [win isKeyWindow] && [NSApp isActive];
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc >= 3 && !strncmp(argv[1], "ax-", 3)) return ax_main(argc, argv);
+    uint32_t self_len = sizeof(g_self);
+    if (_NSGetExecutablePath(g_self, &self_len) != 0) fail("_NSGetExecutablePath");
     @autoreleasepool {
         g_ctx = hgfx_create(480u, 320u, 0u, NULL, 0u, NULL, 0u);
         if (!g_ctx) fail("hgfx_create");
@@ -418,6 +641,9 @@ int main(void) {
         law_wheel(win);
         law_generic_modifier();
         law_green_button(win);
+        law_frame_after_fullscreen(win);
+        law_captured_synthesized();
+        law_ctrl_cmd_f();
         law_quit_is_close();
 
         if (hgfx_destroy(g_ctx) != HGFX_OK) fail("hgfx_destroy");

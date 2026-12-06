@@ -12,6 +12,8 @@
  *   - `GCMouse` raw unaccelerated deltas on a high-priority serial GCD queue ->
  *     `_Atomic int64_t` fixed-point accumulators (scroll read via NSEvent, avoiding
  *     macOS 26.3.1 GCMouse scroll bug).
+ *     Motion and buttons GCMouse does not see (no GCMouse, or synthesized input) come
+ *     from NSEvent instead (`gcmouse_sees`).
  *   - `CGWarpMouseCursorPosition` paired immediately with
  *     `CGAssociateMouseAndMouseCursorPosition` + drop first event after lock.
  */
@@ -68,6 +70,8 @@ struct HgfxWindow {
     int      fs_state;          /* macOS full screen (green button, menu, ctrl-cmd-f): FS_* */
     int      place_pending;
     uint32_t pend_kind, pend_display, pend_w, pend_h, pend_refresh;
+    NSRect   windowed_frame;    /* the frame before entering full screen, restored on exit */
+    int      restore_frame;     /* restore windowed_frame on the run loop's next turn */
     int      menu_key_held;     /* menu_key's press went to the menu; drop its release too */
     uint32_t menu_key;
     struct HgfxWindow *next_reg;
@@ -200,7 +204,9 @@ static void apply_pending_placement(HgfxWindow *w) {
 static void hgfx_del_will_enter_fullscreen(id self, SEL _cmd, NSNotification *n) {
     (void)_cmd; (void)n;
     HgfxWindow *w = delegate_get_win(self);
-    if (w) w->fs_state = FS_ENTERING;
+    if (!w) return;
+    w->fs_state = FS_ENTERING;
+    w->windowed_frame = [w->window frame];
 }
 
 static void hgfx_del_did_enter_fullscreen(id self, SEL _cmd, NSNotification *n) {
@@ -229,8 +235,29 @@ static void hgfx_del_did_exit_fullscreen(id self, SEL _cmd, NSNotification *n) {
     HgfxWindow *w = delegate_get_win(self);
     if (!w) return;
     w->fs_state = FS_NONE;
+    /* AppKit can return the window to an older frame than the one it entered with (the frame it
+     * last saved, not one set later by accessibility or setFrame:), and can apply that frame
+     * after this notification; the window comes back as it went, now and on the run loop's next
+     * turn. A placement waiting for the exit, or asked for before that turn, sets its own frame
+     * instead. */
+    if (!w->place_pending && !NSIsEmptyRect(w->windowed_frame)) {
+        [w->window setFrame:w->windowed_frame display:YES];
+        w->restore_frame = 1;
+        [self performSelector:sel_registerName("hgfxRestoreWindowedFrame") withObject:nil
+                   afterDelay:0.0];
+    }
     win_sync_backing_size(w);
     apply_pending_placement(w);
+}
+
+static void hgfx_del_restore_windowed_frame(id self, SEL _cmd) {
+    (void)_cmd;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w || !w->restore_frame) return;
+    w->restore_frame = 0;
+    if (w->fs_state != FS_NONE || NSEqualRects([w->window frame], w->windowed_frame)) return;
+    [w->window setFrame:w->windowed_frame display:YES];
+    win_sync_backing_size(w);
 }
 
 static void hgfx_del_fail_enter_fullscreen(id self, SEL _cmd, NSWindow *win) {
@@ -509,6 +536,8 @@ static void ensure_delegate_class(void) {
                             (IMP)hgfx_del_will_exit_fullscreen, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidExitFullScreen:"),
                             (IMP)hgfx_del_did_exit_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("hgfxRestoreWindowedFrame"),
+                            (IMP)hgfx_del_restore_windowed_frame, "v@:");
             class_addMethod(cls, sel_registerName("windowDidFailToEnterFullScreen:"),
                             (IMP)hgfx_del_fail_enter_fullscreen, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidFailToExitFullScreen:"),
@@ -620,10 +649,11 @@ static NSString *joined(const char *prefix, NSString *name) {
     return [[NSString stringWithUTF8String:prefix] stringByAppendingString:name];
 }
 
-/* Once per process: the app menu (Hide, Hide Others, Show All, Quit) and the Window menu
- * (Minimize; AppKit adds Enter Full Screen there with the system's current key equivalent), with
- * the system key equivalents. gfx starts the application (hgfx_win_create), so the menu bar is its
- * to set; the one-item bar finishLaunching leaves has no commands. */
+/* Once per process: the app menu (Hide, Hide Others, Show All, Quit), the View menu (Enter Full
+ * Screen, which AppKit retitles Exit Full Screen while the key window is in it) and the Window
+ * menu (Minimize), with the system key equivalents. AppKit adds no full screen item to a menu bar
+ * it did not load from a nib, so View holds it. gfx starts the application (hgfx_win_create), so
+ * the menu bar is its to set; the one-item bar finishLaunching leaves has no commands. */
 static void install_app_menu(void) {
     static int installed;
     if (installed) return;
@@ -641,6 +671,11 @@ static void install_app_menu(void) {
     [app addItem:[NSMenuItem separatorItem]];
     add_item(app, joined("Quit ", name), "terminate:", [NSString stringWithUTF8String:"q"],
              NSEventModifierFlagCommand);
+
+    NSMenu *view = add_submenu(bar, [NSString stringWithUTF8String:"View"]);
+    add_item(view, [NSString stringWithUTF8String:"Enter Full Screen"], "toggleFullScreen:",
+             [NSString stringWithUTF8String:"f"],
+             NSEventModifierFlagControl | NSEventModifierFlagCommand);
 
     NSMenu *window = add_submenu(bar, [NSString stringWithUTF8String:"Window"]);
     add_item(window, [NSString stringWithUTF8String:"Minimize"], "performMiniaturize:",
@@ -708,7 +743,7 @@ HgfxWindow *hgfx_win_create(
         }
         w->view = [w->window contentView];
         [w->window makeFirstResponder:w->view];
-        /* Mouse-moved events, for HGFX_EVENT_MOUSE_POS and the no-GCMouse delta fallback. */
+        /* Mouse-moved events, for HGFX_EVENT_MOUSE_POS and the deltas no GCMouse sees. */
         [w->window setAcceptsMouseMovedEvents:YES];
         [w->view setWantsLayer:YES];
         w->layer = [[CAMetalLayer alloc] init];
@@ -863,6 +898,17 @@ static void push_pointer_position(HgfxWindow *w, NSEvent *ev, int dragging, uint
     hgfx_input_push_event(w->input, &pos);
 }
 
+/* Whether the attached GCMouse also reports this AppKit mouse event. GCMouse reads the HID
+ * device, so it never sees synthesized input (CGEventPost, Screen Sharing, remote and automation
+ * tools), which carries its poster's process ID; the window server's own events carry 0. Relative
+ * motion and buttons that GCMouse does not see come from the AppKit event instead, so each
+ * movement is counted exactly once whether or not a GCMouse is attached. */
+static int gcmouse_sees(HgfxWindow *w, NSEvent *ev) {
+    if (!w->active_mouse) return 0;
+    CGEventRef cg = [ev CGEvent];
+    return !cg || CGEventGetIntegerValueField(cg, kCGEventSourceUnixProcessID) == 0;
+}
+
 int32_t hgfx_win_poll(HgfxWindow *w) {
     if (!w) return HGFX_OK;
     @autoreleasepool {
@@ -902,18 +948,20 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                            t == NSEventTypeRightMouseDragged || t == NSEventTypeOtherMouseDragged)
                 {
                     push_pointer_position(w, ev, t != NSEventTypeMouseMoved, tms);
+                    int gc = gcmouse_sees(w, ev);
                     if (w->just_enabled_relative) {
                         w->just_enabled_relative = 0; /* PROSPECT §6 quirk #3 */
-                    } else if (!w->os_locked || !w->active_mouse) {
-                        /* Trackpad fallback when no GCMouse connected */
+                    } else if (!w->os_locked || !gc) {
                         int64_t adx = (int64_t)([ev deltaX] * 65536.0);
                         int64_t ady = (int64_t)([ev deltaY] * 65536.0);
-                        if (!w->active_mouse) {
+                        if (!gc) {
                             atomic_fetch_add_explicit(&w->input->dx_fp16, adx, memory_order_acq_rel);
                             atomic_fetch_add_explicit(&w->input->dy_fp16, ady, memory_order_acq_rel);
                             atomic_store_explicit(&w->input->last_event_ns, hgfx_mono_ns(), memory_order_release);
                         }
-                        if ([ev window] == w->window)
+                        /* While locked AppKit gives moves no window (the cursor is hidden
+                         * and disassociated); the lock holds only while the window is key. */
+                        if (w->os_locked || [ev window] == w->window)
                             hgfx_pointer_push(w->input, (HgfxPointerSample){
                                 .kind = HGFX_POINTER_MOTION, .time_ns = (uint64_t)(ev.timestamp * 1e9),
                                 .dx_fp16 = adx, .dy_fp16 = ady,
@@ -948,7 +996,7 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                     ie.value = down ? 1u : 0u;
                     ie.time_ms = tms;
                     hgfx_input_push_event(w->input, &ie);
-                    if ((!w->active_mouse || !w->os_locked) && [ev window] == w->window)
+                    if ((!w->os_locked || !gcmouse_sees(w, ev)) && [ev window] == w->window)
                         hgfx_pointer_push(w->input, (HgfxPointerSample){
                             .kind = HGFX_POINTER_BUTTON, .code = btn, .value = down ? 1u : 0u,
                             .time_ns = (uint64_t)(ev.timestamp * 1e9),
@@ -1156,6 +1204,7 @@ int32_t hgfx_win_place(HgfxWindow *w, uint32_t kind, uint32_t display_id,
 
 static int32_t place_now(HgfxWindow *w, uint32_t kind, uint32_t display_id,
                          uint32_t width, uint32_t height, uint32_t refresh_mhz) {
+    w->restore_frame = 0; /* the placement's frame wins over the one from before full screen */
     @autoreleasepool {
         NSScreen *screen = find_screen(display_id);
         if (!screen) return HGFX_ERR_INVALID_ARG;
