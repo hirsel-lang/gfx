@@ -11,9 +11,10 @@
 // Command bytes are decoded by web/hgfx_cmd.wasm, which is c/hgfx_cmd.c built
 // for wasm32 (web/build_wasm.sh), so packet validation is the native code.
 
-export const OK = 0, STATUS_OCCLUDED = 1, STATUS_RESIZED = 2, STATUS_BUSY = 3, STATUS_RECREATE = 4;
+export const OK = 0, STATUS_OCCLUDED = 1, STATUS_RESIZED = 2, STATUS_BUSY = 3, STATUS_RECREATE = 4,
+  STATUS_NO_TEXT = 5;
 export const ERR_DEVICE_LOST = -1, ERR_PSO_CACHE_MISS = -2, ERR_INVALID_CMD = -3, ERR_OOM = -4,
-  ERR_INVALID_ARG = -5, ERR_UNSUPPORTED = -6;
+  ERR_INVALID_ARG = -5, ERR_UNSUPPORTED = -6, ERR_NO_FOCUS = -7, ERR_TIMEOUT = -8;
 export const FLAG_HDR = 2, FLAG_VALIDATION = 4, FLAG_FAIL_ON_PSO_MISS = 8, FLAG_HEADLESS = 16;
 export const BACKEND_WEBGPU = 3;
 export const CAP_PRESENT_TIMING = 1, CAP_PIPELINE_LIBRARY = 2, CAP_DRAW_INDIRECT_COUNT = 4,
@@ -110,6 +111,9 @@ async function loadDecoder(source) {
  *   opts.atomicBytes         region for HGFX_USAGE_INDIRECT buffers (default 1 MiB)
  *   opts.decoder             optional WebAssembly.Module or bytes of hgfx_cmd.wasm
  */
+// The headless clipboard: null until a headless context sets text.
+let headlessClipboard = null;
+
 export async function create(opts = {}) {
   const fail = (code, msg) => { const e = new Error(msg); e.code = code; throw e; };
   const flags = opts.flags >>> 0;
@@ -532,6 +536,39 @@ class Context {
     if (locked) this.input.requestLock();
     else if (document.pointerLockElement === this.canvas) document.exitPointerLock();
     return OK;
+  }
+
+  /**
+   * hgfx_set_clipboard_text: writes UTF-8 `text` (a Uint8Array) with
+   * navigator.clipboard.writeText, which needs a focused document and
+   * usually transient user activation; a refusal is HGFX_ERR_UNSUPPORTED.
+   * A headless context keeps one clipboard per realm, as native headless does.
+   */
+  async setClipboardText(text) {
+    if (this.destroyed) return this._refuse(ERR_INVALID_ARG, 'context destroyed');
+    let str;
+    try { str = new TextDecoder('utf-8', { fatal: true }).decode(text); }
+    catch { return this._refuse(ERR_INVALID_ARG, 'clipboard text is not UTF-8'); }
+    if (this.headless) { headlessClipboard = str; return OK; }
+    try { await navigator.clipboard.writeText(str); }
+    catch (e) { return this._refuse(ERR_UNSUPPORTED, `clipboard write refused: ${e}`); }
+    return OK;
+  }
+
+  /**
+   * hgfx_get_clipboard_text: resolves to { status, bytes } with status OK and
+   * the UTF-8 bytes, STATUS_NO_TEXT, or a negative error. readText needs the
+   * page's clipboard-read permission; a refusal is HGFX_ERR_UNSUPPORTED.
+   */
+  async getClipboardText() {
+    if (this.destroyed) return { status: this._refuse(ERR_INVALID_ARG, 'context destroyed') };
+    let str = headlessClipboard;
+    if (!this.headless) {
+      try { str = await navigator.clipboard.readText(); }
+      catch (e) { return { status: this._refuse(ERR_UNSUPPORTED, `clipboard read refused: ${e}`) }; }
+    }
+    if (str === null) return { status: STATUS_NO_TEXT };
+    return { status: OK, bytes: new TextEncoder().encode(str) };
   }
 
   /** hgfx_get_displays and hgfx_get_display_modes: a page cannot list displays or modes. */

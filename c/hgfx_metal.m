@@ -367,6 +367,19 @@ int32_t hgfx_set_window_placement(void *ctx_handle, uint32_t kind, uint32_t disp
                               refresh_mhz, &ctx->width, &ctx->height, &ctx->headless_scale_x120);
 }
 
+int32_t hgfx_set_clipboard_text(void *ctx_handle, const uint8_t *text, uint64_t text_len) {
+    HgfxContext *ctx = ctx_handle;
+    if (!ctx) return HGFX_ERR_INVALID_ARG;
+    return hgfx_clipboard_set(ctx->window, text, text_len);
+}
+
+int32_t hgfx_get_clipboard_text(void *ctx_handle, uint8_t *out, uint64_t out_len,
+                                uint64_t *len_out, uint64_t len_words) {
+    HgfxContext *ctx = ctx_handle;
+    if (!ctx) return HGFX_ERR_INVALID_ARG;
+    return hgfx_clipboard_get(ctx->window, out, out_len, len_out, len_words);
+}
+
 int32_t hgfx_set_cursor_locked(void *ctx_handle, uint32_t locked) {
     HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_ERR_INVALID_ARG;

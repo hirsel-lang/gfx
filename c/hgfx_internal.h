@@ -200,6 +200,15 @@ int32_t  hgfx_win_get_display_modes(HgfxWindow *win, uint32_t display_id,
 int32_t  hgfx_win_place(HgfxWindow *win, uint32_t kind, uint32_t display_id,
                         uint32_t width, uint32_t height, uint32_t refresh_mhz);
 int32_t  hgfx_win_set_cursor_locked(HgfxWindow *win, uint32_t locked);
+/* Clipboard text. hgfx_clipboard_set and _get (c/hgfx_clipboard.c) are the public entries'
+ * shared bodies; a NULL window is the headless backend's per-process clipboard. The shim's
+ * hgfx_win_get_clipboard_text stores a malloc'd copy of the text, which the caller frees, in
+ * *text and returns HGFX_OK, or returns HGFX_STATUS_NO_TEXT or an error with *text NULL. */
+int32_t  hgfx_clipboard_set(HgfxWindow *win, const uint8_t *text, uint64_t len);
+int32_t  hgfx_clipboard_get(HgfxWindow *win, uint8_t *out, uint64_t out_len,
+                            uint64_t *len_out, uint64_t len_words);
+int32_t  hgfx_win_set_clipboard_text(HgfxWindow *win, const uint8_t *text, uint64_t len);
+int32_t  hgfx_win_get_clipboard_text(HgfxWindow *win, uint8_t **text, uint64_t *len);
 void     hgfx_win_get_info(
     HgfxWindow *win, uint32_t *pixel_w, uint32_t *pixel_h,
     uint32_t *scale_x120, uint32_t *refresh_mhz, int *occluded, int *resized);

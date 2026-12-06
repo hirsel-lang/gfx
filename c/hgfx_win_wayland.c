@@ -5,9 +5,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <wayland-client.h>
@@ -31,7 +34,28 @@
  *   - zxdg_decoration_manager_v1 server-side decorations
  *   - wl_keyboard MAP_PRIVATE keymap -> libxkbcommon + raw evdev scancodes
  *   - NEVER binds wp_tearing_control_v1 (owned exclusively by Vulkan WSI)
+ *   - wl_data_device CLIPBOARD selection: a wl_data_source served from hgfx_win_poll, and
+ *     the selection wl_data_offer read through a pipe
  */
+
+/* The clipboard read gives up when the owner sends nothing for this long. */
+#define HGFX_CLIPBOARD_IDLE_MS 2000
+
+static const char *const g_text_mimes[] = { "text/plain;charset=utf-8", "text/plain" };
+#define TEXT_MIME_COUNT 2u
+
+/* A wl_data_offer's advertised text types: bit i set for g_text_mimes[i]. */
+struct HgfxOffer {
+    uint32_t text_mimes;
+};
+
+/* One pending wl_data_source.send: the text still to write to a non-blocking pipe. */
+struct HgfxSend {
+    struct HgfxSend *next;
+    int fd;
+    uint8_t *data;
+    uint64_t len, off;
+};
 
 /* wl_output state; geometry, mode and scale apply together on done. */
 struct HgfxOutputState {
@@ -80,6 +104,17 @@ struct HgfxWindow {
     struct wp_viewporter                   *viewporter;
     struct wp_viewport                     *viewport;
     struct HgfxOutput *outputs;
+
+    struct wl_data_device_manager *data_mgr;
+    struct wl_data_device         *data_device;
+    struct wl_data_offer          *selection;   /* the current selection's offer, or NULL */
+    struct wl_data_source         *source;      /* our clipboard source while it is live */
+    uint8_t  *source_text;
+    uint64_t  source_len;
+    struct HgfxSend *sends;
+    uint32_t  input_serial;   /* the latest keyboard or pointer button serial */
+    int       have_serial;
+    int       keyboard_focused;
 
     struct xkb_context *xkb_ctx;
     struct xkb_keymap  *xkb_keymap;
@@ -529,8 +564,10 @@ static void ptr_motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed
 static void ptr_button(void *data, struct wl_pointer *p, uint32_t serial,
                        uint32_t time, uint32_t button, uint32_t state)
 {
-    (void)p; (void)serial;
+    (void)p;
     HgfxWindow *w = (HgfxWindow *)data;
+    w->input_serial = serial;
+    w->have_serial = 1;
     if (!w->input) return;
     uint32_t bit = (button >= 0x110u && button < 0x118u) ? (1u << (button - 0x110u)) : 0u;
     if (bit) {
@@ -614,8 +651,11 @@ static void kbd_keymap(void *data, struct wl_keyboard *k, uint32_t format, int32
 static void kbd_enter(void *data, struct wl_keyboard *k, uint32_t serial,
                       struct wl_surface *s, struct wl_array *keys)
 {
-    (void)k; (void)serial; (void)s; (void)keys;
+    (void)k; (void)s; (void)keys;
     HgfxWindow *w = (HgfxWindow *)data;
+    w->keyboard_focused = 1;
+    w->input_serial = serial;
+    w->have_serial = 1;
     if (w->input) {
         HgfxInputEvent ev = {0};
         ev.kind = HGFX_EVENT_FOCUS;
@@ -625,9 +665,15 @@ static void kbd_enter(void *data, struct wl_keyboard *k, uint32_t serial,
     }
 }
 
+static void drop_selection(HgfxWindow *w);
+
 static void kbd_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
     (void)k; (void)serial; (void)s;
     HgfxWindow *w = (HgfxWindow *)data;
+    /* wl_data_device.selection: the offer is valid only until keyboard focus leaves. Our own
+     * source stays live and keeps serving sends. */
+    w->keyboard_focused = 0;
+    drop_selection(w);
     if (w->input) {
         HgfxInputEvent ev = {0};
         ev.kind = HGFX_EVENT_FOCUS;
@@ -640,8 +686,10 @@ static void kbd_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct
 static void kbd_key(void *data, struct wl_keyboard *k, uint32_t serial,
                     uint32_t time, uint32_t key, uint32_t state)
 {
-    (void)k; (void)serial;
+    (void)k;
     HgfxWindow *w = (HgfxWindow *)data;
+    w->input_serial = serial;
+    w->have_serial = 1;
     if (!w->input) return;
 
     /* Raw Linux evdev scancode for key events, xkbcommon for text events */
@@ -688,6 +736,225 @@ static const struct wl_keyboard_listener g_keyboard_listener = {
     .modifiers = kbd_modifiers,
     .repeat_info = kbd_repeat_info,
 };
+
+/* --- Clipboard: wl_data_device, wl_data_offer, wl_data_source --- */
+static void destroy_offer(struct wl_data_offer *offer) {
+    if (!offer) return;
+    free(wl_data_offer_get_user_data(offer));
+    wl_data_offer_destroy(offer);
+}
+
+static void drop_selection(HgfxWindow *w) {
+    destroy_offer(w->selection);
+    w->selection = NULL;
+}
+
+static void offer_offer(void *data, struct wl_data_offer *offer, const char *mime) {
+    (void)offer;
+    struct HgfxOffer *o = data;
+    if (!o) return;
+    for (uint32_t i = 0u; i < TEXT_MIME_COUNT; ++i) {
+        if (strcmp(mime, g_text_mimes[i]) == 0) o->text_mimes |= 1u << i;
+    }
+}
+
+static void offer_source_actions(void *d, struct wl_data_offer *o, uint32_t a) {
+    (void)d; (void)o; (void)a;
+}
+
+static void offer_action(void *d, struct wl_data_offer *o, uint32_t a) {
+    (void)d; (void)o; (void)a;
+}
+
+static const struct wl_data_offer_listener g_offer_listener = {
+    .offer = offer_offer,
+    .source_actions = offer_source_actions,
+    .action = offer_action,
+};
+
+static void device_data_offer(void *data, struct wl_data_device *dev, struct wl_data_offer *offer) {
+    (void)data; (void)dev;
+    /* The mime types follow at once. Without memory for them the offer reads as no text. */
+    wl_data_offer_add_listener(offer, &g_offer_listener, calloc(1, sizeof(struct HgfxOffer)));
+}
+
+/* The window takes no drops: a drag-and-drop offer is destroyed as it enters. */
+static void device_enter(void *data, struct wl_data_device *dev, uint32_t serial,
+                         struct wl_surface *s, wl_fixed_t x, wl_fixed_t y,
+                         struct wl_data_offer *offer) {
+    (void)data; (void)dev; (void)serial; (void)s; (void)x; (void)y;
+    destroy_offer(offer);
+}
+
+static void device_leave(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+
+static void device_motion(void *d, struct wl_data_device *dev, uint32_t t, wl_fixed_t x,
+                          wl_fixed_t y) {
+    (void)d; (void)dev; (void)t; (void)x; (void)y;
+}
+
+static void device_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+
+static void device_selection(void *data, struct wl_data_device *dev, struct wl_data_offer *offer) {
+    (void)dev;
+    HgfxWindow *w = data;
+    drop_selection(w);
+    w->selection = offer;
+}
+
+static const struct wl_data_device_listener g_data_device_listener = {
+    .data_offer = device_data_offer,
+    .enter = device_enter,
+    .leave = device_leave,
+    .motion = device_motion,
+    .drop = device_drop,
+    .selection = device_selection,
+};
+
+// Hirsel gap: hl tools/native-toolchain/linux/glibc.symbols admits `syscall` and `write` but
+// not read, pthread_sigmask, sigemptyset, sigaddset, sigismember, sigpending or sigtimedwait, so
+// these reach the kernel through syscall with the kernel's 64-bit signal set.
+#define HGFX_SIGPIPE_BIT (1ull << (SIGPIPE - 1))
+
+static ssize_t read_fd(int fd, uint8_t *buf, size_t len) {
+    return (ssize_t)syscall(SYS_read, fd, buf, len);
+}
+
+/* Writes to a pipe whose reader may have gone, without letting SIGPIPE end the process: the
+ * signal is blocked on this thread around the write, and one the write raised is consumed
+ * before the old mask returns, unless one was already pending. */
+static ssize_t write_no_sigpipe(int fd, const uint8_t *buf, size_t len) {
+    uint64_t pipe_set = HGFX_SIGPIPE_BIT, old_mask = 0u, pending = 0u;
+    syscall(SYS_rt_sigpending, &pending, sizeof(pending));
+    int was_pending = (pending & HGFX_SIGPIPE_BIT) != 0u;
+    syscall(SYS_rt_sigprocmask, SIG_BLOCK, &pipe_set, &old_mask, sizeof(pipe_set));
+    ssize_t n = write(fd, buf, len);
+    int err = errno;
+    if (n < 0 && err == EPIPE && !was_pending) {
+        const struct timespec zero = {0, 0};
+        syscall(SYS_rt_sigtimedwait, &pipe_set, NULL, &zero, sizeof(pipe_set));
+    }
+    syscall(SYS_rt_sigprocmask, SIG_SETMASK, &old_mask, NULL, sizeof(old_mask));
+    errno = err;
+    return n;
+}
+
+/* Writes what each pending send can take now, and closes the finished and failed ones. */
+static void pump_sends(HgfxWindow *w) {
+    for (struct HgfxSend **link = &w->sends; *link;) {
+        struct HgfxSend *s = *link;
+        int done = 0;
+        while (s->off < s->len) {
+            ssize_t n = write_no_sigpipe(s->fd, s->data + s->off, (size_t)(s->len - s->off));
+            if (n > 0) {
+                s->off += (uint64_t)n;
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                done = !(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+                break;
+            }
+        }
+        if (s->off == s->len) done = 1;
+        if (done) {
+            close(s->fd);
+            free(s->data);
+            *link = s->next;
+            free(s);
+        } else {
+            link = &s->next;
+        }
+    }
+}
+
+static void destroy_source(HgfxWindow *w) {
+    if (w->source) wl_data_source_destroy(w->source);
+    w->source = NULL;
+    free(w->source_text);
+    w->source_text = NULL;
+    w->source_len = 0u;
+}
+
+static void source_target(void *d, struct wl_data_source *s, const char *m) {
+    (void)d; (void)s; (void)m;
+}
+
+/* wl_data_source.send: queue the text for the fd; hgfx_win_poll writes it without blocking. */
+static void source_send(void *data, struct wl_data_source *src, const char *mime, int32_t fd) {
+    (void)mime;
+    HgfxWindow *w = data;
+    struct HgfxSend *s = NULL;
+    if (src == w->source && fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0)
+        s = calloc(1, sizeof(*s));
+    if (s && w->source_len) {
+        s->data = malloc(w->source_len);
+        if (!s->data) {
+            free(s);
+            s = NULL;
+        } else {
+            memcpy(s->data, w->source_text, w->source_len);
+        }
+    }
+    if (!s) {
+        close(fd);
+        return;
+    }
+    s->fd = fd;
+    s->len = w->source_len;
+    s->next = w->sends;
+    w->sends = s;
+    pump_sends(w);
+}
+
+static void source_cancelled(void *data, struct wl_data_source *src) {
+    HgfxWindow *w = data;
+    if (src == w->source) destroy_source(w);
+    else wl_data_source_destroy(src);
+}
+
+static void source_dnd_drop_performed(void *d, struct wl_data_source *s) { (void)d; (void)s; }
+static void source_dnd_finished(void *d, struct wl_data_source *s) { (void)d; (void)s; }
+static void source_action(void *d, struct wl_data_source *s, uint32_t a) {
+    (void)d; (void)s; (void)a;
+}
+
+static const struct wl_data_source_listener g_source_listener = {
+    .target = source_target,
+    .send = source_send,
+    .cancelled = source_cancelled,
+    .dnd_drop_performed = source_dnd_drop_performed,
+    .dnd_finished = source_dnd_finished,
+    .action = source_action,
+};
+
+static void add_data_device(HgfxWindow *w) {
+    if (w->data_mgr && w->seat && !w->data_device) {
+        w->data_device = wl_data_device_manager_get_data_device(w->data_mgr, w->seat);
+        if (w->data_device)
+            wl_data_device_add_listener(w->data_device, &g_data_device_listener, w);
+    }
+}
+
+static void destroy_clipboard(HgfxWindow *w) {
+    while (w->sends) {
+        struct HgfxSend *s = w->sends;
+        w->sends = s->next;
+        close(s->fd);
+        free(s->data);
+        free(s);
+    }
+    destroy_source(w);
+    drop_selection(w);
+    if (w->data_device) {
+        if (wl_data_device_get_version(w->data_device) >= WL_DATA_DEVICE_RELEASE_SINCE_VERSION)
+            wl_data_device_release(w->data_device);
+        else
+            wl_data_device_destroy(w->data_device);
+        w->data_device = NULL;
+    }
+    if (w->data_mgr) wl_data_device_manager_destroy(w->data_mgr);
+    w->data_mgr = NULL;
+}
 
 /* --- wl_seat --- */
 static void add_cursor_shape(HgfxWindow *w) {
@@ -785,6 +1052,11 @@ static void registry_global(
     } else if (strcmp(iface, wl_seat_interface.name) == 0 && !w->seat) {
         w->seat = (struct wl_seat *)wl_registry_bind(reg, name, &wl_seat_interface, ver < 7u ? ver : 7u);
         wl_seat_add_listener(w->seat, &g_seat_listener, w);
+        add_data_device(w);
+    } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0 && !w->data_mgr) {
+        w->data_mgr = wl_registry_bind(reg, name, &wl_data_device_manager_interface,
+                                       ver < 3u ? ver : 3u);
+        add_data_device(w);
     } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0) {
         w->deco_mgr = (struct zxdg_decoration_manager_v1 *)wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1u);
     } else if (strcmp(iface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
@@ -881,6 +1153,7 @@ HgfxWindow *hgfx_win_create(
 
 void hgfx_win_destroy(HgfxWindow *w) {
     if (!w) return;
+    destroy_clipboard(w);
     destroy_pointer(w);
     if (w->frac_scale) wp_fractional_scale_v1_destroy(w->frac_scale);
     if (w->viewport) wp_viewport_destroy(w->viewport);
@@ -932,6 +1205,7 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
     if (wl_display_dispatch_pending(w->display) < 0) {
         return HGFX_ERR_DEVICE_LOST;
     }
+    pump_sends(w);
     return HGFX_OK;
 }
 
@@ -1017,6 +1291,99 @@ int32_t hgfx_win_place(HgfxWindow *w, uint32_t kind, uint32_t display_id,
         window_resized(w);
     }
     wl_display_flush(w->display);
+    return HGFX_OK;
+}
+
+/* wl_data_device.set_selection needs the serial of a recent input event, and compositors take
+ * the selection only from the client with keyboard focus. */
+int32_t hgfx_win_set_clipboard_text(HgfxWindow *w, const uint8_t *text, uint64_t len) {
+    if (!w->data_device) return HGFX_ERR_UNSUPPORTED;
+    if (!w->keyboard_focused || !w->have_serial) return HGFX_ERR_NO_FOCUS;
+    uint8_t *copy = malloc(len ? len : 1u);
+    if (!copy) return HGFX_ERR_OOM;
+    if (len) memcpy(copy, text, len);
+    struct wl_data_source *src = wl_data_device_manager_create_data_source(w->data_mgr);
+    if (!src) {
+        free(copy);
+        return HGFX_ERR_OOM;
+    }
+    wl_data_source_add_listener(src, &g_source_listener, w);
+    for (uint32_t i = 0u; i < TEXT_MIME_COUNT; ++i) wl_data_source_offer(src, g_text_mimes[i]);
+    wl_data_device_set_selection(w->data_device, src, w->input_serial);
+    destroy_source(w);
+    w->source = src;
+    w->source_text = copy;
+    w->source_len = len;
+    if (wl_display_flush(w->display) < 0 && errno != EAGAIN) return HGFX_ERR_DEVICE_LOST;
+    return HGFX_OK;
+}
+
+/* Reads the selection offer through a pipe. The selection is ours while our source is live, so
+ * its text comes from memory: reading our own offer would wait on a send only this thread can
+ * serve. */
+int32_t hgfx_win_get_clipboard_text(HgfxWindow *w, uint8_t **text, uint64_t *len) {
+    *text = NULL;
+    *len = 0u;
+    if (!w->data_device) return HGFX_ERR_UNSUPPORTED;
+    int32_t rc = hgfx_win_poll(w);
+    if (rc != HGFX_OK) return rc;
+    if (w->source) {
+        *text = malloc(w->source_len ? w->source_len : 1u);
+        if (!*text) return HGFX_ERR_OOM;
+        if (w->source_len) memcpy(*text, w->source_text, w->source_len);
+        *len = w->source_len;
+        return HGFX_OK;
+    }
+    if (!w->keyboard_focused) return HGFX_ERR_NO_FOCUS;
+    struct HgfxOffer *o = w->selection ? wl_data_offer_get_user_data(w->selection) : NULL;
+    if (!o || !o->text_mimes) return HGFX_STATUS_NO_TEXT;
+    const char *mime = (o->text_mimes & 1u) ? g_text_mimes[0] : g_text_mimes[1];
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC) != 0) return HGFX_ERR_OOM;
+    wl_data_offer_receive(w->selection, mime, fds[1]);
+    close(fds[1]);
+    if (wl_display_flush(w->display) < 0 && errno != EAGAIN) {
+        close(fds[0]);
+        return HGFX_ERR_DEVICE_LOST;
+    }
+    uint8_t *buf = NULL;
+    uint64_t used = 0u, cap = 0u;
+    rc = HGFX_OK;
+    for (;;) {
+        struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
+        int ready = poll(&pfd, 1, HGFX_CLIPBOARD_IDLE_MS);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) {
+            rc = ready == 0 ? HGFX_ERR_TIMEOUT : HGFX_ERR_DEVICE_LOST;
+            break;
+        }
+        if (used == cap) {
+            uint64_t grown = cap ? cap * 2u : 4096u;
+            uint8_t *next = realloc(buf, grown);
+            if (!next) {
+                rc = HGFX_ERR_OOM;
+                break;
+            }
+            buf = next;
+            cap = grown;
+        }
+        ssize_t n = read_fd(fds[0], buf + used, (size_t)(cap - used));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            rc = HGFX_ERR_DEVICE_LOST;
+            break;
+        }
+        if (n == 0) break;
+        used += (uint64_t)n;
+    }
+    close(fds[0]);
+    if (rc != HGFX_OK) {
+        free(buf);
+        return rc;
+    }
+    *text = buf ? buf : malloc(1u);
+    if (!*text) return HGFX_ERR_OOM;
+    *len = used;
     return HGFX_OK;
 }
 

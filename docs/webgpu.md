@@ -206,6 +206,14 @@ no input.
   activation, as both browser APIs do. A page cannot list displays or
   switch modes, so `getDisplays`, `getDisplayModes` and kind 2 return
   `HGFX_ERR_UNSUPPORTED`.
+- **Clipboard:** `setClipboardText(bytes)` and `getClipboardText()` are
+  async and use `navigator.clipboard.writeText` and `readText`. The page
+  must be focused, a write usually needs transient user activation and a
+  read needs the clipboard-read permission; a refusal is
+  `HGFX_ERR_UNSUPPORTED`. Text that is not UTF-8 is `HGFX_ERR_INVALID_ARG`.
+  `getClipboardText()` resolves to `{ status, bytes }`, with status
+  `HGFX_STATUS_NO_TEXT` when there is no text. A headless context keeps one
+  clipboard per realm.
 
 Motion and edge samples carry `HGFX_POINTER_CLOCK_BROWSER` (24, the
 combination of both clock bits). Their `time_ns` is the DOM event

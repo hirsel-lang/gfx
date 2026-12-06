@@ -56,13 +56,13 @@ if [ "$OS" = "Linux" ]; then
         objs+=("$OUT_DIR/obj/${base}.o")
     done
 
-    for src in c/hgfx_cmd.c c/hgfx_display.c c/hgfx_win_wayland.c c/hgfx_vulkan.c; do
+    for src in c/hgfx_cmd.c c/hgfx_display.c c/hgfx_clipboard.c c/hgfx_win_wayland.c c/hgfx_vulkan.c; do
         base="$(basename "$src" .c)"
         "$CC" "${CFLAGS[@]}" -c "$ROOT/$src" -o "$OUT_DIR/obj/${base}.o"
         objs+=("$OUT_DIR/obj/${base}.o")
     done
 
-    # Relocatable link + keep only the exact 34 public hgfx_* symbols (FFI-3)
+    # Relocatable link + keep only the exact 36 public hgfx_* symbols (FFI-3)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports_elf.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 hgfx_create
@@ -71,6 +71,8 @@ hgfx_set_present_mode
 hgfx_get_displays
 hgfx_get_display_modes
 hgfx_set_window_placement
+hgfx_set_clipboard_text
+hgfx_get_clipboard_text
 hgfx_set_cursor_locked
 hgfx_get_surface_info
 hgfx_validation_counts
@@ -116,8 +118,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 34 ]; then
-        echo "FFI-3 VIOLATION: expected 34 hgfx_* exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 36 ]; then
+        echo "FFI-3 VIOLATION: expected 36 hgfx_* exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi
@@ -158,6 +160,7 @@ elif [ "$OS" = "Darwin" ]; then
 
     "$CC" "${CFLAGS[@]}"    -c "$ROOT/c/hgfx_cmd.c"       -o "$OUT_DIR/obj/hgfx_cmd.o"
     "$CC" "${CFLAGS[@]}"    -c "$ROOT/c/hgfx_display.c"   -o "$OUT_DIR/obj/hgfx_display.o"
+    "$CC" "${CFLAGS[@]}"    -c "$ROOT/c/hgfx_clipboard.c" -o "$OUT_DIR/obj/hgfx_clipboard.o"
     "$CC" "${OBJCFLAGS[@]}" -c "$ROOT/c/hgfx_win_macos.m" -o "$OUT_DIR/obj/hgfx_win_macos.o"
     "$CC" "${OBJCFLAGS[@]}" -c "$ROOT/c/hgfx_metal.m"     -o "$OUT_DIR/obj/hgfx_metal.o"
 
@@ -172,6 +175,8 @@ _hgfx_set_present_mode
 _hgfx_get_displays
 _hgfx_get_display_modes
 _hgfx_set_window_placement
+_hgfx_set_clipboard_text
+_hgfx_get_clipboard_text
 _hgfx_set_cursor_locked
 _hgfx_get_surface_info
 _hgfx_poll_input
@@ -205,6 +210,7 @@ EOF
         -exported_symbols_list "$EXPORTS_FILE" \
         "$OUT_DIR/obj/hgfx_cmd.o" \
         "$OUT_DIR/obj/hgfx_display.o" \
+        "$OUT_DIR/obj/hgfx_clipboard.o" \
         "$OUT_DIR/obj/hgfx_win_macos.o" \
         "$OUT_DIR/obj/hgfx_metal.o" \
         -o "$OUT_DIR/hgfx.o"
@@ -221,8 +227,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 34 ]; then
-        echo "FFI-3 VIOLATION: expected 34 _hgfx_ exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 36 ]; then
+        echo "FFI-3 VIOLATION: expected 36 _hgfx_ exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi

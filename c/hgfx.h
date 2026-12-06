@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 34 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
+ * Exactly 36 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
  * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -38,12 +38,15 @@ enum {
     HGFX_STATUS_RESIZED     =  2,  /* swapchain resized; Hirsel rebuilds offscreen attachments */
     HGFX_STATUS_BUSY        =  3,  /* try-begin: slot or image unavailable */
     HGFX_STATUS_RECREATE    =  4,  /* try-begin: use frame_begin to recreate */
+    HGFX_STATUS_NO_TEXT     =  5,  /* get_clipboard_text: the clipboard holds no text */
     HGFX_ERR_DEVICE_LOST    = -1,
     HGFX_ERR_PSO_CACHE_MISS = -2,  /* strict CI FailOnBinaryArchiveMiss */
     HGFX_ERR_INVALID_CMD    = -3,
     HGFX_ERR_OOM            = -4,
     HGFX_ERR_INVALID_ARG    = -5,
     HGFX_ERR_UNSUPPORTED    = -6,
+    HGFX_ERR_NO_FOCUS       = -7,  /* Wayland clipboard: no keyboard focus or input serial */
+    HGFX_ERR_TIMEOUT        = -8,  /* Wayland clipboard: the owner did not send its text */
 };
 
 /* hgfx_create flags */
@@ -227,6 +230,13 @@ int32_t  hgfx_get_displays(void *ctx, uint32_t *out_u32, uint64_t out_len);
 int32_t  hgfx_get_display_modes(void *ctx, uint32_t display_id, uint32_t *out_u32, uint64_t out_len);
 int32_t  hgfx_set_window_placement(void *ctx, uint32_t kind, uint32_t display_id,
                                    uint32_t width, uint32_t height, uint32_t refresh_mhz);
+/* Clipboard text. set puts text_len UTF-8 bytes on the clipboard. get writes as many bytes of
+ * the clipboard's text as fit in out, its full length to len_out[0], and returns HGFX_OK, or
+ * HGFX_STATUS_NO_TEXT when the clipboard holds no text. A headless context uses one in-memory
+ * clipboard per process. */
+int32_t  hgfx_set_clipboard_text(void *ctx, const uint8_t *text, uint64_t text_len);
+int32_t  hgfx_get_clipboard_text(void *ctx, uint8_t *out, uint64_t out_len,
+                                 uint64_t *len_out, uint64_t len_words);
 int32_t  hgfx_set_cursor_locked(void *ctx, uint32_t locked);
 int32_t  hgfx_get_surface_info(void *ctx, uint32_t *out_u32, uint64_t out_len);
 /* out_u32: [pixel_w, pixel_h, scale_x120, refresh_mhz, backend_id(1=Metal,2=Vk,3=WebGPU), caps_bits] */

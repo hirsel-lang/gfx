@@ -1,4 +1,4 @@
-// Foreign declarations for all 34 `hgfx_*` symbols (c/hgfx.h).
+// Foreign declarations for all 36 `hgfx_*` symbols (c/hgfx.h).
 // The manifest pins this interface to the process's initial thread.
 // --- 1. Lifecycle & Windowing ---
 pub fn create(
@@ -45,6 +45,22 @@ pub fn set_window_placement(
     width: u32,
     height: u32,
     refresh_mhz: u32,
+) -> i32 waits
+
+/// Puts `text_utf8` on the system clipboard as text and returns 0 or a negative HGFX error.
+pub fn set_clipboard_text(
+    f: Foreign[gfx.Gfx],
+    ctx: foreign.Ptr[gfx.ContextHandle],
+    text_utf8: Bytes,
+) -> i32 waits
+
+/// Reads the clipboard's text, writes as many of its UTF-8 bytes as fit to `out` and its full
+/// length to `len_out[0]`, and returns 0, gfx.STATUS_NO_TEXT or a negative HGFX error.
+pub fn get_clipboard_text(
+    f: Foreign[gfx.Gfx],
+    ctx: foreign.Ptr[gfx.ContextHandle],
+    mut out: Bytes,
+    mut len_out: List[u64],
 ) -> i32 waits
 
 pub fn set_cursor_locked(

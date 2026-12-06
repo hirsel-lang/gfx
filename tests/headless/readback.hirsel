@@ -257,3 +257,43 @@ fn expect_refused(
     assert(after.scale_x120 == before.scale_x120)
     Ok(())
 }
+
+@test
+fn headless_clipboard_text(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", empty)?
+    let mut out: Bytes = [0x41]
+    assert(!gpu.get_clipboard_text(mut ctx, mut out)?)
+    assert(list.len(out) == 0)
+    gpu.set_clipboard_text(mut ctx, "héllo ✓ 📋")?
+    let mut grown: Bytes = list.new()
+    assert(gpu.get_clipboard_text(mut ctx, mut grown)?)
+    let expected: Bytes = [
+        0x68,
+        0xc3,
+        0xa9,
+        0x6c,
+        0x6c,
+        0x6f,
+        0x20,
+        0xe2,
+        0x9c,
+        0x93,
+        0x20,
+        0xf0,
+        0x9f,
+        0x93,
+        0x8b,
+    ]
+    assert(list.compare_bytes(grown, expected) == Equal)
+    let mut other = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", empty)?
+    gpu.set_clipboard_text(mut other, "")?
+    assert(gpu.get_clipboard_text(mut ctx, mut grown)?)
+    assert(list.len(grown) == 0)
+    gpu.set_clipboard_text(mut other, "ok")?
+    let mut roomy: Bytes = list.with_capacity(64)
+    assert(gpu.get_clipboard_text(mut ctx, mut roomy)?)
+    let ok: Bytes = [0x6f, 0x6b]
+    assert(list.compare_bytes(roomy, ok) == Equal)
+    Ok(())
+}

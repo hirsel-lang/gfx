@@ -21,6 +21,9 @@ const STATUS_BUSY: i32 = 3
 
 const STATUS_RECREATE: i32 = 4
 
+// `native.get_clipboard_text`: the clipboard holds no text.
+const STATUS_NO_TEXT: i32 = 5
+
 pub const ERR_DEVICE_LOST: i32 = -1
 
 pub const ERR_PSO_CACHE_MISS: i32 = -2
@@ -32,6 +35,12 @@ pub const ERR_OOM: i32 = -4
 pub const ERR_INVALID_ARG: i32 = -5
 
 pub const ERR_UNSUPPORTED: i32 = -6
+
+/// The window does not have keyboard focus, so it cannot take the clipboard (Wayland).
+pub const ERR_NO_FOCUS: i32 = -7
+
+/// Another program owns the clipboard and did not hand over its text in time (Wayland).
+pub const ERR_TIMEOUT: i32 = -8
 
 // Context creation flags. A window opens windowed; `place_window` moves it.
 pub const FLAG_HDR: u32 = 2
@@ -410,6 +419,10 @@ pub fn error_for_code(code: i32) -> GfxError {
         GfxError(code: code, message: "gfx: invalid argument")
     } else if code == ERR_UNSUPPORTED {
         GfxError(code: code, message: "gfx: unsupported operation")
+    } else if code == ERR_NO_FOCUS {
+        GfxError(code: code, message: "gfx: the window has no keyboard focus")
+    } else if code == ERR_TIMEOUT {
+        GfxError(code: code, message: "gfx: the clipboard owner did not answer")
     } else {
         GfxError(code: code, message: "gfx: unknown error")
     }
@@ -669,6 +682,49 @@ pub fn place_window(
         ),
     }
     status(rc)
+}
+
+/// Puts `text` on the system clipboard. On Wayland the window must have keyboard focus and
+/// have seen an input event, or the result is `ERR_NO_FOCUS`; the window then serves the text
+/// to other programs from `poll_input` until another program takes the clipboard. A headless
+/// context uses one clipboard per process.
+pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError] waits {
+    status(native.set_clipboard_text(ctx.f, ctx.p, string.as_bytes(text)))
+}
+
+/// Reads the clipboard's text into `out`, replacing its contents, and returns true; returns
+/// false, with `out` empty, when the clipboard holds no text or text that is not UTF-8. On
+/// Wayland the window sees the clipboard only while it has keyboard focus, and `ERR_TIMEOUT`
+/// means the owning program did not answer.
+pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxError] waits {
+    let mut len_words: List[u64] = [0]
+    let mut room = list.capacity(out)
+    loop {
+        list.clear(mut out)
+        list.fill(mut out, room, 0)
+        let rc = native.get_clipboard_text(ctx.f, ctx.p, mut out, mut len_words)
+        if rc < 0 {
+            list.clear(mut out)
+            return Error(error_for_code(rc))
+        }
+        if rc == STATUS_NO_TEXT {
+            list.clear(mut out)
+            return Ok(false)
+        }
+        // The text may change between calls, so a longer text read on the second call
+        // takes another turn.
+        if len_words[0] <= room {
+            list.truncate(mut out, len_words[0])
+            match string.validate_utf8(out) {
+                Ok(()) => return Ok(true),
+                Error(_) => {
+                    list.clear(mut out)
+                    return Ok(false)
+                },
+            }
+        }
+        room = len_words[0]
+    }
 }
 
 pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {
