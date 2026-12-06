@@ -65,8 +65,7 @@ struct HgfxWindow {
     int      marked;            /* the input method holds uncommitted (marked) text */
     uint32_t text_key_code;     /* keyCode of the key event interpretKeyEvents: is handling */
     int      os_locked;         /* the OS pointer lock (disassociated, hidden) is applied */
-    int      fullscreen;        /* in macOS full screen (green button, menu, or ctrl-cmd-f) */
-    int      fs_exiting;        /* leaving full screen; the pending placement applies after */
+    int      fs_state;          /* macOS full screen (green button, menu, ctrl-cmd-f): FS_* */
     int      place_pending;
     uint32_t pend_kind, pend_display, pend_w, pend_h, pend_refresh;
     int      menu_key_held;     /* menu_key's press went to the menu; drop its release too */
@@ -184,36 +183,67 @@ static void hgfx_del_focus(id self, SEL selector, NSNotification *note) {
     cocoa_pointer_boundary(w);
 }
 
+/* macOS full screen and its transitions. The window's style and frame belong to the system from
+ * the start of entering until the end of exiting, so a placement asked for in that span waits:
+ * it leaves full screen once entering has finished, and applies when exiting has. */
+enum { FS_NONE, FS_ENTERING, FS_FULL, FS_EXITING };
+
 static int32_t place_now(HgfxWindow *w, uint32_t kind, uint32_t display_id,
                          uint32_t width, uint32_t height, uint32_t refresh_mhz);
 
-static void hgfx_del_enter_fullscreen(id self, SEL _cmd, NSNotification *n) {
-    (void)_cmd; (void)n;
-    HgfxWindow *w = delegate_get_win(self);
-    if (!w) return;
-    w->fullscreen = 1;
-    win_sync_backing_size(w);
+static void apply_pending_placement(HgfxWindow *w) {
+    if (!w->place_pending) return;
+    w->place_pending = 0;
+    place_now(w, w->pend_kind, w->pend_display, w->pend_w, w->pend_h, w->pend_refresh);
 }
 
-/* A placement asked for while in full screen waits here for the exit to finish. */
-static void hgfx_del_exit_fullscreen(id self, SEL _cmd, NSNotification *n) {
+static void hgfx_del_will_enter_fullscreen(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (w) w->fs_state = FS_ENTERING;
+}
+
+static void hgfx_del_did_enter_fullscreen(id self, SEL _cmd, NSNotification *n) {
     (void)_cmd; (void)n;
     HgfxWindow *w = delegate_get_win(self);
     if (!w) return;
-    w->fullscreen = 0;
-    w->fs_exiting = 0;
+    w->fs_state = FS_FULL;
     win_sync_backing_size(w);
     if (w->place_pending) {
-        w->place_pending = 0;
-        place_now(w, w->pend_kind, w->pend_display, w->pend_w, w->pend_h, w->pend_refresh);
+        w->fs_state = FS_EXITING;
+        [w->window toggleFullScreen:nil];
     }
 }
 
+static void hgfx_del_will_exit_fullscreen(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (w) w->fs_state = FS_EXITING;
+}
+
+static void hgfx_del_did_exit_fullscreen(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w) return;
+    w->fs_state = FS_NONE;
+    win_sync_backing_size(w);
+    apply_pending_placement(w);
+}
+
+static void hgfx_del_fail_enter_fullscreen(id self, SEL _cmd, NSWindow *win) {
+    (void)_cmd; (void)win;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w) return;
+    w->fs_state = FS_NONE;
+    apply_pending_placement(w);
+}
+
+/* The window stays in full screen; a placement waiting for the exit is dropped. */
 static void hgfx_del_fail_exit_fullscreen(id self, SEL _cmd, NSWindow *win) {
     (void)_cmd; (void)win;
     HgfxWindow *w = delegate_get_win(self);
     if (!w) return;
-    w->fs_exiting = 0;
+    w->fs_state = FS_FULL;
     w->place_pending = 0;
 }
 
@@ -468,10 +498,16 @@ static void ensure_delegate_class(void) {
                             (IMP)hgfx_del_focus, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidResignKey:"),
                             (IMP)hgfx_del_focus, "v@:@");
+            class_addMethod(cls, sel_registerName("windowWillEnterFullScreen:"),
+                            (IMP)hgfx_del_will_enter_fullscreen, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidEnterFullScreen:"),
-                            (IMP)hgfx_del_enter_fullscreen, "v@:@");
+                            (IMP)hgfx_del_did_enter_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("windowWillExitFullScreen:"),
+                            (IMP)hgfx_del_will_exit_fullscreen, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidExitFullScreen:"),
-                            (IMP)hgfx_del_exit_fullscreen, "v@:@");
+                            (IMP)hgfx_del_did_exit_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidFailToEnterFullScreen:"),
+                            (IMP)hgfx_del_fail_enter_fullscreen, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidFailToExitFullScreen:"),
                             (IMP)hgfx_del_fail_exit_fullscreen, "v@:@");
             objc_registerClassPair(cls);
@@ -1107,13 +1143,13 @@ static int has_mode(CGDirectDisplayID display, uint32_t width, uint32_t height,
     return found;
 }
 
-/* In macOS full screen (entered with the green button or the menu) the window's style and frame
- * belong to the system, so a placement first leaves full screen and is applied when the exit
- * finishes (hgfx_del_exit_fullscreen). The request is checked now, so its error is returned now. */
+/* In or entering macOS full screen (the green button or the menu), a placement first leaves full
+ * screen and applies when the exit finishes (hgfx_del_did_exit_fullscreen). The request is
+ * checked now, so its error is returned now. */
 int32_t hgfx_win_place(HgfxWindow *w, uint32_t kind, uint32_t display_id,
                        uint32_t width, uint32_t height, uint32_t refresh_mhz) {
     if (!w->window) return HGFX_ERR_UNSUPPORTED;
-    if (!w->fullscreen) return place_now(w, kind, display_id, width, height, refresh_mhz);
+    if (w->fs_state == FS_NONE) return place_now(w, kind, display_id, width, height, refresh_mhz);
     @autoreleasepool {
         if (!find_screen(display_id)) return HGFX_ERR_INVALID_ARG;
         if (kind == HGFX_PLACE_EXCLUSIVE && !has_mode(display_id, width, height, refresh_mhz))
@@ -1124,8 +1160,8 @@ int32_t hgfx_win_place(HgfxWindow *w, uint32_t kind, uint32_t display_id,
         w->pend_w = width;
         w->pend_h = height;
         w->pend_refresh = refresh_mhz;
-        if (!w->fs_exiting) {
-            w->fs_exiting = 1;
+        if (w->fs_state == FS_FULL) {
+            w->fs_state = FS_EXITING;
             [w->window toggleFullScreen:nil];
         }
     }

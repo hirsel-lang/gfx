@@ -260,23 +260,30 @@ static int resized_to_wanted(void) {
     return 0;
 }
 
+/* Placed during the enter animation (the style gains NSWindowStyleMaskFullScreen as it starts)
+ * and again once fully in, the window must end windowed at the asked size and stay there. */
 static void law_green_button(NSWindow *win) {
     uint32_t info[6] = { 0 };
     hgfx_get_surface_info(g_ctx, info, 6u);
-    g_count = 0;
-    [win toggleFullScreen:nil]; /* what the green button and ctrl-cmd-f do */
-    if (!pump(6.0, in_fullscreen)) fail("the window did not enter full screen");
-    pump(0.5, NULL);
-    g_count = 0;
-    g_want_w = (int)((400u * info[2] + 60u) / 120u);
-    g_want_h = (int)((300u * info[2] + 60u) / 120u);
-    int32_t rc = hgfx_set_window_placement(g_ctx, HGFX_PLACE_WINDOWED, CGMainDisplayID(), 400u,
-                                           300u, 0u);
-    if (rc != HGFX_OK) fail("a windowed placement in full screen was refused");
-    if (!pump(6.0, resized_to_wanted))
-        fail("a windowed placement in full screen did not leave it at the asked size");
-    printf("full screen: a windowed placement left it with a %dx%d surface\n", g_want_w,
-           g_want_h);
+    static const struct { double wait; uint32_t w, h; } cases[] = {
+        { 0.0, 400u, 300u }, { 3.0, 420u, 280u } };
+    for (size_t k = 0; k < 2; ++k) {
+        [win toggleFullScreen:nil]; /* what the green button and ctrl-cmd-f do */
+        if (!pump(6.0, in_fullscreen)) fail("the window did not enter full screen");
+        pump(cases[k].wait, NULL);
+        g_count = 0;
+        g_want_w = (int)((cases[k].w * info[2] + 60u) / 120u);
+        g_want_h = (int)((cases[k].h * info[2] + 60u) / 120u);
+        int32_t rc = hgfx_set_window_placement(g_ctx, HGFX_PLACE_WINDOWED, CGMainDisplayID(),
+                                               cases[k].w, cases[k].h, 0u);
+        if (rc != HGFX_OK) fail("a windowed placement in full screen was refused");
+        if (!pump(8.0, resized_to_wanted))
+            fail("a windowed placement in full screen did not leave it at the asked size");
+        pump(1.5, NULL);
+        if (!resized_to_wanted()) fail("the window did not stay at the placed size");
+        printf("full screen: placed %.1f s after entering, left it with a %dx%d surface\n",
+               cases[k].wait, g_want_w, g_want_h);
+    }
 }
 
 static void law_wheel(NSWindow *win) {
