@@ -61,9 +61,11 @@ static int pump(double seconds, int (*done)(void)) {
     }
 }
 
+/* By kind, not by exact class: observing a window (KVO) gives it a subclass. */
 static NSWindow *hgfx_window(void) {
+    Class cls = objc_getClass("HgfxNSWindow");
     for (NSWindow *win in [NSApp windows])
-        if (strcmp(object_getClassName(win), "HgfxNSWindow") == 0) return win;
+        if (cls && [win isKindOfClass:cls]) return win;
     return nil;
 }
 
