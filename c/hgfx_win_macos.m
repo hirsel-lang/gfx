@@ -621,27 +621,13 @@ static NSString *joined(const char *prefix, NSString *name) {
 }
 
 /* Once per process: the app menu (Hide, Hide Others, Show All, Quit) and the Window menu
- * (Minimize, Enter Full Screen), with the system key equivalents. gfx starts the application
- * (hgfx_win_create), so the menu bar is its to set; the one-item bar finishLaunching leaves has no
- * commands. */
+ * (Minimize; AppKit adds Enter Full Screen there with the system's current key equivalent), with
+ * the system key equivalents. gfx starts the application (hgfx_win_create), so the menu bar is its
+ * to set; the one-item bar finishLaunching leaves has no commands. */
 static void install_app_menu(void) {
     static int installed;
     if (installed) return;
     installed = 1;
-    Class defaults_cls = objc_getClass("NSUserDefaults");
-    /* AppKit would add a second Enter Full Screen item of its own; press-and-hold would offer
-     * accent choices instead of reporting a held key. */
-    NSDictionary *registered = [NSDictionary dictionaryWithObjectsAndKeys:
-        [NSNumber numberWithBool:NO], [NSString stringWithUTF8String:"NSFullScreenMenuItemEverywhere"],
-        [NSNumber numberWithBool:NO], [NSString stringWithUTF8String:"ApplePressAndHoldEnabled"],
-        nil];
-    if (defaults_cls) {
-        id defaults = ((id (*)(Class, SEL))objc_msgSend)(defaults_cls,
-                                                         sel_registerName("standardUserDefaults"));
-        ((void (*)(id, SEL, id))objc_msgSend)(defaults, sel_registerName("registerDefaults:"),
-                                              registered);
-    }
-
     NSString *name = [[NSProcessInfo processInfo] processName];
     NSMenu *bar = [[NSMenu alloc] init];
     NSMenu *app = add_submenu(bar, name);
@@ -659,9 +645,6 @@ static void install_app_menu(void) {
     NSMenu *window = add_submenu(bar, [NSString stringWithUTF8String:"Window"]);
     add_item(window, [NSString stringWithUTF8String:"Minimize"], "performMiniaturize:",
              [NSString stringWithUTF8String:"m"], NSEventModifierFlagCommand);
-    add_item(window, [NSString stringWithUTF8String:"Enter Full Screen"], "toggleFullScreen:",
-             [NSString stringWithUTF8String:"f"],
-             NSEventModifierFlagCommand | NSEventModifierFlagControl);
     [NSApp setMainMenu:bar];
     [NSApp setWindowsMenu:window];
     [bar release];

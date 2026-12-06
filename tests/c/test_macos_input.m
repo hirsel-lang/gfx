@@ -10,7 +10,8 @@
  *   - another window becoming key gives EVENT_FOCUS 0, and the gfx window becoming key again
  *     gives EVENT_FOCUS 1 (wl_keyboard leave and enter);
  *   - a change of the surface size makes frame_begin return HGFX_STATUS_RESIZED exactly once;
- *   - after the green button's full screen, a windowed placement leaves full screen and gives
+ *   - after the green button's full screen (placed during the enter animation and after it), a
+ *     windowed placement leaves full screen and gives
  *     the window the asked size;
  *   - a wheel turned down and right adds positive wheel_y and wheel_x (wl_pointer.axis);
  *   - a Command key event carrying only the generic Command flag is a press and its release;
@@ -364,31 +365,10 @@ static int have_close(void) {
     return 0;
 }
 
-static void print_menu(void) {
-    NSMenu *bar = [NSApp mainMenu];
-    printf("main menu: %ld items, delegate %s\n", bar ? (long)[bar numberOfItems] : -1L,
-           [NSApp delegate] ? object_getClassName([NSApp delegate]) : "none");
-    for (NSMenuItem *top in [bar itemArray])
-        for (NSMenuItem *item in [[top submenu] itemArray])
-            printf("  %s: key '%s' mask 0x%lx action %s\n", [[item title] UTF8String],
-                   [[item keyEquivalent] UTF8String], (unsigned long)[item keyEquivalentModifierMask],
-                   [item action] ? sel_getName([item action]) : "-");
-}
-
 static void law_quit_is_close(void) {
-    print_menu();
-    __block unsigned long long key_flags = ~0ull;
-    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
-                                                       handler:^NSEvent *(NSEvent *ev) {
-        if (key_flags == ~0ull) key_flags = [ev modifierFlags];
-        return ev;
-    }];
     g_count = 0;
     key(kVK_ANSI_Q, kCGEventFlagMaskCommand);
-    int closed = pump(3.0, have_close);
-    [NSEvent removeMonitor:monitor];
-    printf("Command-Q key-down flags 0x%llx\n", key_flags);
-    if (!closed) fail("Command-Q gave no EVENT_CLOSE");
+    if (!pump(3.0, have_close)) fail("Command-Q gave no EVENT_CLOSE");
     pump(0.3, NULL);
     for (size_t i = 0; i < g_count; ++i)
         if ((g_log[i].kind == HGFX_EVENT_KEY_DOWN || g_log[i].kind == HGFX_EVENT_KEY_UP ||
