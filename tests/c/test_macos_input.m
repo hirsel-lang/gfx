@@ -277,8 +277,12 @@ static void law_green_button(NSWindow *win) {
         int32_t rc = hgfx_set_window_placement(g_ctx, HGFX_PLACE_WINDOWED, CGMainDisplayID(),
                                                cases[k].w, cases[k].h, 0u);
         if (rc != HGFX_OK) fail("a windowed placement in full screen was refused");
-        if (!pump(8.0, resized_to_wanted))
+        if (!pump(8.0, resized_to_wanted)) {
+            NSRect c = [win contentRectForFrameRect:[win frame]];
+            fprintf(stderr, "in full screen %d, content %.0fx%.0f\n", in_fullscreen(),
+                    c.size.width, c.size.height);
             fail("a windowed placement in full screen did not leave it at the asked size");
+        }
         pump(1.5, NULL);
         if (!resized_to_wanted()) fail("the window did not stay at the placed size");
         printf("full screen: placed %.1f s after entering, left it with a %dx%d surface\n",

@@ -210,8 +210,11 @@ static void hgfx_del_did_enter_fullscreen(id self, SEL _cmd, NSNotification *n) 
     w->fs_state = FS_FULL;
     win_sync_backing_size(w);
     if (w->place_pending) {
+        /* A toggle inside this notification is ignored: AppKit is still ending the transition.
+         * The next turn of the run loop (hgfx_win_poll) starts the exit. */
         w->fs_state = FS_EXITING;
-        [w->window toggleFullScreen:nil];
+        [w->window performSelector:sel_registerName("toggleFullScreen:") withObject:nil
+                        afterDelay:0.0];
     }
 }
 
