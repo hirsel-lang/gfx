@@ -153,12 +153,52 @@ static inline uint32_t hgfx_color_texel_bytes(uint32_t format) {
 /* Platform windowing shim interface (Wayland on Linux, Cocoa on macOS) */
 typedef struct HgfxWindow HgfxWindow;
 
+/* Displays and modes (c/hgfx_display.c). The u32 record layout is c/hgfx_display_layout.h. */
+typedef struct HgfxDisplay {
+    uint32_t id;
+    int32_t  x, y;
+    uint32_t logical_w, logical_h, pixel_w, pixel_h, scale_x120, refresh_mhz;
+    uint32_t primary, current;
+} HgfxDisplay;
+
+typedef struct HgfxDisplayMode {
+    uint32_t pixel_w, pixel_h, refresh_mhz;
+    uint32_t native; /* sorts first; not part of the record */
+} HgfxDisplayMode;
+
+/* Orders modes native first, then by pixel area, width and refresh, largest first, and drops
+ * repeated (pixel_w, pixel_h, refresh_mhz) triples. Returns the new count. */
+uint32_t hgfx_display_modes_order(HgfxDisplayMode *modes, uint32_t count);
+int      hgfx_display_mode_listed(const HgfxDisplayMode *modes, uint32_t count,
+                                  uint32_t pixel_w, uint32_t pixel_h, uint32_t refresh_mhz);
+/* Refuses a kind above 2 and an empty windowed size, before any backend state changes. */
+int32_t  hgfx_placement_check(uint32_t kind, uint32_t width, uint32_t height);
+
+/* The public entry points' shared bodies. A NULL window means the headless backend: one fixed
+ * display that accepts every placement, writing the new surface size to *pixel_w, *pixel_h and
+ * *scale_x120 and pushing one HGFX_EVENT_RESIZE to input. */
+int32_t  hgfx_display_get_displays(HgfxWindow *win, uint32_t *out, uint64_t out_len);
+int32_t  hgfx_display_get_modes(HgfxWindow *win, uint32_t display_id,
+                                uint32_t *out, uint64_t out_len);
+int32_t  hgfx_display_place(HgfxWindow *win, HgfxInputState *input, uint32_t kind,
+                            uint32_t display_id, uint32_t width, uint32_t height,
+                            uint32_t refresh_mhz, uint32_t *pixel_w, uint32_t *pixel_h,
+                            uint32_t *scale_x120);
+
 HgfxWindow *hgfx_win_create(
-    uint32_t width, uint32_t height, uint32_t flags,
+    uint32_t width, uint32_t height,
     const char *title_utf8, HgfxInputState *input);
 void     hgfx_win_destroy(HgfxWindow *win);
 int32_t  hgfx_win_poll(HgfxWindow *win);
-int32_t  hgfx_win_set_fullscreen(HgfxWindow *win, uint32_t fullscreen);
+/* Lists the displays into a malloc'd array the caller frees; returns the count or an error. */
+int32_t  hgfx_win_get_displays(HgfxWindow *win, struct HgfxDisplay **out);
+/* Lists the modes of display_id, unordered, into a malloc'd array the caller frees; returns the
+ * count, HGFX_ERR_INVALID_ARG for an unknown display, or another error. */
+int32_t  hgfx_win_get_display_modes(HgfxWindow *win, uint32_t display_id,
+                                    struct HgfxDisplayMode **out);
+/* Places the window (hgfx_set_window_placement). Arguments passed hgfx_placement_check. */
+int32_t  hgfx_win_place(HgfxWindow *win, uint32_t kind, uint32_t display_id,
+                        uint32_t width, uint32_t height, uint32_t refresh_mhz);
 int32_t  hgfx_win_set_cursor_locked(HgfxWindow *win, uint32_t locked);
 void     hgfx_win_get_info(
     HgfxWindow *win, uint32_t *pixel_w, uint32_t *pixel_h,
@@ -171,6 +211,8 @@ struct wl_display *hgfx_win_wayland_display(HgfxWindow *win);
 struct wl_surface *hgfx_win_wayland_surface(HgfxWindow *win);
 #elif defined(__APPLE__)
 void *hgfx_win_macos_metal_layer(HgfxWindow *win);
+/* Releases a display exclusive placement captured and restores its mode; idempotent. */
+void  hgfx_win_macos_restore_display(HgfxWindow *win);
 int   hgfx_win_macos_is_occluded(HgfxWindow *win);
 int   hgfx_win_macos_in_live_resize(HgfxWindow *win);
 #endif

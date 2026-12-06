@@ -156,3 +156,86 @@ fn headless_nonblocking_begin_and_pointer_poll(f: Foreign[gpu.Gfx]) -> Result[()
     gpu.frame_latch_and_submit(mut ctx, camera, 0, list.new())?
     gpu.wait_idle(mut ctx)
 }
+
+// The headless backend declares one display and six modes in c/hgfx_display.c; these are those
+// values, with the modes in the documented order: native first, then largest first, no repeats.
+@test
+fn headless_display_records(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 32, 24, gpu.FLAG_HEADLESS, "", empty)?
+    let displays = gpu.displays(mut ctx)?
+    assert(list.len(displays) == 1)
+    let d = displays[0]
+    assert(d.id == 7 && d.x == -1920 && d.y == 120)
+    assert(d.logical_w == 1600 && d.logical_h == 900 && d.pixel_w == 3200 && d.pixel_h == 1800)
+    assert(d.scale_x120 == 240 && d.refresh_mhz == 59940 && d.primary && !d.current)
+    let modes = gpu.display_modes(mut ctx, 7)?
+    let expected: List[gpu.DisplayMode] = [
+        gpu.DisplayMode(pixel_w: 3200, pixel_h: 1800, refresh_mhz: 59940),
+        gpu.DisplayMode(pixel_w: 3840, pixel_h: 2160, refresh_mhz: 60000),
+        gpu.DisplayMode(pixel_w: 2560, pixel_h: 1440, refresh_mhz: 144000),
+        gpu.DisplayMode(pixel_w: 2560, pixel_h: 1440, refresh_mhz: 60000),
+        gpu.DisplayMode(pixel_w: 1920, pixel_h: 1080, refresh_mhz: 60000),
+    ]
+    assert(list.len(modes) == list.len(expected))
+    for i in 0u64 .. list.len(expected) {
+        assert(same_mode(modes[i], expected[i]))
+    }
+    match gpu.display_modes(mut ctx, 8) {
+        Error(err) => assert(err.code == gpu.ERR_INVALID_ARG),
+        Ok(_) => fail("modes of an unknown display were listed"),
+    }
+    Ok(())
+}
+
+fn same_mode(a: gpu.DisplayMode, b: gpu.DisplayMode) -> bool {
+    a.pixel_w == b.pixel_w && a.pixel_h == b.pixel_h && a.refresh_mhz == b.refresh_mhz
+}
+
+// Each accepted placement yields exactly one Resized event with the size it asked for, in pixels
+// at the display's scale of 240/120; each refused one yields none and leaves the surface as it was.
+@test
+fn headless_place_window(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 32, 24, gpu.FLAG_HEADLESS, "", empty)?
+    let mut events: Bytes = list.with_capacity(256)
+    list.fill(mut events, 256, 0)
+    let unlisted = gpu.DisplayMode(pixel_w: 2560, pixel_h: 1440, refresh_mhz: 59940)
+    expect_refused(mut ctx, mut events, 7, gpu.Exclusive(unlisted))?
+    expect_resized(mut ctx, mut events, 7, gpu.Windowed(800, 600), 1600, 1200)?
+    expect_resized(mut ctx, mut events, 7, gpu.Borderless, 3200, 1800)?
+    let fast = gpu.DisplayMode(pixel_w: 2560, pixel_h: 1440, refresh_mhz: 144000)
+    expect_resized(mut ctx, mut events, 7, gpu.Exclusive(fast), 2560, 1440)?
+    expect_refused(mut ctx, mut events, 7, gpu.Exclusive(unlisted))?
+    expect_refused(mut ctx, mut events, 8, gpu.Borderless)?
+    expect_refused(mut ctx, mut events, 7, gpu.Windowed(0, 600))?
+    expect_resized(mut ctx, mut events, 7, gpu.Windowed(640, 360), 1280, 720)
+}
+
+fn expect_resized(mut ctx: gpu.Context, mut events: Bytes, display_id: u32,
+    placement: gpu.WindowPlacement, pixel_w: u32, pixel_h: u32) -> Result[(), gpu.GfxError] waits {
+    gpu.place_window(mut ctx, display_id, placement)?
+    let input = gpu.poll_input(mut ctx, mut events)?
+    assert(input.event_count == 1)
+    let event = gpu.decode_input_event(events, 0)?
+    assert(int.widen(event.kind) == gpu.EVENT_RESIZE)
+    assert(event.code == pixel_w && event.value == pixel_h)
+    let surface = gpu.get_surface_info(mut ctx)?
+    assert(surface.pixel_w == pixel_w && surface.pixel_h == pixel_h && surface.scale_x120 == 240)
+    Ok(())
+}
+
+fn expect_refused(mut ctx: gpu.Context, mut events: Bytes, display_id: u32,
+    placement: gpu.WindowPlacement) -> Result[(), gpu.GfxError] waits {
+    let before = gpu.get_surface_info(mut ctx)?
+    match gpu.place_window(mut ctx, display_id, placement) {
+        Error(err) => assert(err.code == gpu.ERR_INVALID_ARG),
+        Ok(()) => fail("a placement that should be refused was accepted"),
+    }
+    let input = gpu.poll_input(mut ctx, mut events)?
+    assert(input.event_count == 0)
+    let after = gpu.get_surface_info(mut ctx)?
+    assert(after.pixel_w == before.pixel_w && after.pixel_h == before.pixel_h)
+    assert(after.scale_x120 == before.scale_x120)
+    Ok(())
+}

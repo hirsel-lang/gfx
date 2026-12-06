@@ -199,10 +199,13 @@ no input.
   Any change starts a new epoch and queues an `HGFX_POINTER_EPOCH` sample,
   and motion and edges are queued only while focused. Lock loss, blur and
   a hidden tab are therefore all boundaries.
-- **Lock and fullscreen:** `setCursorLocked(1)` requests pointer lock,
+- **Lock and placement:** `setCursorLocked(1)` requests pointer lock,
   unadjusted when supported, and returns `HGFX_OK`. The outcome arrives at
   the next boundary. A denied request leaves the flags unchanged.
-  `setFullscreen` needs transient user activation, as both browser APIs do.
+  `setWindowPlacement` with kind 1 (borderless) needs transient user
+  activation, as both browser APIs do. A page cannot list displays or
+  switch modes, so `getDisplays`, `getDisplayModes` and kind 2 return
+  `HGFX_ERR_UNSUPPORTED`.
 
 Motion and edge samples carry `HGFX_POINTER_CLOCK_BROWSER` (24, the
 combination of both clock bits). Their `time_ns` is the DOM event

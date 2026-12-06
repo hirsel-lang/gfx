@@ -21,6 +21,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
+#import <IOKit/graphics/IOGraphicsTypes.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/message.h>
@@ -30,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hgfx_display_layout.h"
 #include "hgfx_internal.h"
 
 struct HgfxWindow {
@@ -49,7 +51,9 @@ struct HgfxWindow {
     uint32_t refresh_mhz;
     int      occluded;
     int      resized;
-    int      fullscreen;
+    int      captured;          /* exclusive placement holds captured_display */
+    CGDirectDisplayID captured_display;
+    CGDisplayModeRef  saved_mode; /* captured_display's mode before the switch */
     int      cursor_locked;
     int      just_enabled_relative;
     int      in_live_resize;
@@ -59,6 +63,7 @@ struct HgfxWindow {
 };
 
 static Class g_delegate_cls = Nil;
+static Class g_window_cls = Nil; /* NSWindow that can become key without a title bar */
 static os_unfair_lock g_cls_lock = OS_UNFAIR_LOCK_INIT;
 static HgfxWindow *g_win_list = NULL;
 
@@ -86,9 +91,18 @@ static void win_sync_backing_size(HgfxWindow *w) {
     uint32_t pw = (uint32_t)(backing.width + 0.5);
     uint32_t ph = (uint32_t)(backing.height + 0.5);
     if (pw != w->pixel_w || ph != w->pixel_h) {
+        int first = w->pixel_w == 0u && w->pixel_h == 0u; /* hgfx_win_create's own sizing */
         w->pixel_w = pw;
         w->pixel_h = ph;
         w->resized = 1;
+        if (w->input && !first) {
+            HgfxInputEvent ev = {0};
+            ev.kind = HGFX_EVENT_RESIZE;
+            ev.code = pw;
+            ev.value = ph;
+            ev.time_ms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
+            hgfx_input_push_event(w->input, &ev);
+        }
     }
     w->scale_x120 = (uint32_t)(scale * 120.0 + 0.5);
     if (w->window && w->window.screen) {
@@ -165,8 +179,26 @@ static void hgfx_del_occlusion(id self, SEL _cmd, NSNotification *n) {
     }
 }
 
+static BOOL hgfx_window_can_become_key(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return YES;
+}
+
 static void ensure_delegate_class(void) {
     os_unfair_lock_lock(&g_cls_lock);
+    if (g_window_cls == Nil) {
+        /* A borderless NSWindow refuses key and main status, which would drop keyboard input
+         * in the borderless and exclusive placements. */
+        Class cls = objc_allocateClassPair([NSWindow class], "HgfxNSWindow", 0);
+        if (cls) {
+            class_addMethod(cls, sel_registerName("canBecomeKeyWindow"),
+                            (IMP)hgfx_window_can_become_key, "B@:");
+            class_addMethod(cls, sel_registerName("canBecomeMainWindow"),
+                            (IMP)hgfx_window_can_become_key, "B@:");
+            objc_registerClassPair(cls);
+            g_window_cls = cls;
+        }
+    }
     if (g_delegate_cls == Nil) {
         Class cls = objc_allocateClassPair([NSObject class], "HgfxWindowDelegate", 0);
         if (cls) {
@@ -255,7 +287,7 @@ static void attach_gcmouse(HgfxWindow *w, GCMouse *mouse) {
 }
 
 HgfxWindow *hgfx_win_create(
-    uint32_t width, uint32_t height, uint32_t flags,
+    uint32_t width, uint32_t height,
     const char *title_utf8, HgfxInputState *input)
 {
     @autoreleasepool {
@@ -273,7 +305,8 @@ HgfxWindow *hgfx_win_create(
         NSRect rect = NSMakeRect(100.0, 100.0, width ? width : 1280.0, height ? height : 720.0);
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                   NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
-        w->window = [[NSWindow alloc] initWithContentRect:rect
+        Class window_cls = g_window_cls ? g_window_cls : [NSWindow class];
+        w->window = [[window_cls alloc] initWithContentRect:rect
                                                 styleMask:style
                                                   backing:NSBackingStoreBuffered
                                                     defer:NO];
@@ -286,6 +319,8 @@ HgfxWindow *hgfx_win_create(
             ? [[NSString alloc] initWithUTF8String:title_utf8]
             : [[NSString alloc] initWithUTF8String:"hgfx"];
         [w->window setReleasedWhenClosed:NO];
+        /* hgfx_win_place is the one way to change placement; no Spaces full screen. */
+        [w->window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenNone];
         [w->window setTitle:ns_title];
         [ns_title release];
 
@@ -294,7 +329,7 @@ HgfxWindow *hgfx_win_create(
         w->layer = [[CAMetalLayer alloc] init];
         w->layer.opaque = YES;
         w->layer.allowsNextDrawableTimeout = NO;
-        w->layer.maximumDrawableCount = (flags & HGFX_FLAG_FULLSCREEN) ? 2 : 3;
+        w->layer.maximumDrawableCount = 3;
         [w->view setLayer:w->layer];
 
         if (g_delegate_cls) {
@@ -337,10 +372,6 @@ HgfxWindow *hgfx_win_create(
 
         [w->window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
-        if (flags & HGFX_FLAG_FULLSCREEN) {
-            w->fullscreen = 1;
-            [w->window toggleFullScreen:nil];
-        }
         win_sync_backing_size(w);
         return w;
     }
@@ -348,6 +379,7 @@ HgfxWindow *hgfx_win_create(
 
 void hgfx_win_destroy(HgfxWindow *w) {
     if (!w) return;
+    hgfx_win_macos_restore_display(w);
     @autoreleasepool {
         if (w->cursor_locked) {
             CGAssociateMouseAndMouseCursorPosition(true);
@@ -489,15 +521,192 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
     return HGFX_OK;
 }
 
-int32_t hgfx_win_set_fullscreen(HgfxWindow *w, uint32_t fullscreen) {
-    if (!w || !w->window) return HGFX_OK;
-    int target = fullscreen ? 1 : 0;
-    if (w->fullscreen != target) {
-        @autoreleasepool {
-            w->fullscreen = target;
-            w->layer.maximumDrawableCount = target ? 2 : 3;
-            [w->window toggleFullScreen:nil];
+static CGDirectDisplayID screen_display_id(NSScreen *screen) {
+    NSNumber *num = [[screen deviceDescription] objectForKey:@"NSScreenNumber"];
+    return num ? (CGDirectDisplayID)[num unsignedIntValue] : kCGNullDirectDisplay;
+}
+
+static NSScreen *find_screen(uint32_t display_id) {
+    for (NSScreen *screen in [NSScreen screens]) {
+        if (screen_display_id(screen) == display_id) return screen;
+    }
+    return nil;
+}
+
+/* CGDisplayBounds (top-left origin) as a Cocoa frame (bottom-left origin of the main display). */
+static NSRect cocoa_display_frame(CGDirectDisplayID display) {
+    CGRect b = CGDisplayBounds(display);
+    CGFloat main_h = CGDisplayBounds(CGMainDisplayID()).size.height;
+    return NSMakeRect(b.origin.x, main_h - (b.origin.y + b.size.height), b.size.width, b.size.height);
+}
+
+static uint32_t mode_refresh_mhz(CGDisplayModeRef mode) {
+    double hz = CGDisplayModeGetRefreshRate(mode);
+    return hz > 0.0 ? (uint32_t)(hz * 1000.0 + 0.5) : 0u;
+}
+
+/* All modes, with the low-resolution duplicates of HiDPI modes; caller CFReleases. */
+static CFArrayRef copy_all_modes(CGDirectDisplayID display) {
+    NSDictionary *opts = [NSDictionary
+        dictionaryWithObject:[NSNumber numberWithBool:YES]
+                      forKey:(id)kCGDisplayShowDuplicateLowResolutionModes];
+    return CGDisplayCopyAllDisplayModes(display, (CFDictionaryRef)opts);
+}
+
+int32_t hgfx_win_get_displays(HgfxWindow *w, HgfxDisplay **out_displays) {
+    *out_displays = NULL;
+    @autoreleasepool {
+        NSArray *screens = [NSScreen screens];
+        NSUInteger count = [screens count];
+        if (count == 0) return 0;
+        HgfxDisplay *d = calloc(count, sizeof(*d));
+        if (!d) return HGFX_ERR_OOM;
+        CGDirectDisplayID main_id = CGMainDisplayID();
+        NSScreen *window_screen = w->window ? [w->window screen] : nil;
+        for (NSUInteger i = 0; i < count; ++i) {
+            NSScreen *screen = [screens objectAtIndex:i];
+            CGDirectDisplayID display = screen_display_id(screen);
+            CGRect b = CGDisplayBounds(display);
+            CGFloat scale = [screen backingScaleFactor];
+            d[i].id = display;
+            d[i].x = (int32_t)b.origin.x;
+            d[i].y = (int32_t)b.origin.y;
+            d[i].logical_w = (uint32_t)(b.size.width + 0.5);
+            d[i].logical_h = (uint32_t)(b.size.height + 0.5);
+            d[i].pixel_w = (uint32_t)(b.size.width * scale + 0.5);
+            d[i].pixel_h = (uint32_t)(b.size.height * scale + 0.5);
+            d[i].scale_x120 = (uint32_t)(scale * 120.0 + 0.5);
+            CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+            d[i].refresh_mhz = mode ? mode_refresh_mhz(mode) : 0u;
+            if (mode) CGDisplayModeRelease(mode);
+            /* Built-in panels report no mode rate; NSScreen knows their maximum. */
+            if (d[i].refresh_mhz == 0u && [screen maximumFramesPerSecond] > 0)
+                d[i].refresh_mhz = (uint32_t)[screen maximumFramesPerSecond] * 1000u;
+            d[i].primary = display == main_id ? 1u : 0u;
+            d[i].current = screen == window_screen ? 1u : 0u;
         }
+        *out_displays = d;
+        return (int32_t)count;
+    }
+}
+
+int32_t hgfx_win_get_display_modes(HgfxWindow *w, uint32_t display_id, HgfxDisplayMode **out_modes) {
+    (void)w;
+    *out_modes = NULL;
+    @autoreleasepool {
+        if (!find_screen(display_id)) return HGFX_ERR_INVALID_ARG;
+        CFArrayRef all = copy_all_modes(display_id);
+        if (!all) return HGFX_ERR_INVALID_ARG;
+        CFIndex count = CFArrayGetCount(all);
+        HgfxDisplayMode *m = count > 0 ? calloc((size_t)count, sizeof(*m)) : NULL;
+        if (count > 0 && !m) {
+            CFRelease(all);
+            return HGFX_ERR_OOM;
+        }
+        for (CFIndex i = 0; i < count; ++i) {
+            CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(all, i);
+            m[i].pixel_w = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+            m[i].pixel_h = (uint32_t)CGDisplayModeGetPixelHeight(mode);
+            m[i].refresh_mhz = mode_refresh_mhz(mode);
+            m[i].native = (CGDisplayModeGetIOFlags(mode) & kDisplayModeNativeFlag) ? 1u : 0u;
+        }
+        CFRelease(all);
+        *out_modes = m;
+        return (int32_t)count;
+    }
+}
+
+void hgfx_win_macos_restore_display(HgfxWindow *w) {
+    if (!w || !w->captured) return;
+    if (w->saved_mode) {
+        CGDisplaySetDisplayMode(w->captured_display, w->saved_mode, NULL);
+        CGDisplayModeRelease(w->saved_mode);
+        w->saved_mode = NULL;
+    }
+    CGDisplayRelease(w->captured_display);
+    w->captured = 0;
+}
+
+static NSWindowStyleMask windowed_style(void) {
+    return NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+           NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+}
+
+/* Switches captured_display (captured or about to be) to the listed mode matching the triple.
+ * Returns HGFX_ERR_INVALID_ARG when no mode matches, before anything changes. */
+static int32_t enter_exclusive(HgfxWindow *w, CGDirectDisplayID display,
+                               uint32_t width, uint32_t height, uint32_t refresh_mhz) {
+    CFArrayRef all = copy_all_modes(display);
+    if (!all) return HGFX_ERR_INVALID_ARG;
+    CGDisplayModeRef target = NULL;
+    for (CFIndex i = 0, n = CFArrayGetCount(all); i < n && !target; ++i) {
+        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(all, i);
+        if (CGDisplayModeGetPixelWidth(mode) == width && CGDisplayModeGetPixelHeight(mode) == height &&
+            mode_refresh_mhz(mode) == refresh_mhz) target = mode;
+    }
+    if (!target) {
+        CFRelease(all);
+        return HGFX_ERR_INVALID_ARG;
+    }
+    int same = w->captured && w->captured_display == display;
+    if (!same && CGDisplayCapture(display) != kCGErrorSuccess) {
+        CFRelease(all);
+        return HGFX_ERR_UNSUPPORTED;
+    }
+    CGDisplayModeRef original = same ? NULL : CGDisplayCopyDisplayMode(display);
+    if (CGDisplaySetDisplayMode(display, target, NULL) != kCGErrorSuccess) {
+        if (!same) {
+            if (original) CGDisplayModeRelease(original);
+            CGDisplayRelease(display);
+        }
+        CFRelease(all);
+        return HGFX_ERR_UNSUPPORTED;
+    }
+    CFRelease(all);
+    if (!same) {
+        hgfx_win_macos_restore_display(w); /* leave an exclusive placement on another display */
+        w->captured = 1;
+        w->captured_display = display;
+        w->saved_mode = original;
+    }
+    return HGFX_OK;
+}
+
+int32_t hgfx_win_place(HgfxWindow *w, uint32_t kind, uint32_t display_id,
+                       uint32_t width, uint32_t height, uint32_t refresh_mhz) {
+    if (!w->window) return HGFX_ERR_UNSUPPORTED;
+    @autoreleasepool {
+        NSScreen *screen = find_screen(display_id);
+        if (!screen) return HGFX_ERR_INVALID_ARG;
+        if (kind == HGFX_PLACE_EXCLUSIVE) {
+            int32_t rc = enter_exclusive(w, display_id, width, height, refresh_mhz);
+            if (rc != HGFX_OK) return rc;
+            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+            [w->window setStyleMask:NSWindowStyleMaskBorderless];
+            /* A captured display's shield covers every window below this level. */
+            [w->window setLevel:CGShieldingWindowLevel()];
+            [w->window setFrame:cocoa_display_frame(display_id) display:YES];
+        } else {
+            hgfx_win_macos_restore_display(w);
+            [w->window setLevel:NSNormalWindowLevel];
+            if (kind == HGFX_PLACE_BORDERLESS) {
+                [w->window setStyleMask:NSWindowStyleMaskBorderless];
+                /* Hide the menu bar and Dock while the app is active; they return when not. */
+                [NSApp setPresentationOptions:NSApplicationPresentationAutoHideDock |
+                                              NSApplicationPresentationAutoHideMenuBar];
+                [w->window setFrame:[screen frame] display:YES];
+            } else {
+                [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+                [w->window setStyleMask:windowed_style()];
+                NSRect visible = [screen visibleFrame];
+                NSRect content = NSMakeRect(
+                    visible.origin.x + (visible.size.width - width) * 0.5,
+                    visible.origin.y + (visible.size.height - height) * 0.5, width, height);
+                [w->window setFrame:[w->window frameRectForContentRect:content] display:YES];
+            }
+        }
+        [w->window makeKeyAndOrderFront:nil];
+        win_sync_backing_size(w);
     }
     return HGFX_OK;
 }

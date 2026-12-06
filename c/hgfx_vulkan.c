@@ -226,6 +226,7 @@ struct HgfxContext {
     VkSwapchainKHR   swapchain;
     VkFormat         swapchain_format;
     uint32_t         swapchain_w;
+    uint32_t         headless_scale_x120; /* set by headless placement */
     uint32_t         swapchain_h;
     uint32_t         swapchain_image_count;
     VkImage          swapchain_images[HGFX_MAX_SWAPCHAIN_IMAGES];
@@ -630,6 +631,7 @@ void *hgfx_create(
     atomic_init(&ctx->validation_warnings, 0u);
     atomic_init(&ctx->validation_info, 0u);
     ctx->headless     = (flags & HGFX_FLAG_HEADLESS) ? 1 : 0;
+    ctx->headless_scale_x120 = 120u;
     ctx->create_flags = flags;
     ctx->present_mode = HGFX_PRESENT_LOW_LATENCY_PACED;
     ctx->next_buf_slot = 1u;
@@ -648,7 +650,7 @@ void *hgfx_create(
         } else {
             snprintf(title_buf, sizeof(title_buf), "hgfx");
         }
-        ctx->window = hgfx_win_create(width, height, flags, title_buf, &ctx->input);
+        ctx->window = hgfx_win_create(width, height, title_buf, &ctx->input);
         if (!ctx->window) {
             free(ctx);
             return NULL;
@@ -1302,11 +1304,26 @@ int32_t hgfx_set_present_mode(void *ctx_handle, uint32_t mode) {
     return HGFX_OK;
 }
 
-int32_t hgfx_set_fullscreen(void *ctx_handle, uint32_t fullscreen) {
+int32_t hgfx_get_displays(void *ctx_handle, uint32_t *out_u32, uint64_t out_len) {
     HgfxContext *ctx = ctx_handle;
     if (!ctx) return HGFX_ERR_INVALID_ARG;
-    if (ctx->headless) return HGFX_OK;
-    return hgfx_win_set_fullscreen(ctx->window, fullscreen);
+    return hgfx_display_get_displays(ctx->window, out_u32, out_len);
+}
+
+int32_t hgfx_get_display_modes(void *ctx_handle, uint32_t display_id,
+                               uint32_t *out_u32, uint64_t out_len) {
+    HgfxContext *ctx = ctx_handle;
+    if (!ctx) return HGFX_ERR_INVALID_ARG;
+    return hgfx_display_get_modes(ctx->window, display_id, out_u32, out_len);
+}
+
+int32_t hgfx_set_window_placement(void *ctx_handle, uint32_t kind, uint32_t display_id,
+                                  uint32_t width, uint32_t height, uint32_t refresh_mhz) {
+    HgfxContext *ctx = ctx_handle;
+    if (!ctx) return HGFX_ERR_INVALID_ARG;
+    return hgfx_display_place(ctx->window, &ctx->input, kind, display_id, width, height,
+                              refresh_mhz, &ctx->swapchain_w, &ctx->swapchain_h,
+                              &ctx->headless_scale_x120);
 }
 
 int32_t hgfx_set_cursor_locked(void *ctx_handle, uint32_t locked) {
@@ -1320,7 +1337,7 @@ int32_t hgfx_get_surface_info(void *ctx_handle, uint32_t *out_u32, uint64_t out_
     HgfxContext *ctx = ctx_handle;
     if (!ctx || !out_u32 || out_len < 6u) return HGFX_ERR_INVALID_ARG;
     uint32_t pw = ctx->swapchain_w, ph = ctx->swapchain_h;
-    uint32_t scale = 120u, refresh = 60000u;
+    uint32_t scale = ctx->headless_scale_x120, refresh = 60000u;
     if (ctx->window) {
         hgfx_win_get_info(ctx->window, &pw, &ph, &scale, &refresh, NULL, NULL);
     }

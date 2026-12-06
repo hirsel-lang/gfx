@@ -14,7 +14,7 @@
 export const OK = 0, STATUS_OCCLUDED = 1, STATUS_RESIZED = 2, STATUS_BUSY = 3, STATUS_RECREATE = 4;
 export const ERR_DEVICE_LOST = -1, ERR_PSO_CACHE_MISS = -2, ERR_INVALID_CMD = -3, ERR_OOM = -4,
   ERR_INVALID_ARG = -5, ERR_UNSUPPORTED = -6;
-export const FLAG_FULLSCREEN = 1, FLAG_HDR = 2, FLAG_VALIDATION = 4, FLAG_FAIL_ON_PSO_MISS = 8, FLAG_HEADLESS = 16;
+export const FLAG_HDR = 2, FLAG_VALIDATION = 4, FLAG_FAIL_ON_PSO_MISS = 8, FLAG_HEADLESS = 16;
 export const BACKEND_WEBGPU = 3;
 export const CAP_PRESENT_TIMING = 1, CAP_PIPELINE_LIBRARY = 2, CAP_DRAW_INDIRECT_COUNT = 4,
   CAP_UNIFIED_MEMORY = 8, CAP_ALPHA_TO_COVERAGE = 16, CAP_MSAA_4X = 32, CAP_HEADLESS = 64;
@@ -114,7 +114,7 @@ export async function create(opts = {}) {
   const fail = (code, msg) => { const e = new Error(msg); e.code = code; throw e; };
   const flags = opts.flags >>> 0;
   const headless = (flags & FLAG_HEADLESS) !== 0;
-  if (flags & ~(FLAG_FULLSCREEN | FLAG_HDR | FLAG_VALIDATION | FLAG_FAIL_ON_PSO_MISS | FLAG_HEADLESS)) {
+  if (flags & ~(FLAG_HDR | FLAG_VALIDATION | FLAG_FAIL_ON_PSO_MISS | FLAG_HEADLESS)) {
     fail(ERR_INVALID_ARG, 'unknown hgfx_create flag bits');
   }
   if (flags & FLAG_HDR) fail(ERR_UNSUPPORTED, 'HGFX_FLAG_HDR: the WebGPU backend has no HDR canvas path');
@@ -534,12 +534,24 @@ class Context {
     return OK;
   }
 
-  /** hgfx_set_fullscreen: the request needs transient user activation. */
-  setFullscreen(on) {
+  /** hgfx_get_displays and hgfx_get_display_modes: a page cannot list displays or modes. */
+  getDisplays() { return this._refuse(ERR_UNSUPPORTED, 'a page cannot list displays'); }
+  getDisplayModes() { return this._refuse(ERR_UNSUPPORTED, 'a page cannot list display modes'); }
+
+  /**
+   * hgfx_set_window_placement. Kind 1 (borderless) requests fullscreen on the
+   * canvas and needs transient user activation; kind 0 (windowed) leaves
+   * fullscreen, and the page's layout sizes the canvas, so the size and the
+   * display id are not used; kind 2 (exclusive) is refused. A new canvas size
+   * arrives as HGFX_EVENT_RESIZE.
+   */
+  setWindowPlacement(kind, displayId, width, height, refreshMhz) {
     if (this.destroyed) return this._refuse(ERR_INVALID_ARG, 'context destroyed');
+    if (kind > 2 || (kind === 0 && !(width > 0 && height > 0))) return this._refuse(ERR_INVALID_ARG, 'bad placement');
+    if (kind === 2) return this._refuse(ERR_UNSUPPORTED, 'a page cannot switch display modes');
     if (this.headless) return OK;
-    if (on && !document.fullscreenElement) this.canvas.requestFullscreen?.().catch(() => {});
-    else if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (kind === 1 && !document.fullscreenElement) this.canvas.requestFullscreen?.().catch(() => {});
+    else if (kind === 0 && document.fullscreenElement) document.exitFullscreen().catch(() => {});
     return OK;
   }
 

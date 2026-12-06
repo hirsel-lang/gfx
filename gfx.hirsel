@@ -33,9 +33,7 @@ pub const ERR_INVALID_ARG: i32 = -5
 
 pub const ERR_UNSUPPORTED: i32 = -6
 
-// Context creation flags
-pub const FLAG_FULLSCREEN: u32 = 1
-
+// Context creation flags. A window opens windowed; `place_window` moves it.
 pub const FLAG_HDR: u32 = 2
 
 pub const FLAG_VALIDATION: u32 = 4
@@ -164,6 +162,54 @@ pub const EVENT_MOUSE_POS: u32 = 7
 
 pub const EVENT_FOCUS: u32 = 8
 
+// Display and mode records. These constants are the one statement of the word layout of
+// `native.get_displays` and `native.get_display_modes`; tools/display_layout.py writes them to
+// c/hgfx_display_layout.h for the C backends, and build.sh refuses a header that differs.
+const DISPLAY_WORDS: u64 = 11
+
+const DISPLAY_ID: u64 = 0
+
+// Two's-complement i32.
+const DISPLAY_X: u64 = 1
+
+// Two's-complement i32.
+const DISPLAY_Y: u64 = 2
+
+const DISPLAY_LOGICAL_W: u64 = 3
+
+const DISPLAY_LOGICAL_H: u64 = 4
+
+const DISPLAY_PIXEL_W: u64 = 5
+
+const DISPLAY_PIXEL_H: u64 = 6
+
+const DISPLAY_SCALE_X120: u64 = 7
+
+// 0 when the backend does not know the rate.
+const DISPLAY_REFRESH_MHZ: u64 = 8
+
+// 0 or 1.
+const DISPLAY_PRIMARY: u64 = 9
+
+// 0 or 1.
+const DISPLAY_CURRENT: u64 = 10
+
+const MODE_WORDS: u64 = 3
+
+const MODE_PIXEL_W: u64 = 0
+
+const MODE_PIXEL_H: u64 = 1
+
+// 0 when the backend does not know the rate.
+const MODE_REFRESH_MHZ: u64 = 2
+
+// `native.set_window_placement` kinds.
+const PLACE_WINDOWED: u32 = 0
+
+const PLACE_BORDERLESS: u32 = 1
+
+const PLACE_EXCLUSIVE: u32 = 2
+
 pub type GfxError {
     code: i32,
     message: String
@@ -177,6 +223,33 @@ pub type SurfaceInfo {
     backend_id: u32,
     caps_bits: u32
 }
+
+/// One display. `x` and `y` place it in the desktop's logical coordinate space. `refresh_mhz`
+/// is 0 when the backend does not know it. `current` is true for the displays the window is on.
+pub type DisplayInfo {
+    id: u32,
+    x: i32,
+    y: i32,
+    logical_w: u32,
+    logical_h: u32,
+    pixel_w: u32,
+    pixel_h: u32,
+    scale_x120: u32,
+    refresh_mhz: u32,
+    primary: bool,
+    current: bool
+}
+
+/// A mode a display can show. `refresh_mhz` is 0 when the backend does not know it.
+pub type DisplayMode {
+    pixel_w: u32,
+    pixel_h: u32,
+    refresh_mhz: u32
+}
+
+/// Windowed takes a logical size. Borderless covers the display at its desktop mode. Exclusive
+/// switches the display to one of the modes `display_modes` lists.
+pub type WindowPlacement = Windowed(u32, u32) | Borderless | Exclusive(DisplayMode)
 
 pub type FrameTiming {
     frame_id: u64,
@@ -467,13 +540,90 @@ pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] wai
     status(native.set_present_mode(ctx.f, ctx.p, mode))
 }
 
-pub fn set_fullscreen(mut ctx: Context, fullscreen: bool) -> Result[(), GfxError] waits {
-    let flag: u32 = if fullscreen {
-        1
-    } else {
-        0
+/// Lists the displays. On Wayland `primary` is false for every display and `current` marks
+/// each output the window has entered.
+pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
+    let words = read_records(mut ctx, None, DISPLAY_WORDS)?
+    let mut out: List[DisplayInfo] = list.with_capacity(list.len(words) / DISPLAY_WORDS)
+    let mut at: u64 = 0
+    while at < list.len(words) {
+        list.push(mut out, DisplayInfo(
+            id: words[at + DISPLAY_ID],
+            x: int.truncate(words[at + DISPLAY_X]),
+            y: int.truncate(words[at + DISPLAY_Y]),
+            logical_w: words[at + DISPLAY_LOGICAL_W],
+            logical_h: words[at + DISPLAY_LOGICAL_H],
+            pixel_w: words[at + DISPLAY_PIXEL_W],
+            pixel_h: words[at + DISPLAY_PIXEL_H],
+            scale_x120: words[at + DISPLAY_SCALE_X120],
+            refresh_mhz: words[at + DISPLAY_REFRESH_MHZ],
+            primary: words[at + DISPLAY_PRIMARY] != 0,
+            current: words[at + DISPLAY_CURRENT] != 0,
+        ))
+        at = at + DISPLAY_WORDS
     }
-    status(native.set_fullscreen(ctx.f, ctx.p, flag))
+    Ok(out)
+}
+
+/// Lists the modes of `display_id`, the native mode first and then largest first, with no
+/// repeats. Wayland lists only the current mode.
+pub fn display_modes(mut ctx: Context, display_id: u32) -> Result[List[DisplayMode],
+    GfxError] waits {
+    let words = read_records(mut ctx, Some(display_id), MODE_WORDS)?
+    let mut out: List[DisplayMode] = list.with_capacity(list.len(words) / MODE_WORDS)
+    let mut at: u64 = 0
+    while at < list.len(words) {
+        list.push(mut out, DisplayMode(
+            pixel_w: words[at + MODE_PIXEL_W],
+            pixel_h: words[at + MODE_PIXEL_H],
+            refresh_mhz: words[at + MODE_REFRESH_MHZ],
+        ))
+        at = at + MODE_WORDS
+    }
+    Ok(out)
+}
+
+// Calls get_displays, or get_display_modes for `modes_of`, growing the word list until every
+// record fits, and returns exactly the written records. Room for four records comes first, so
+// the headless backend's five modes take the growing path.
+fn read_records(mut ctx: Context, modes_of: Option[u32], record_words: u64) -> Result[List[u32],
+    GfxError] waits {
+    let mut words: List[u32] = list.new()
+    let mut need = 4 * record_words
+    while list.len(words) < need {
+        list.clear(mut words)
+        list.fill(mut words, need, 0)
+        let rc = match modes_of {
+            None => native.get_displays(ctx.f, ctx.p, mut words),
+            Some(id) => native.get_display_modes(ctx.f, ctx.p, id, mut words),
+        }
+        if rc < 0 {
+            return Error(error_for_code(rc))
+        }
+        let count: u64 = int.narrow(rc)
+        need = count * record_words
+    }
+    list.truncate(mut words, need)
+    Ok(words)
+}
+
+/// Places the window on `display_id`, an id from `displays`. `Windowed` takes a logical size,
+/// `Borderless` covers the display, and `Exclusive` switches the display to a mode that
+/// `display_modes` lists. The new surface size arrives as an `EVENT_RESIZE` input event; on
+/// error the window is left as it was. An unknown display id, a zero windowed size or an
+/// unlisted mode is `ERR_INVALID_ARG`. Wayland cannot position a window, so a `Windowed` window
+/// stays where the compositor puts it, and it refuses `Exclusive` with `ERR_UNSUPPORTED`.
+pub fn place_window(mut ctx: Context, display_id: u32, placement: WindowPlacement) -> Result[(),
+    GfxError] waits {
+    let rc = match placement {
+        Windowed(w, h) => native.set_window_placement(ctx.f, ctx.p, PLACE_WINDOWED, display_id, w,
+            h, 0),
+        Borderless => native.set_window_placement(ctx.f, ctx.p, PLACE_BORDERLESS, display_id, 0, 0,
+            0),
+        Exclusive(mode) => native.set_window_placement(ctx.f, ctx.p, PLACE_EXCLUSIVE, display_id,
+            mode.pixel_w, mode.pixel_h, mode.refresh_mhz),
+    }
+    status(rc)
 }
 
 pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {

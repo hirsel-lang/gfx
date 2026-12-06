@@ -388,7 +388,7 @@ static void test_session(int fractional) {
     assert(setenv("WAYLAND_SOCKET", socket_env, 1) == 0);
 
     HgfxInputState input = {0};
-    HgfxWindow *window = hgfx_win_create(320, 180, 0, NULL, &input);
+    HgfxWindow *window = hgfx_win_create(320, 180, NULL, &input);
     assert(window);
     int fd = control[0];
     expect_scale(window, &input, 120, 0);

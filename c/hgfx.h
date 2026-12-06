@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 32 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
+ * Exactly 34 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
  * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -48,7 +48,6 @@ enum {
 
 /* hgfx_create flags */
 enum {
-    HGFX_FLAG_FULLSCREEN      = 1u << 0,
     HGFX_FLAG_HDR             = 1u << 1,
     HGFX_FLAG_VALIDATION      = 1u << 2,
     HGFX_FLAG_FAIL_ON_PSO_MISS = 1u << 3,
@@ -216,7 +215,18 @@ void *hgfx_create(
 int32_t  hgfx_destroy(void *ctx); /* FFI-5 release */
 
 int32_t  hgfx_set_present_mode(void *ctx, uint32_t mode);
-int32_t  hgfx_set_fullscreen(void *ctx, uint32_t fullscreen);
+/* Displays and window placement. Record layouts: c/hgfx_display_layout.h (from gfx.hirsel).
+ * hgfx_get_displays writes HGFX_DISPLAY_WORDS words per display and hgfx_get_display_modes
+ * HGFX_MODE_WORDS per mode (native first, then largest first, no repeats), as many records as
+ * fit, and both return the full count or a negative error.
+ * hgfx_set_window_placement kind: HGFX_PLACE_WINDOWED (width x height logical units),
+ * HGFX_PLACE_BORDERLESS (the display's desktop mode), HGFX_PLACE_EXCLUSIVE (a listed mode of
+ * width x height pixels at refresh_mhz). The new size arrives as HGFX_EVENT_RESIZE; on error
+ * the window is unchanged. */
+int32_t  hgfx_get_displays(void *ctx, uint32_t *out_u32, uint64_t out_len);
+int32_t  hgfx_get_display_modes(void *ctx, uint32_t display_id, uint32_t *out_u32, uint64_t out_len);
+int32_t  hgfx_set_window_placement(void *ctx, uint32_t kind, uint32_t display_id,
+                                   uint32_t width, uint32_t height, uint32_t refresh_mhz);
 int32_t  hgfx_set_cursor_locked(void *ctx, uint32_t locked);
 int32_t  hgfx_get_surface_info(void *ctx, uint32_t *out_u32, uint64_t out_len);
 /* out_u32: [pixel_w, pixel_h, scale_x120, refresh_mhz, backend_id(1=Metal,2=Vk,3=WebGPU), caps_bits] */

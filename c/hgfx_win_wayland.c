@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "hgfx_display_layout.h"
 #include "hgfx_internal.h"
 
 #include <errno.h>
@@ -32,13 +33,20 @@
  *   - NEVER binds wp_tearing_control_v1 (owned exclusively by Vulkan WSI)
  */
 
+/* wl_output state; geometry, mode and scale apply together on done. */
+struct HgfxOutputState {
+    int32_t  x, y, transform, scale;
+    uint32_t mode_w, mode_h, refresh_mhz;
+};
+
 struct HgfxOutput {
     HgfxWindow *window;
     struct HgfxOutput *next;
     struct wl_output *output;
     uint32_t name;
-    int32_t pending_scale;
-    int32_t scale;
+    struct HgfxOutputState pending;
+    struct HgfxOutputState state;
+    int ready; /* a done has arrived */
     int entered;
 };
 
@@ -83,6 +91,8 @@ struct HgfxWindow {
     uint32_t logical_h;
     uint32_t pending_w;
     uint32_t pending_h;
+    uint32_t want_w; /* windowed size asked for by hgfx_win_place, until a configure applies it */
+    uint32_t want_h;
     uint32_t scale_x120;
     int32_t  buffer_scale;
     int      have_fractional_scale;
@@ -91,7 +101,8 @@ struct HgfxWindow {
     int      closed;
     int      resized;
     int      occluded;
-    int      fullscreen;
+    int      fullscreen; /* the last configure's states */
+    int      maximized;
     int      cursor_locked;
     int      pointer_focused;
     int      pointer_capture_active;
@@ -161,9 +172,27 @@ static const struct xdg_surface_listener g_xdg_surface_listener = {
 static void xdg_toplevel_configure(
     void *data, struct xdg_toplevel *tl, int32_t width, int32_t height, struct wl_array *states)
 {
-    (void)tl; (void)states;
+    (void)tl;
     HgfxWindow *w = (HgfxWindow *)data;
-    if (width > 0 && height > 0) {
+    int tiled = 0;
+    w->fullscreen = w->maximized = 0;
+    uint32_t *state;
+    wl_array_for_each(state, states) {
+        if (*state == XDG_TOPLEVEL_STATE_FULLSCREEN) w->fullscreen = 1;
+        else if (*state == XDG_TOPLEVEL_STATE_MAXIMIZED) w->maximized = 1;
+        else if (*state >= XDG_TOPLEVEL_STATE_TILED_LEFT && *state <= XDG_TOPLEVEL_STATE_TILED_BOTTOM)
+            tiled = 1;
+    }
+    /* xdg_toplevel.configure: in the fullscreen, maximized and tiled states the size is a
+     * bound; a floating window may pick its own size, so a placed size wins over the hint. */
+    if ((w->fullscreen || w->maximized || tiled) && width > 0 && height > 0) {
+        w->pending_w = (uint32_t)width;
+        w->pending_h = (uint32_t)height;
+    } else if (!w->fullscreen && !w->maximized && !tiled && w->want_w > 0) {
+        w->pending_w = w->want_w;
+        w->pending_h = w->want_h;
+        w->want_w = w->want_h = 0u;
+    } else if (width > 0 && height > 0) {
         w->pending_w = (uint32_t)width;
         w->pending_h = (uint32_t)height;
     }
@@ -218,7 +247,7 @@ static void update_output_scale(HgfxWindow *w) {
     if (w->have_fractional_scale) return;
     int32_t scale = 1;
     for (struct HgfxOutput *out = w->outputs; out; out = out->next) {
-        if (out->entered && out->scale > scale) scale = out->scale;
+        if (out->entered && out->state.scale > scale) scale = out->state.scale;
     }
     set_scale(w, (uint32_t)scale * 120u, scale);
 }
@@ -240,25 +269,35 @@ static const struct wp_fractional_scale_v1_listener g_frac_scale_listener = {
 static void output_geometry(void *data, struct wl_output *output, int32_t x, int32_t y,
                             int32_t width, int32_t height, int32_t subpixel,
                             const char *make, const char *model, int32_t transform) {
-    (void)data; (void)output; (void)x; (void)y; (void)width; (void)height;
-    (void)subpixel; (void)make; (void)model; (void)transform;
+    (void)output; (void)width; (void)height; (void)subpixel; (void)make; (void)model;
+    struct HgfxOutput *out = data;
+    out->pending.x = x;
+    out->pending.y = y;
+    out->pending.transform = transform;
 }
 
 static void output_mode(void *data, struct wl_output *output, uint32_t flags,
                         int32_t width, int32_t height, int32_t refresh) {
-    (void)data; (void)output; (void)flags; (void)width; (void)height; (void)refresh;
+    (void)output;
+    struct HgfxOutput *out = data;
+    /* The current mode is the last one sent with the current flag. */
+    if (!(flags & WL_OUTPUT_MODE_CURRENT) || width <= 0 || height <= 0) return;
+    out->pending.mode_w = (uint32_t)width;
+    out->pending.mode_h = (uint32_t)height;
+    out->pending.refresh_mhz = refresh > 0 ? (uint32_t)refresh : 0u;
 }
 
 static void output_scale(void *data, struct wl_output *output, int32_t scale) {
     (void)output;
     struct HgfxOutput *out = data;
-    if (scale > 0 && (uint32_t)scale <= UINT32_MAX / 120u) out->pending_scale = scale;
+    if (scale > 0 && (uint32_t)scale <= UINT32_MAX / 120u) out->pending.scale = scale;
 }
 
 static void output_done(void *data, struct wl_output *output) {
     (void)output;
     struct HgfxOutput *out = data;
-    out->scale = out->pending_scale;
+    out->state = out->pending;
+    out->ready = 1;
     if (out->entered) update_output_scale(out->window);
 }
 
@@ -736,7 +775,7 @@ static void registry_global(
         }
         out->window = w;
         out->name = name;
-        out->scale = out->pending_scale = 1;
+        out->state.scale = out->pending.scale = 1;
         out->next = w->outputs;
         w->outputs = out;
         wl_output_add_listener(out->output, &g_output_listener, out);
@@ -782,7 +821,7 @@ static const struct wl_registry_listener g_registry_listener = {
 };
 
 HgfxWindow *hgfx_win_create(
-    uint32_t width, uint32_t height, uint32_t flags,
+    uint32_t width, uint32_t height,
     const char *title_utf8, HgfxInputState *input)
 {
     struct wl_display *dpy = wl_display_connect(NULL);
@@ -835,11 +874,6 @@ HgfxWindow *hgfx_win_create(
         w->viewport = wp_viewporter_get_viewport(w->viewporter, w->surface);
         update_viewport(w);
     }
-    if (flags & HGFX_FLAG_FULLSCREEN) {
-        w->fullscreen = 1;
-        xdg_toplevel_set_fullscreen(w->xdg_toplevel, NULL);
-    }
-
     wl_surface_commit(w->surface);
     wl_display_roundtrip(dpy);
     return w;
@@ -901,13 +935,86 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
     return HGFX_OK;
 }
 
-int32_t hgfx_win_set_fullscreen(HgfxWindow *w, uint32_t fullscreen) {
-    if (!w || !w->xdg_toplevel) return HGFX_OK;
-    w->fullscreen = fullscreen ? 1 : 0;
-    if (w->fullscreen) {
-        xdg_toplevel_set_fullscreen(w->xdg_toplevel, NULL);
-    } else {
-        xdg_toplevel_unset_fullscreen(w->xdg_toplevel);
+static struct HgfxOutput *find_output(HgfxWindow *w, uint32_t id) {
+    for (struct HgfxOutput *out = w->outputs; out; out = out->next) {
+        if (out->ready && out->name == id) return out;
+    }
+    return NULL;
+}
+
+/* The current mode in the output's own orientation: a 90 or 270 degree transform swaps it. */
+static void output_extent(const struct HgfxOutput *out, uint32_t *w, uint32_t *h) {
+    int swap = (out->state.transform & 1) != 0;
+    *w = swap ? out->state.mode_h : out->state.mode_w;
+    *h = swap ? out->state.mode_w : out->state.mode_h;
+}
+
+int32_t hgfx_win_get_displays(HgfxWindow *w, HgfxDisplay **out_displays) {
+    *out_displays = NULL;
+    uint32_t count = 0u;
+    for (struct HgfxOutput *out = w->outputs; out; out = out->next) count += out->ready ? 1u : 0u;
+    if (count == 0u) return 0;
+    HgfxDisplay *d = calloc(count, sizeof(*d));
+    if (!d) return HGFX_ERR_OOM;
+    uint32_t i = 0u;
+    for (struct HgfxOutput *out = w->outputs; out; out = out->next) {
+        if (!out->ready) continue;
+        uint32_t scale = out->state.scale > 0 ? (uint32_t)out->state.scale : 1u;
+        output_extent(out, &d[i].pixel_w, &d[i].pixel_h);
+        d[i].id = out->name;
+        d[i].x = out->state.x;
+        d[i].y = out->state.y;
+        /* wl_output.scale is an integer; under fractional scaling the logical size is
+         * the compositor's, which wl_output does not report. */
+        d[i].logical_w = d[i].pixel_w / scale;
+        d[i].logical_h = d[i].pixel_h / scale;
+        d[i].scale_x120 = scale * 120u;
+        d[i].refresh_mhz = out->state.refresh_mhz;
+        d[i].primary = 0u; /* Wayland has no primary output */
+        d[i].current = out->entered ? 1u : 0u;
+        ++i;
+    }
+    *out_displays = d;
+    return (int32_t)count;
+}
+
+int32_t hgfx_win_get_display_modes(HgfxWindow *w, uint32_t display_id, HgfxDisplayMode **out_modes) {
+    *out_modes = NULL;
+    struct HgfxOutput *out = find_output(w, display_id);
+    if (!out) return HGFX_ERR_INVALID_ARG;
+    /* wl_output promises only the current mode, and clients cannot switch modes. */
+    HgfxDisplayMode *m = calloc(1u, sizeof(*m));
+    if (!m) return HGFX_ERR_OOM;
+    output_extent(out, &m->pixel_w, &m->pixel_h);
+    m->refresh_mhz = out->state.refresh_mhz;
+    *out_modes = m;
+    return 1;
+}
+
+int32_t hgfx_win_place(HgfxWindow *w, uint32_t kind, uint32_t display_id,
+                       uint32_t width, uint32_t height, uint32_t refresh_mhz) {
+    (void)refresh_mhz;
+    if (!w->xdg_toplevel) return HGFX_ERR_UNSUPPORTED;
+    struct HgfxOutput *out = find_output(w, display_id);
+    if (!out) return HGFX_ERR_INVALID_ARG;
+    if (kind == HGFX_PLACE_EXCLUSIVE) return HGFX_ERR_UNSUPPORTED;
+    if (kind == HGFX_PLACE_BORDERLESS) {
+        w->want_w = w->want_h = 0u;
+        w->fullscreen = 1; /* until a configure says otherwise */
+        xdg_toplevel_set_fullscreen(w->xdg_toplevel, out->output);
+    } else if (w->fullscreen || w->maximized) {
+        /* The compositor answers with a configure; a floating one takes this size. Clients
+         * cannot position a toplevel, so the window stays where the compositor puts it. */
+        w->want_w = width;
+        w->want_h = height;
+        if (w->fullscreen) xdg_toplevel_unset_fullscreen(w->xdg_toplevel);
+        if (w->maximized) xdg_toplevel_unset_maximized(w->xdg_toplevel);
+    } else if (width != w->logical_w || height != w->logical_h) {
+        /* Already floating: no configure will come, and the client sets its own size. */
+        w->want_w = w->want_h = 0u;
+        w->logical_w = width;
+        w->logical_h = height;
+        window_resized(w);
     }
     wl_display_flush(w->display);
     return HGFX_OK;

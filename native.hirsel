@@ -1,4 +1,4 @@
-// Foreign declarations for all 32 `hgfx_*` symbols (c/hgfx.h).
+// Foreign declarations for all 34 `hgfx_*` symbols (c/hgfx.h).
 // The manifest pins this interface to the process's initial thread.
 // --- 1. Lifecycle & Windowing ---
 pub fn create(f: Foreign[gfx.Gfx], width: u32, height: u32, flags: u32, title_utf8: Bytes,
@@ -9,8 +9,20 @@ pub fn destroy(f: Foreign[gfx.Gfx], take ctx: foreign.Ptr[gfx.ContextHandle]) ->
 pub fn set_present_mode(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mode: u32) ->
     i32 waits
 
-pub fn set_fullscreen(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], fullscreen: u32) ->
-    i32 waits
+/// Writes one record per display, gfx.DISPLAY_WORDS u32 words each, while they fit, and returns
+/// the display count or a negative HGFX error.
+pub fn get_displays(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], mut out_u32: List[
+    u32]) -> i32 waits
+
+/// Writes the modes of `display_id`, gfx.MODE_WORDS u32 words each, native first and then
+/// largest first, while they fit, and returns the mode count or a negative HGFX error.
+pub fn get_display_modes(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], display_id: u32,
+    mut out_u32: List[u32]) -> i32 waits
+
+/// kind 0 windowed at width x height logical units, 1 borderless on the display, 2 exclusive
+/// in a listed mode of width x height pixels at refresh_mhz.
+pub fn set_window_placement(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], kind: u32,
+    display_id: u32, width: u32, height: u32, refresh_mhz: u32) -> i32 waits
 
 pub fn set_cursor_locked(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle], locked: u32) ->
     i32 waits

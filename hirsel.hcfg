@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.2.0",
+    version: "1.3.0",
     min_hirsel: "0.4.4",
     charge: ChargeV1,
     sources: [
@@ -25,7 +25,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
                     file: "native/aarch64-apple-darwin/libhgfx.a",
-                    sha256: "d5f8a0bcd30dfb1581d897a5dd66ea2a3bd6c0606631a38acca5c328daaf7998",
+                    sha256: "0133b698d11660726dd6539ddf362de88f0a171519f267936fdc601f85ff3cba",
                     system: Some([
                         "AppKit",
                         "CoreFoundation",
@@ -40,7 +40,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
-                    sha256: "e22aef6d8bf4b9aef30b8378e6250be9868c0f84f4aeb683eb2e8882598898fd",
+                    sha256: "dc0405716eeff73bd5c6d9cc569f9ce21fa4478920d8e4929ba238e7b1f6e784",
                     system: Some(["vulkan", "wayland-client", "xkbcommon"]),
                 ),
             ],
