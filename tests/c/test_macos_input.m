@@ -19,6 +19,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 #include <objc/runtime.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,7 @@
 #include <unistd.h>
 
 #include "hgfx.h"
+#include "hgfx_display_layout.h"
 
 #define LOG_CAP 4096u
 
@@ -301,11 +303,16 @@ static void law_wheel(NSWindow *win) {
         fail("a wheel turned down and right did not add positive wheel_y and wheel_x");
 }
 
+/* Posted to the application queue, not the HID tap, so the flags arrive exactly as written:
+ * the window server would add the device (sided) bits back. */
 static void flags_changed(CGKeyCode code, CGEventFlags flags) {
-    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, code, true);
-    CGEventSetType(ev, kCGEventFlagsChanged);
-    CGEventSetFlags(ev, flags);
-    post(ev);
+    CGEventRef cg = CGEventCreateKeyboardEvent(NULL, code, true);
+    CGEventSetType(cg, kCGEventFlagsChanged);
+    CGEventSetFlags(cg, flags);
+    NSEvent *ev = [NSEvent eventWithCGEvent:cg];
+    CFRelease(cg);
+    if (!ev || [ev type] != NSEventTypeFlagsChanged) fail("could not make a FlagsChanged event");
+    [NSApp postEvent:ev atStart:NO];
 }
 
 static int have_key_up(void) {
@@ -327,6 +334,8 @@ static void law_generic_modifier(void) {
     pump(2.0, have_key_up);
     [NSEvent removeMonitor:monitor];
     printf("generic modifier: AppKit flags 0x%llx\n", seen_flags);
+    if (seen_flags != ~0ull && (seen_flags & (NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK)))
+        fail("the Command event carried a sided bit, so the generic flag was not tested");
     size_t seen = 0;
     for (size_t i = 0; i < g_count; ++i) {
         HgfxInputEvent e = g_log[i];

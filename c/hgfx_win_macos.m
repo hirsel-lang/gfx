@@ -128,7 +128,7 @@ static void win_sync_backing_size(HgfxWindow *w) {
 static void cocoa_pointer_boundary(HgfxWindow *w) {
     if (!w || !w->input) return;
     uint32_t flags = w->pointer_focused ? HGFX_POINTER_FOCUSED : 0u;
-    if (w->pointer_focused && w->os_locked) {
+    if (w->pointer_focused && w->cursor_locked) {
         flags |= HGFX_POINTER_CAPTURED;
         if (w->active_mouse) flags |= HGFX_POINTER_RAW;
     }
