@@ -353,10 +353,31 @@ static int have_close(void) {
     return 0;
 }
 
+static void print_menu(void) {
+    NSMenu *bar = [NSApp mainMenu];
+    printf("main menu: %ld items, delegate %s\n", bar ? (long)[bar numberOfItems] : -1L,
+           [NSApp delegate] ? object_getClassName([NSApp delegate]) : "none");
+    for (NSMenuItem *top in [bar itemArray])
+        for (NSMenuItem *item in [[top submenu] itemArray])
+            printf("  %s: key '%s' mask 0x%lx action %s\n", [[item title] UTF8String],
+                   [[item keyEquivalent] UTF8String], (unsigned long)[item keyEquivalentModifierMask],
+                   [item action] ? sel_getName([item action]) : "-");
+}
+
 static void law_quit_is_close(void) {
+    print_menu();
+    __block unsigned long long key_flags = ~0ull;
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                       handler:^NSEvent *(NSEvent *ev) {
+        if (key_flags == ~0ull) key_flags = [ev modifierFlags];
+        return ev;
+    }];
     g_count = 0;
     key(kVK_ANSI_Q, kCGEventFlagMaskCommand);
-    if (!pump(3.0, have_close)) fail("Command-Q gave no EVENT_CLOSE");
+    int closed = pump(3.0, have_close);
+    [NSEvent removeMonitor:monitor];
+    printf("Command-Q key-down flags 0x%llx\n", key_flags);
+    if (!closed) fail("Command-Q gave no EVENT_CLOSE");
     pump(0.3, NULL);
     for (size_t i = 0; i < g_count; ++i)
         if ((g_log[i].kind == HGFX_EVENT_KEY_DOWN || g_log[i].kind == HGFX_EVENT_KEY_UP ||
@@ -405,8 +426,8 @@ int main(void) {
         law_resized_once(win);
         law_wheel(win);
         law_generic_modifier();
-        law_quit_is_close();
         law_green_button(win);
+        law_quit_is_close();
 
         if (hgfx_destroy(g_ctx) != HGFX_OK) fail("hgfx_destroy");
     }
