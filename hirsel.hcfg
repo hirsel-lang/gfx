@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.4.1",
+    version: "1.5.0",
     min_hirsel: "0.4.4",
     charge: ChargeV1,
     sources: [
@@ -25,7 +25,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
                     file: "native/aarch64-apple-darwin/libhgfx.a",
-                    sha256: "7b2e76dace659a08fa7fa941bdf87ff958a4e02609b6642de78338ec7ad21acd",
+                    sha256: "03fb9523a2b6344842a53199775da91f791c9fb357e9b28bffc064401c41290d",
                     system: Some([
                         "AppKit",
                         "CoreFoundation",
