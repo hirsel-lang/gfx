@@ -581,12 +581,13 @@ static NSString *joined(const char *prefix, NSString *name) {
     return [[NSString stringWithUTF8String:prefix] stringByAppendingString:name];
 }
 
-/* Once per process, and only when the program has not set up its own application: the app menu
- * (Hide, Hide Others, Show All, Quit) and the Window menu (Minimize, Enter Full Screen), with the
- * system key equivalents. */
+/* Once per process: the app menu (Hide, Hide Others, Show All, Quit) and the Window menu
+ * (Minimize, Enter Full Screen), with the system key equivalents. gfx starts the application
+ * (hgfx_win_create), so the menu bar is its to set; the one-item bar finishLaunching leaves has no
+ * commands. */
 static void install_app_menu(void) {
     static int installed;
-    if (installed || [NSApp mainMenu] != nil) return;
+    if (installed) return;
     installed = 1;
     Class defaults_cls = objc_getClass("NSUserDefaults");
     /* AppKit would add a second Enter Full Screen item of its own; press-and-hold would offer
