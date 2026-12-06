@@ -107,8 +107,13 @@ fn headless_frame_loop_zero_bytes(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxErro
     Ok(())
 }
 
-fn run_headless_frames(mut ctx: gpu.Context, mut events: Bytes, src: gpu.Buffer, commands: Bytes,
-    camera: List[f32]) -> Result[(), gpu.GfxError] waits {
+fn run_headless_frames(
+    mut ctx: gpu.Context,
+    mut events: Bytes,
+    src: gpu.Buffer,
+    commands: Bytes,
+    camera: List[f32],
+) -> Result[(), gpu.GfxError] waits {
     for frame in 1u64 .. 9 {
         let surface = gpu.get_surface_info(mut ctx)?
         assert(surface.pixel_w == 32 && surface.pixel_h == 24)
@@ -138,8 +143,9 @@ fn assert_idle_mouse(mouse: gpu.RawMouse) {
 }
 
 @test
-fn headless_nonblocking_begin_and_pointer_poll(f: Foreign[gpu.Gfx]) -> Result[(),
-    gpu.GfxError] waits {
+fn headless_nonblocking_begin_and_pointer_poll(
+    f: Foreign[gpu.Gfx],
+) -> Result[(), gpu.GfxError] waits {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
     let mut samples: Bytes = list.with_capacity(gpu.POINTER_SAMPLE_BYTES)
@@ -170,7 +176,9 @@ fn headless_display_records(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] wai
     assert(d.logical_w == 1600 && d.logical_h == 900 && d.pixel_w == 3200 && d.pixel_h == 1800)
     assert(d.scale_x120 == 240 && d.refresh_mhz == 59940 && d.primary && !d.current)
     let modes = gpu.display_modes(mut ctx, 7)?
-    let expected: List[gpu.DisplayMode] = [
+    let expected: List[
+        gpu.DisplayMode,
+    ] = [
         gpu.DisplayMode(pixel_w: 3200, pixel_h: 1800, refresh_mhz: 59940),
         gpu.DisplayMode(pixel_w: 3840, pixel_h: 2160, refresh_mhz: 60000),
         gpu.DisplayMode(pixel_w: 2560, pixel_h: 1440, refresh_mhz: 144000),
@@ -212,8 +220,14 @@ fn headless_place_window(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits 
     expect_resized(mut ctx, mut events, 7, gpu.Windowed(640, 360), 1280, 720)
 }
 
-fn expect_resized(mut ctx: gpu.Context, mut events: Bytes, display_id: u32,
-    placement: gpu.WindowPlacement, pixel_w: u32, pixel_h: u32) -> Result[(), gpu.GfxError] waits {
+fn expect_resized(
+    mut ctx: gpu.Context,
+    mut events: Bytes,
+    display_id: u32,
+    placement: gpu.WindowPlacement,
+    pixel_w: u32,
+    pixel_h: u32,
+) -> Result[(), gpu.GfxError] waits {
     gpu.place_window(mut ctx, display_id, placement)?
     let input = gpu.poll_input(mut ctx, mut events)?
     assert(input.event_count == 1)
@@ -225,8 +239,12 @@ fn expect_resized(mut ctx: gpu.Context, mut events: Bytes, display_id: u32,
     Ok(())
 }
 
-fn expect_refused(mut ctx: gpu.Context, mut events: Bytes, display_id: u32,
-    placement: gpu.WindowPlacement) -> Result[(), gpu.GfxError] waits {
+fn expect_refused(
+    mut ctx: gpu.Context,
+    mut events: Bytes,
+    display_id: u32,
+    placement: gpu.WindowPlacement,
+) -> Result[(), gpu.GfxError] waits {
     let before = gpu.get_surface_info(mut ctx)?
     match gpu.place_window(mut ctx, display_id, placement) {
         Error(err) => assert(err.code == gpu.ERR_INVALID_ARG),

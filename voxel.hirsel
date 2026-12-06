@@ -59,10 +59,21 @@ pub fn pack_quad8(f: Quad8Fields) -> Quad8 noalloc {
     } else {
         0
     }
-    let word0 = (f.x & 31) | ((f.y & 31) << 5) | ((f.z & 31) << 10) | ((w_m1 & 31) << 15) | ((h_m1 &
-        31) << 20) | ((f.dir & 7) << 25) | ((f.dmg & 3) << 28) | (em << 30)
-    let word1 = (f.ao0 & 3) | ((f.ao1 & 3) << 2) | ((f.ao2 & 3) << 4) | ((f.ao3 & 3) << 6) |
-        ((f.mat_id & 4095) << 8) | ((f.sky_vis & 15) << 20) | ((f.tint_id & 15) << 24)
+    let word0 = (f.x & 31)
+        | ((f.y & 31) << 5)
+        | ((f.z & 31) << 10)
+        | ((w_m1 & 31) << 15)
+        | ((h_m1 & 31) << 20)
+        | ((f.dir & 7) << 25)
+        | ((f.dmg & 3) << 28)
+        | (em << 30)
+    let word1 = (f.ao0 & 3)
+        | ((f.ao1 & 3) << 2)
+        | ((f.ao2 & 3) << 4)
+        | ((f.ao3 & 3) << 6)
+        | ((f.mat_id & 4095) << 8)
+        | ((f.sky_vis & 15) << 20)
+        | ((f.tint_id & 15) << 24)
     Quad8(word0: word0, word1: word1)
 }
 

@@ -79,8 +79,11 @@ pub fn compute_delay_ns(p: Pacer, now_ns: u64, present_mode: u32, headless: bool
 
 // Compute the widened vertical FOV (radians) for late-latched frustum culling given
 // base FOV, angular velocity upper bound (rad/s), and encode window duration (seconds).
-pub fn widened_fov_rad(base_fov_rad: f32, max_turn_rate_rad_s: f32, encode_window_s: f32) ->
-    f32 noalloc {
+pub fn widened_fov_rad(
+    base_fov_rad: f32,
+    max_turn_rate_rad_s: f32,
+    encode_window_s: f32,
+) -> f32 noalloc {
     let margin = max_turn_rate_rad_s * encode_window_s * 2.0
     let widened = base_fov_rad + margin
     if float.gt(widened, 3.0) {

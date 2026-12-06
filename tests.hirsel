@@ -28,9 +28,14 @@ fn law_sdf_decal_80_byte_pack() -> Result[(), gfx.GfxError] {
         fail("SdfDecal must be exactly 80 bytes")
     }
     let dec = voxel.decode_sdf_decal(buf, 0)?
-    if !float.eq(dec.origin_x, 1.5) || !float.eq(dec.origin_z, 4.0) || !float.eq(dec.edge_ux,
-        3.0) || dec.color_rgba != 4278255615 || !float.eq(dec.edge_threshold, 0.5) || !float.eq(
-        dec.u1, 0.5) || !float.eq(dec.edge_softness, 0.05) || dec.flags != 1 {
+    if !float.eq(dec.origin_x, 1.5)
+        || !float.eq(dec.origin_z, 4.0)
+        || !float.eq(dec.edge_ux, 3.0)
+        || dec.color_rgba != 4278255615
+        || !float.eq(dec.edge_threshold, 0.5)
+        || !float.eq(dec.u1, 0.5)
+        || !float.eq(dec.edge_softness, 0.05)
+        || dec.flags != 1 {
         fail("SdfDecal did not round-trip")
     }
     Ok(())
@@ -148,7 +153,8 @@ fn law_quad8_round_trip_and_ao_flip() -> Result[(), gfx.GfxError] {
         fail("expected AO diagonal flip")
     }
     // Symmetric AO => no flip
-    let sym = voxel.pack_quad8(voxel.Quad8Fields(
+    let sym = voxel
+        .pack_quad8(voxel.Quad8Fields(
         x: 0,
         y: 0,
         z: 0,
@@ -186,7 +192,9 @@ fn viewport_depth_packet(size: u16, mask: u32, min_bits: u32, max_bits: u32) -> 
 
 @test
 fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
-    let cases: List[(u16, u32, u32, u32, bool)] = [
+    let cases: List[
+        (u16, u32, u32, u32, bool),
+    ] = [
         (48, 1, 0, 0, true),
         (48, 2, 0, 0, true),
         (56, 1, 0, 0x3f000000, true),
@@ -214,13 +222,21 @@ fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
                     fail("invalid viewport depth packet was accepted")
                 }
                 match packets[0] {
-                    SetDynamicState(state_mask: decoded_mask, ..) => if size != 48 || mask !=
-                        decoded_mask {
+                    SetDynamicState(
+                        state_mask: decoded_mask,
+                        ..,
+                    ) => if size != 48 || mask != decoded_mask {
                         fail("wrong viewport packet variant or mask")
                     },
-                    SetDynamicStateWithDepthRange(state_mask: decoded_mask, min_depth: low,
-                        max_depth: high, ..) => if size != 56 || mask != decoded_mask ||
-                        float.to_bits32(low) != min_bits || float.to_bits32(high) != max_bits {
+                    SetDynamicStateWithDepthRange(
+                        state_mask: decoded_mask,
+                        min_depth: low,
+                        max_depth: high,
+                        ..,
+                    ) => if size != 56
+                        || mask != decoded_mask
+                        || float.to_bits32(low) != min_bits
+                        || float.to_bits32(high) != max_bits {
                         fail("wrong explicit viewport depth range")
                     },
                     _ => fail("wrong viewport opcode"),
@@ -229,8 +245,22 @@ fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
         }
         if size == 56 && !valid {
             let mut enc = cmd.new_encoder(56)
-            match cmd.set_dynamic_state_with_depth_range(mut enc, mask, 0.0, 0.0, 1.0, 1.0, 0, 0, 1,
-                1, 0, 0.0, float.from_bits32(min_bits), float.from_bits32(max_bits)) {
+            match cmd.set_dynamic_state_with_depth_range(
+                mut enc,
+                mask,
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                0,
+                0,
+                1,
+                1,
+                0,
+                0.0,
+                float.from_bits32(min_bits),
+                float.from_bits32(max_bits),
+            ) {
                 Error(e) => if e.code != gfx.ERR_INVALID_ARG || cmd.byte_len(enc) != 0 {
                     fail("refusing the depth range must leave the encoder unchanged")
                 },

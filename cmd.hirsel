@@ -91,33 +91,101 @@ pub type Packet =
     | PushConst(stage_mask: u16, offset: u8, data: Bytes)
     | Dispatch(gx: u32, gy: u32, gz: u32)
     | DispatchIndirect(buf_id: u32, offset: u64)
-    | BeginRender(color_tex: u32, resolve_tex: u32, depth_tex: u32, load_store_flags: u32,
-        clear_r: f32, clear_g: f32, clear_b: f32, clear_a: f32, clear_depth: f32, render_w: u16,
-        render_h: u16)
-    | SetDynamicState(state_mask: u32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, sc_x: i32,
-        sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32, depth_bias_const: f32)
-    | SetDynamicStateWithDepthRange(state_mask: u32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32,
-        sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32, depth_bias_const: f32,
-        min_depth: f32, max_depth: f32)
+    | BeginRender(
+        color_tex: u32,
+        resolve_tex: u32,
+        depth_tex: u32,
+        load_store_flags: u32,
+        clear_r: f32,
+        clear_g: f32,
+        clear_b: f32,
+        clear_a: f32,
+        clear_depth: f32,
+        render_w: u16,
+        render_h: u16,
+    )
+    | SetDynamicState(
+        state_mask: u32,
+        vp_x: f32,
+        vp_y: f32,
+        vp_w: f32,
+        vp_h: f32,
+        sc_x: i32,
+        sc_y: i32,
+        sc_w: u32,
+        sc_h: u32,
+        cull_front_flags: u32,
+        depth_bias_const: f32,
+    )
+    | SetDynamicStateWithDepthRange(
+        state_mask: u32,
+        vp_x: f32,
+        vp_y: f32,
+        vp_w: f32,
+        vp_h: f32,
+        sc_x: i32,
+        sc_y: i32,
+        sc_w: u32,
+        sc_h: u32,
+        cull_front_flags: u32,
+        depth_bias_const: f32,
+        min_depth: f32,
+        max_depth: f32,
+    )
     | BindGraphics(pso_id: u32)
     | BindIndex(buf_id: u32, offset: u64, index_type: u32)
-    | DrawIndexed(index_count: u32, instance_count: u32, first_index: u32, vertex_offset: i32,
-        first_instance: u32)
+    | DrawIndexed(
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        vertex_offset: i32,
+        first_instance: u32,
+    )
     | DrawIndexedIndirect(buf_id: u32, offset: u64, draw_count: u32, stride: u32)
-    | DrawIndexedIndirectCount(draw_buf: u32, draw_off: u64, count_buf: u32, max_draws: u32,
-        count_off: u64, stride: u32)
+    | DrawIndexedIndirectCount(
+        draw_buf: u32,
+        draw_off: u64,
+        count_buf: u32,
+        max_draws: u32,
+        count_off: u64,
+        stride: u32,
+    )
     | EndRender
     | Timestamp(query_slot: u32)
-    | CopyTextureToBuffer(src_tex: u32, dst_buf: u32, mip_layer: u32, dst_off: u64, width: u32,
-        height: u32)
-    | DrawSdfDecals(pso_id: u32, decal_buf_id: u32, atlas_tex_id: u32, camera_ubo_id: u32,
-        camera_ubo_off: u32, index_buf_id: u32, first_decal: u32, decal_count: u32,
-        depth_bias_const: f32, depth_bias_slope: f32, sampler_id: u32)
+    | CopyTextureToBuffer(
+        src_tex: u32,
+        dst_buf: u32,
+        mip_layer: u32,
+        dst_off: u64,
+        width: u32,
+        height: u32,
+    )
+    | DrawSdfDecals(
+        pso_id: u32,
+        decal_buf_id: u32,
+        atlas_tex_id: u32,
+        camera_ubo_id: u32,
+        camera_ubo_off: u32,
+        index_buf_id: u32,
+        first_decal: u32,
+        decal_count: u32,
+        depth_bias_const: f32,
+        depth_bias_slope: f32,
+        sampler_id: u32,
+    )
 
-pub fn pack_render_flags(color_load: u32, color_store: u32, depth_load: u32, depth_store: u32,
-    sample_count: u32) -> u32 noalloc {
-    (color_load & 3) | ((color_store & 3) << 2) | ((depth_load & 3) << 4) | ((depth_store & 3) <<
-        6) | ((sample_count & 15) << 8)
+pub fn pack_render_flags(
+    color_load: u32,
+    color_store: u32,
+    depth_load: u32,
+    depth_store: u32,
+    sample_count: u32,
+) -> u32 noalloc {
+    (color_load & 3)
+        | ((color_store & 3) << 2)
+        | ((depth_load & 3) << 4)
+        | ((depth_store & 3) << 6)
+        | ((sample_count & 15) << 8)
 }
 
 pub fn new_encoder(capacity: u64) -> Encoder {
@@ -141,8 +209,14 @@ fn get_f32(b: Bytes, off: u64) -> f32 {
     float.from_bits32(list.word_le(b, off))
 }
 
-pub fn barrier(mut enc: Encoder, flags: u32, src_stage: u32, dst_stage: u32, src_access: u32,
-    dst_access: u32) {
+pub fn barrier(
+    mut enc: Encoder,
+    flags: u32,
+    src_stage: u32,
+    dst_stage: u32,
+    src_access: u32,
+    dst_access: u32,
+) {
     list.put_word_le(mut enc.buf, OP_BARRIER)
     list.put_word_le(mut enc.buf, 24u16)
     list.put_word_le(mut enc.buf, flags)
@@ -152,8 +226,14 @@ pub fn barrier(mut enc: Encoder, flags: u32, src_stage: u32, dst_stage: u32, src
     list.put_word_le(mut enc.buf, dst_access)
 }
 
-pub fn copy_buffer(mut enc: Encoder, src_buf: u32, dst_buf: u32, src_off: u64, dst_off: u64,
-    size: u64) {
+pub fn copy_buffer(
+    mut enc: Encoder,
+    src_buf: u32,
+    dst_buf: u32,
+    src_off: u64,
+    dst_off: u64,
+    size: u64,
+) {
     list.put_word_le(mut enc.buf, OP_COPY_BUFFER)
     list.put_word_le(mut enc.buf, 40u16)
     list.put_word_le(mut enc.buf, src_buf)
@@ -178,8 +258,12 @@ pub fn bind_compute(mut enc: Encoder, pso_id: u32) {
     list.put_word_le(mut enc.buf, pso_id)
 }
 
-pub fn push_const(mut enc: Encoder, stage_mask: u16, offset: u8, data: Bytes) -> Result[(),
-    gfx.GfxError] {
+pub fn push_const(
+    mut enc: Encoder,
+    stage_mask: u16,
+    offset: u8,
+    data: Bytes,
+) -> Result[(), gfx.GfxError] {
     let dlen = list.len(data)
     let off_u64: u64 = int.widen(offset)
     if dlen > 128 || off_u64 + dlen > 128 {
@@ -213,9 +297,20 @@ pub fn dispatch_indirect(mut enc: Encoder, buf_id: u32, offset: u64) {
     list.put_word_le(mut enc.buf, offset)
 }
 
-pub fn begin_render(mut enc: Encoder, color_tex: u32, resolve_tex: u32, depth_tex: u32,
-    load_store_flags: u32, clear_r: f32, clear_g: f32, clear_b: f32, clear_a: f32, clear_depth: f32,
-    render_w: u16, render_h: u16) {
+pub fn begin_render(
+    mut enc: Encoder,
+    color_tex: u32,
+    resolve_tex: u32,
+    depth_tex: u32,
+    load_store_flags: u32,
+    clear_r: f32,
+    clear_g: f32,
+    clear_b: f32,
+    clear_a: f32,
+    clear_depth: f32,
+    render_w: u16,
+    render_h: u16,
+) {
     list.put_word_le(mut enc.buf, OP_BEGIN_RENDER)
     list.put_word_le(mut enc.buf, 48u16)
     list.put_word_le(mut enc.buf, color_tex)
@@ -232,21 +327,71 @@ pub fn begin_render(mut enc: Encoder, color_tex: u32, resolve_tex: u32, depth_te
     list.put_word_le(mut enc.buf, 0u32)
 }
 
-pub fn set_dynamic_state(mut enc: Encoder, state_mask: u32, vp_x: f32, vp_y: f32, vp_w: f32,
-    vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32,
-    depth_bias_const: f32) {
-    write_dynamic_state(mut enc, 48, state_mask, vp_x, vp_y, vp_w, vp_h, sc_x, sc_y, sc_w, sc_h,
-        cull_front_flags, depth_bias_const)
+pub fn set_dynamic_state(
+    mut enc: Encoder,
+    state_mask: u32,
+    vp_x: f32,
+    vp_y: f32,
+    vp_w: f32,
+    vp_h: f32,
+    sc_x: i32,
+    sc_y: i32,
+    sc_w: u32,
+    sc_h: u32,
+    cull_front_flags: u32,
+    depth_bias_const: f32,
+) {
+    write_dynamic_state(
+        mut enc,
+        48,
+        state_mask,
+        vp_x,
+        vp_y,
+        vp_w,
+        vp_h,
+        sc_x,
+        sc_y,
+        sc_w,
+        sc_h,
+        cull_front_flags,
+        depth_bias_const,
+    )
 }
 
-pub fn set_dynamic_state_with_depth_range(mut enc: Encoder, state_mask: u32, vp_x: f32, vp_y: f32,
-    vp_w: f32, vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32,
-    depth_bias_const: f32, min_depth: f32, max_depth: f32) -> Result[(), gfx.GfxError] {
+pub fn set_dynamic_state_with_depth_range(
+    mut enc: Encoder,
+    state_mask: u32,
+    vp_x: f32,
+    vp_y: f32,
+    vp_w: f32,
+    vp_h: f32,
+    sc_x: i32,
+    sc_y: i32,
+    sc_w: u32,
+    sc_h: u32,
+    cull_front_flags: u32,
+    depth_bias_const: f32,
+    min_depth: f32,
+    max_depth: f32,
+) -> Result[(), gfx.GfxError] {
     if !valid_viewport_depth_range(state_mask, min_depth, max_depth) {
         return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
     }
-    write_dynamic_state(mut enc, 56, state_mask, vp_x, vp_y, vp_w, vp_h, sc_x, sc_y, sc_w, sc_h,
-        cull_front_flags, depth_bias_const)
+    write_dynamic_state(
+        mut enc,
+        56,
+        state_mask,
+        vp_x,
+        vp_y,
+        vp_w,
+        vp_h,
+        sc_x,
+        sc_y,
+        sc_w,
+        sc_h,
+        cull_front_flags,
+        depth_bias_const,
+    )
     std.codec.put_f32(mut enc.buf, min_depth)
     std.codec.put_f32(mut enc.buf, max_depth)
     Ok(())
@@ -254,13 +399,27 @@ pub fn set_dynamic_state_with_depth_range(mut enc: Encoder, state_mask: u32, vp_
 
 fn valid_viewport_depth_range(state_mask: u32, min_depth: f32, max_depth: f32) -> bool noalloc {
     // Ordered comparisons reject NaNs and infinities as well as inverted or out-of-range bands.
-    (state_mask & DYN_VIEWPORT) != 0 && float.le(0.0, min_depth) && float.le(min_depth,
-        max_depth) && float.le(max_depth, 1.0)
+    (state_mask & DYN_VIEWPORT) != 0
+        && float.le(0.0, min_depth)
+        && float.le(min_depth, max_depth)
+        && float.le(max_depth, 1.0)
 }
 
-fn write_dynamic_state(mut enc: Encoder, size: u16, state_mask: u32, vp_x: f32, vp_y: f32,
-    vp_w: f32, vp_h: f32, sc_x: i32, sc_y: i32, sc_w: u32, sc_h: u32, cull_front_flags: u32,
-    depth_bias_const: f32) {
+fn write_dynamic_state(
+    mut enc: Encoder,
+    size: u16,
+    state_mask: u32,
+    vp_x: f32,
+    vp_y: f32,
+    vp_w: f32,
+    vp_h: f32,
+    sc_x: i32,
+    sc_y: i32,
+    sc_w: u32,
+    sc_h: u32,
+    cull_front_flags: u32,
+    depth_bias_const: f32,
+) {
     list.put_word_le(mut enc.buf, OP_SET_DYNAMIC_STATE)
     list.put_word_le(mut enc.buf, size)
     list.put_word_le(mut enc.buf, state_mask)
@@ -291,8 +450,14 @@ pub fn bind_index(mut enc: Encoder, buf_id: u32, offset: u64, index_type: u32) {
     list.put_word_le(mut enc.buf, 0u32)
 }
 
-pub fn draw_indexed(mut enc: Encoder, index_count: u32, instance_count: u32, first_index: u32,
-    vertex_offset: i32, first_instance: u32) {
+pub fn draw_indexed(
+    mut enc: Encoder,
+    index_count: u32,
+    instance_count: u32,
+    first_index: u32,
+    vertex_offset: i32,
+    first_instance: u32,
+) {
     list.put_word_le(mut enc.buf, OP_DRAW_INDEXED)
     list.put_word_le(mut enc.buf, 24u16)
     list.put_word_le(mut enc.buf, index_count)
@@ -302,8 +467,13 @@ pub fn draw_indexed(mut enc: Encoder, index_count: u32, instance_count: u32, fir
     list.put_word_le(mut enc.buf, first_instance)
 }
 
-pub fn draw_indexed_indirect(mut enc: Encoder, buf_id: u32, offset: u64, draw_count: u32,
-    stride: u32) {
+pub fn draw_indexed_indirect(
+    mut enc: Encoder,
+    buf_id: u32,
+    offset: u64,
+    draw_count: u32,
+    stride: u32,
+) {
     list.put_word_le(mut enc.buf, OP_DRAW_INDEXED_INDIRECT)
     list.put_word_le(mut enc.buf, 24u16)
     list.put_word_le(mut enc.buf, buf_id)
@@ -312,8 +482,15 @@ pub fn draw_indexed_indirect(mut enc: Encoder, buf_id: u32, offset: u64, draw_co
     list.put_word_le(mut enc.buf, stride)
 }
 
-pub fn draw_indexed_indirect_count(mut enc: Encoder, draw_buf: u32, draw_off: u64, count_buf: u32,
-    max_draws: u32, count_off: u64, stride: u32) {
+pub fn draw_indexed_indirect_count(
+    mut enc: Encoder,
+    draw_buf: u32,
+    draw_off: u64,
+    count_buf: u32,
+    max_draws: u32,
+    count_off: u64,
+    stride: u32,
+) {
     list.put_word_le(mut enc.buf, OP_DRAW_INDEXED_INDIRECT_COUNT)
     list.put_word_le(mut enc.buf, 40u16)
     list.put_word_le(mut enc.buf, draw_buf)
@@ -337,8 +514,15 @@ pub fn timestamp(mut enc: Encoder, query_slot: u32) {
     list.put_word_le(mut enc.buf, query_slot)
 }
 
-pub fn copy_texture_to_buffer(mut enc: Encoder, src_tex: u32, dst_buf: u32, mip_layer: u32,
-    dst_off: u64, width: u32, height: u32) {
+pub fn copy_texture_to_buffer(
+    mut enc: Encoder,
+    src_tex: u32,
+    dst_buf: u32,
+    mip_layer: u32,
+    dst_off: u64,
+    width: u32,
+    height: u32,
+) {
     list.put_word_le(mut enc.buf, OP_COPY_TEXTURE_TO_BUFFER)
     list.put_word_le(mut enc.buf, 32u16)
     list.put_word_le(mut enc.buf, src_tex)
@@ -349,9 +533,20 @@ pub fn copy_texture_to_buffer(mut enc: Encoder, src_tex: u32, dst_buf: u32, mip_
     list.put_word_le(mut enc.buf, height)
 }
 
-pub fn draw_sdf_decals(mut enc: Encoder, pso_id: u32, decal_buf_id: u32, atlas_tex_id: u32,
-    camera_ubo_id: u32, camera_ubo_off: u32, index_buf_id: u32, first_decal: u32, decal_count: u32,
-    depth_bias_const: f32, depth_bias_slope: f32, sampler_id: u32) {
+pub fn draw_sdf_decals(
+    mut enc: Encoder,
+    pso_id: u32,
+    decal_buf_id: u32,
+    atlas_tex_id: u32,
+    camera_ubo_id: u32,
+    camera_ubo_off: u32,
+    index_buf_id: u32,
+    first_decal: u32,
+    decal_count: u32,
+    depth_bias_const: f32,
+    depth_bias_slope: f32,
+    sampler_id: u32,
+) {
     list.put_word_le(mut enc.buf, OP_DRAW_SDF_DECALS)
     list.put_word_le(mut enc.buf, 48u16)
     list.put_word_le(mut enc.buf, pso_id)
@@ -370,10 +565,24 @@ pub fn draw_sdf_decals(mut enc: Encoder, pso_id: u32, decal_buf_id: u32, atlas_t
 // One instanced draw of a static mesh through the mesh_instanced pipeline: binds `pso_id`, pushes
 // the 32-byte MeshPush (docs/layouts.md#mesh), binds the index buffer and draws `index_count`
 // indices for `instance_count` instances starting at `first_instance`.
-pub fn draw_mesh_instances(mut enc: Encoder, pso_id: u32, vertex_buf_id: u32, instance_buf_id: u32,
-    camera_ubo_buf_id: u32, camera_ubo_offset: u32, index_buf_id: u32, index_offset: u64,
-    index_type: u32, index_count: u32, instance_count: u32, first_instance: u32, sun_x: f32,
-    sun_y: f32, sun_z: f32, ambient: f32) {
+pub fn draw_mesh_instances(
+    mut enc: Encoder,
+    pso_id: u32,
+    vertex_buf_id: u32,
+    instance_buf_id: u32,
+    camera_ubo_buf_id: u32,
+    camera_ubo_offset: u32,
+    index_buf_id: u32,
+    index_offset: u64,
+    index_type: u32,
+    index_count: u32,
+    instance_count: u32,
+    first_instance: u32,
+    sun_x: f32,
+    sun_y: f32,
+    sun_z: f32,
+    ambient: f32,
+) {
     bind_graphics(mut enc, pso_id)
     list.put_word_le(mut enc.buf, OP_PUSH_CONST)
     list.put_word_le(mut enc.buf, 40u16)
@@ -410,33 +619,42 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
             if sz != 24 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, Barrier(
-                flags: list.word_le(stream, off + 4),
-                src_stage: list.word_le(stream, off + 8),
-                dst_stage: list.word_le(stream, off + 12),
-                src_access: list.word_le(stream, off + 16),
-                dst_access: list.word_le(stream, off + 20),
-            ))
+            list.push(
+                mut out,
+                Barrier(
+                    flags: list.word_le(stream, off + 4),
+                    src_stage: list.word_le(stream, off + 8),
+                    dst_stage: list.word_le(stream, off + 12),
+                    src_access: list.word_le(stream, off + 16),
+                    dst_access: list.word_le(stream, off + 20),
+                ),
+            )
         } else if op == OP_COPY_BUFFER {
             if sz != 40 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, CopyBuffer(
-                src_buf: list.word_le(stream, off + 4),
-                dst_buf: list.word_le(stream, off + 8),
-                src_off: list.word_le(stream, off + 16),
-                dst_off: list.word_le(stream, off + 24),
-                size: list.word_le(stream, off + 32),
-            ))
+            list.push(
+                mut out,
+                CopyBuffer(
+                    src_buf: list.word_le(stream, off + 4),
+                    dst_buf: list.word_le(stream, off + 8),
+                    src_off: list.word_le(stream, off + 16),
+                    dst_off: list.word_le(stream, off + 24),
+                    size: list.word_le(stream, off + 32),
+                ),
+            )
         } else if op == OP_FILL_ZERO {
             if sz != 24 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, FillZero(
-                dst_buf: list.word_le(stream, off + 4),
-                dst_off: list.word_le(stream, off + 8),
-                size: list.word_le(stream, off + 16),
-            ))
+            list.push(
+                mut out,
+                FillZero(
+                    dst_buf: list.word_le(stream, off + 4),
+                    dst_off: list.word_le(stream, off + 8),
+                    size: list.word_le(stream, off + 16),
+                ),
+            )
         } else if op == OP_BIND_COMPUTE {
             if sz != 8 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
@@ -452,45 +670,50 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
             }
             let mut payload: Bytes = list.with_capacity(p_len)
             list.append(mut payload, list.slice(stream, off + 8, off + 8 + p_len))
-            list.push(mut out, PushConst(
-                stage_mask: stage_mask,
-                offset: p_off,
-                data: take payload,
-            ))
+            list.push(mut out, PushConst(stage_mask: stage_mask, offset: p_off, data: take payload))
         } else if op == OP_DISPATCH {
             if sz != 16 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, Dispatch(
-                gx: list.word_le(stream, off + 4),
-                gy: list.word_le(stream, off + 8),
-                gz: list.word_le(stream, off + 12),
-            ))
+            list.push(
+                mut out,
+                Dispatch(
+                    gx: list.word_le(stream, off + 4),
+                    gy: list.word_le(stream, off + 8),
+                    gz: list.word_le(stream, off + 12),
+                ),
+            )
         } else if op == OP_DISPATCH_INDIRECT {
             if sz != 16 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, DispatchIndirect(
-                buf_id: list.word_le(stream, off + 4),
-                offset: list.word_le(stream, off + 8),
-            ))
+            list.push(
+                mut out,
+                DispatchIndirect(
+                    buf_id: list.word_le(stream, off + 4),
+                    offset: list.word_le(stream, off + 8),
+                ),
+            )
         } else if op == OP_BEGIN_RENDER {
             if sz != 48 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, BeginRender(
-                color_tex: list.word_le(stream, off + 4),
-                resolve_tex: list.word_le(stream, off + 8),
-                depth_tex: list.word_le(stream, off + 12),
-                load_store_flags: list.word_le(stream, off + 16),
-                clear_r: get_f32(stream, off + 20),
-                clear_g: get_f32(stream, off + 24),
-                clear_b: get_f32(stream, off + 28),
-                clear_a: get_f32(stream, off + 32),
-                clear_depth: get_f32(stream, off + 36),
-                render_w: list.word_le(stream, off + 40),
-                render_h: list.word_le(stream, off + 42),
-            ))
+            list.push(
+                mut out,
+                BeginRender(
+                    color_tex: list.word_le(stream, off + 4),
+                    resolve_tex: list.word_le(stream, off + 8),
+                    depth_tex: list.word_le(stream, off + 12),
+                    load_store_flags: list.word_le(stream, off + 16),
+                    clear_r: get_f32(stream, off + 20),
+                    clear_g: get_f32(stream, off + 24),
+                    clear_b: get_f32(stream, off + 28),
+                    clear_a: get_f32(stream, off + 32),
+                    clear_depth: get_f32(stream, off + 36),
+                    render_w: list.word_le(stream, off + 40),
+                    render_h: list.word_le(stream, off + 42),
+                ),
+            )
         } else if op == OP_SET_DYNAMIC_STATE {
             if sz != 48 && sz != 56 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
@@ -507,19 +730,46 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
             let cull_front_flags: u32 = list.word_le(stream, off + 40)
             let depth_bias_const = get_f32(stream, off + 44)
             if sz == 48 {
-                list.push(mut out, SetDynamicState(state_mask: state_mask, vp_x: vp_x, vp_y: vp_y,
-                    vp_w: vp_w, vp_h: vp_h, sc_x: sc_x, sc_y: sc_y, sc_w: sc_w, sc_h: sc_h,
-                    cull_front_flags: cull_front_flags, depth_bias_const: depth_bias_const))
+                list.push(
+                    mut out,
+                    SetDynamicState(
+                        state_mask: state_mask,
+                        vp_x: vp_x,
+                        vp_y: vp_y,
+                        vp_w: vp_w,
+                        vp_h: vp_h,
+                        sc_x: sc_x,
+                        sc_y: sc_y,
+                        sc_w: sc_w,
+                        sc_h: sc_h,
+                        cull_front_flags: cull_front_flags,
+                        depth_bias_const: depth_bias_const,
+                    ),
+                )
             } else {
                 let min_depth = get_f32(stream, off + 48)
                 let max_depth = get_f32(stream, off + 52)
                 if !valid_viewport_depth_range(state_mask, min_depth, max_depth) {
                     return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
                 }
-                list.push(mut out, SetDynamicStateWithDepthRange(state_mask: state_mask, vp_x: vp_x,
-                    vp_y: vp_y, vp_w: vp_w, vp_h: vp_h, sc_x: sc_x, sc_y: sc_y, sc_w: sc_w,
-                    sc_h: sc_h, cull_front_flags: cull_front_flags,
-                    depth_bias_const: depth_bias_const, min_depth: min_depth, max_depth: max_depth))
+                list.push(
+                    mut out,
+                    SetDynamicStateWithDepthRange(
+                        state_mask: state_mask,
+                        vp_x: vp_x,
+                        vp_y: vp_y,
+                        vp_w: vp_w,
+                        vp_h: vp_h,
+                        sc_x: sc_x,
+                        sc_y: sc_y,
+                        sc_w: sc_w,
+                        sc_h: sc_h,
+                        cull_front_flags: cull_front_flags,
+                        depth_bias_const: depth_bias_const,
+                        min_depth: min_depth,
+                        max_depth: max_depth,
+                    ),
+                )
             }
         } else if op == OP_BIND_GRAPHICS {
             if sz != 8 {
@@ -530,44 +780,56 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
             if sz != 24 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, BindIndex(
-                buf_id: list.word_le(stream, off + 4),
-                offset: list.word_le(stream, off + 8),
-                index_type: list.word_le(stream, off + 16),
-            ))
+            list.push(
+                mut out,
+                BindIndex(
+                    buf_id: list.word_le(stream, off + 4),
+                    offset: list.word_le(stream, off + 8),
+                    index_type: list.word_le(stream, off + 16),
+                ),
+            )
         } else if op == OP_DRAW_INDEXED {
             if sz != 24 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, DrawIndexed(
-                index_count: list.word_le(stream, off + 4),
-                instance_count: list.word_le(stream, off + 8),
-                first_index: list.word_le(stream, off + 12),
-                vertex_offset: list.word_le(stream, off + 16),
-                first_instance: list.word_le(stream, off + 20),
-            ))
+            list.push(
+                mut out,
+                DrawIndexed(
+                    index_count: list.word_le(stream, off + 4),
+                    instance_count: list.word_le(stream, off + 8),
+                    first_index: list.word_le(stream, off + 12),
+                    vertex_offset: list.word_le(stream, off + 16),
+                    first_instance: list.word_le(stream, off + 20),
+                ),
+            )
         } else if op == OP_DRAW_INDEXED_INDIRECT {
             if sz != 24 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, DrawIndexedIndirect(
-                buf_id: list.word_le(stream, off + 4),
-                offset: list.word_le(stream, off + 8),
-                draw_count: list.word_le(stream, off + 16),
-                stride: list.word_le(stream, off + 20),
-            ))
+            list.push(
+                mut out,
+                DrawIndexedIndirect(
+                    buf_id: list.word_le(stream, off + 4),
+                    offset: list.word_le(stream, off + 8),
+                    draw_count: list.word_le(stream, off + 16),
+                    stride: list.word_le(stream, off + 20),
+                ),
+            )
         } else if op == OP_DRAW_INDEXED_INDIRECT_COUNT {
             if sz != 40 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, DrawIndexedIndirectCount(
-                draw_buf: list.word_le(stream, off + 4),
-                draw_off: list.word_le(stream, off + 8),
-                count_buf: list.word_le(stream, off + 16),
-                max_draws: list.word_le(stream, off + 20),
-                count_off: list.word_le(stream, off + 24),
-                stride: list.word_le(stream, off + 32),
-            ))
+            list.push(
+                mut out,
+                DrawIndexedIndirectCount(
+                    draw_buf: list.word_le(stream, off + 4),
+                    draw_off: list.word_le(stream, off + 8),
+                    count_buf: list.word_le(stream, off + 16),
+                    max_draws: list.word_le(stream, off + 20),
+                    count_off: list.word_le(stream, off + 24),
+                    stride: list.word_le(stream, off + 32),
+                ),
+            )
         } else if op == OP_END_RENDER {
             if sz != 8 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
@@ -582,31 +844,37 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
             if sz != 32 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, CopyTextureToBuffer(
-                src_tex: list.word_le(stream, off + 4),
-                dst_buf: list.word_le(stream, off + 8),
-                mip_layer: list.word_le(stream, off + 12),
-                dst_off: list.word_le(stream, off + 16),
-                width: list.word_le(stream, off + 24),
-                height: list.word_le(stream, off + 28),
-            ))
+            list.push(
+                mut out,
+                CopyTextureToBuffer(
+                    src_tex: list.word_le(stream, off + 4),
+                    dst_buf: list.word_le(stream, off + 8),
+                    mip_layer: list.word_le(stream, off + 12),
+                    dst_off: list.word_le(stream, off + 16),
+                    width: list.word_le(stream, off + 24),
+                    height: list.word_le(stream, off + 28),
+                ),
+            )
         } else if op == OP_DRAW_SDF_DECALS {
             if sz != 48 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
-            list.push(mut out, DrawSdfDecals(
-                pso_id: list.word_le(stream, off + 4),
-                decal_buf_id: list.word_le(stream, off + 8),
-                atlas_tex_id: list.word_le(stream, off + 12),
-                camera_ubo_id: list.word_le(stream, off + 16),
-                camera_ubo_off: list.word_le(stream, off + 20),
-                index_buf_id: list.word_le(stream, off + 24),
-                first_decal: list.word_le(stream, off + 28),
-                decal_count: list.word_le(stream, off + 32),
-                depth_bias_const: get_f32(stream, off + 36),
-                depth_bias_slope: get_f32(stream, off + 40),
-                sampler_id: list.word_le(stream, off + 44),
-            ))
+            list.push(
+                mut out,
+                DrawSdfDecals(
+                    pso_id: list.word_le(stream, off + 4),
+                    decal_buf_id: list.word_le(stream, off + 8),
+                    atlas_tex_id: list.word_le(stream, off + 12),
+                    camera_ubo_id: list.word_le(stream, off + 16),
+                    camera_ubo_off: list.word_le(stream, off + 20),
+                    index_buf_id: list.word_le(stream, off + 24),
+                    first_decal: list.word_le(stream, off + 28),
+                    decal_count: list.word_le(stream, off + 32),
+                    depth_bias_const: get_f32(stream, off + 36),
+                    depth_bias_slope: get_f32(stream, off + 40),
+                    sampler_id: list.word_le(stream, off + 44),
+                ),
+            )
         } else {
             return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
         }

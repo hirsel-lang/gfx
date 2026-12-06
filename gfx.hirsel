@@ -504,16 +504,29 @@ pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] 
     ))
 }
 
-pub fn create(f: Foreign[Gfx], width: u32, height: u32, flags: u32, title: String,
-    pso_cache: Bytes) -> Result[Context, GfxError] waits {
+pub fn create(
+    f: Foreign[Gfx],
+    width: u32,
+    height: u32,
+    flags: u32,
+    title: String,
+    pso_cache: Bytes,
+) -> Result[Context, GfxError] waits {
     let title_bytes = string.as_bytes(title)
     let surface_words: List[u32] = [0, 0, 0, 0, 0, 0]
     let mouse_words: List[i64] = [0, 0, 0, 0, 0, 0]
     let timing_words: List[u64] = [0, 0, 0, 0, 0, 0, 0]
     match native.create(f, width, height, flags, title_bytes, pso_cache) {
         None => Error(error_for_code(ERR_UNSUPPORTED)),
-        Some(p) => match Context(f: f, p: p, surface_words: take surface_words,
-            mouse_words: take mouse_words, timing_words: take timing_words) {
+        Some(
+            p,
+        ) => match Context(
+            f: f,
+            p: p,
+            surface_words: take surface_words,
+            mouse_words: take mouse_words,
+            timing_words: take timing_words,
+        ) {
             Ok(take ctx) => Ok(take ctx),
             Error((_, (grant, handle, _, _, _))) => {
                 let _ = native.destroy(grant, handle)
@@ -547,19 +560,22 @@ pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
     let mut out: List[DisplayInfo] = list.with_capacity(list.len(words) / DISPLAY_WORDS)
     let mut at: u64 = 0
     while at < list.len(words) {
-        list.push(mut out, DisplayInfo(
-            id: words[at + DISPLAY_ID],
-            x: int.truncate(words[at + DISPLAY_X]),
-            y: int.truncate(words[at + DISPLAY_Y]),
-            logical_w: words[at + DISPLAY_LOGICAL_W],
-            logical_h: words[at + DISPLAY_LOGICAL_H],
-            pixel_w: words[at + DISPLAY_PIXEL_W],
-            pixel_h: words[at + DISPLAY_PIXEL_H],
-            scale_x120: words[at + DISPLAY_SCALE_X120],
-            refresh_mhz: words[at + DISPLAY_REFRESH_MHZ],
-            primary: words[at + DISPLAY_PRIMARY] != 0,
-            current: words[at + DISPLAY_CURRENT] != 0,
-        ))
+        list.push(
+            mut out,
+            DisplayInfo(
+                id: words[at + DISPLAY_ID],
+                x: int.truncate(words[at + DISPLAY_X]),
+                y: int.truncate(words[at + DISPLAY_Y]),
+                logical_w: words[at + DISPLAY_LOGICAL_W],
+                logical_h: words[at + DISPLAY_LOGICAL_H],
+                pixel_w: words[at + DISPLAY_PIXEL_W],
+                pixel_h: words[at + DISPLAY_PIXEL_H],
+                scale_x120: words[at + DISPLAY_SCALE_X120],
+                refresh_mhz: words[at + DISPLAY_REFRESH_MHZ],
+                primary: words[at + DISPLAY_PRIMARY] != 0,
+                current: words[at + DISPLAY_CURRENT] != 0,
+            ),
+        )
         at = at + DISPLAY_WORDS
     }
     Ok(out)
@@ -567,17 +583,22 @@ pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
 
 /// Lists the modes of `display_id`, the native mode first and then largest first, with no
 /// repeats. Wayland lists only the current mode.
-pub fn display_modes(mut ctx: Context, display_id: u32) -> Result[List[DisplayMode],
-    GfxError] waits {
+pub fn display_modes(
+    mut ctx: Context,
+    display_id: u32,
+) -> Result[List[DisplayMode], GfxError] waits {
     let words = read_records(mut ctx, Some(display_id), MODE_WORDS)?
     let mut out: List[DisplayMode] = list.with_capacity(list.len(words) / MODE_WORDS)
     let mut at: u64 = 0
     while at < list.len(words) {
-        list.push(mut out, DisplayMode(
-            pixel_w: words[at + MODE_PIXEL_W],
-            pixel_h: words[at + MODE_PIXEL_H],
-            refresh_mhz: words[at + MODE_REFRESH_MHZ],
-        ))
+        list.push(
+            mut out,
+            DisplayMode(
+                pixel_w: words[at + MODE_PIXEL_W],
+                pixel_h: words[at + MODE_PIXEL_H],
+                refresh_mhz: words[at + MODE_REFRESH_MHZ],
+            ),
+        )
         at = at + MODE_WORDS
     }
     Ok(out)
@@ -586,8 +607,11 @@ pub fn display_modes(mut ctx: Context, display_id: u32) -> Result[List[DisplayMo
 // Calls get_displays, or get_display_modes for `modes_of`, growing the word list until every
 // record fits, and returns exactly the written records. Room for four records comes first, so
 // the headless backend's five modes take the growing path.
-fn read_records(mut ctx: Context, modes_of: Option[u32], record_words: u64) -> Result[List[u32],
-    GfxError] waits {
+fn read_records(
+    mut ctx: Context,
+    modes_of: Option[u32],
+    record_words: u64,
+) -> Result[List[u32], GfxError] waits {
     let mut words: List[u32] = list.new()
     let mut need = 4 * record_words
     while list.len(words) < need {
@@ -613,15 +637,36 @@ fn read_records(mut ctx: Context, modes_of: Option[u32], record_words: u64) -> R
 /// error the window is left as it was. An unknown display id, a zero windowed size or an
 /// unlisted mode is `ERR_INVALID_ARG`. Wayland cannot position a window, so a `Windowed` window
 /// stays where the compositor puts it, and it refuses `Exclusive` with `ERR_UNSUPPORTED`.
-pub fn place_window(mut ctx: Context, display_id: u32, placement: WindowPlacement) -> Result[(),
-    GfxError] waits {
+pub fn place_window(
+    mut ctx: Context,
+    display_id: u32,
+    placement: WindowPlacement,
+) -> Result[(), GfxError] waits {
     let rc = match placement {
-        Windowed(w, h) => native.set_window_placement(ctx.f, ctx.p, PLACE_WINDOWED, display_id, w,
-            h, 0),
-        Borderless => native.set_window_placement(ctx.f, ctx.p, PLACE_BORDERLESS, display_id, 0, 0,
-            0),
-        Exclusive(mode) => native.set_window_placement(ctx.f, ctx.p, PLACE_EXCLUSIVE, display_id,
-            mode.pixel_w, mode.pixel_h, mode.refresh_mhz),
+        Windowed(
+            w,
+            h,
+        ) => native.set_window_placement(ctx.f, ctx.p, PLACE_WINDOWED, display_id, w, h, 0),
+        Borderless => native.set_window_placement(
+            ctx.f,
+            ctx.p,
+            PLACE_BORDERLESS,
+            display_id,
+            0,
+            0,
+            0,
+        ),
+        Exclusive(
+            mode,
+        ) => native.set_window_placement(
+            ctx.f,
+            ctx.p,
+            PLACE_EXCLUSIVE,
+            display_id,
+            mode.pixel_w,
+            mode.pixel_h,
+            mode.refresh_mhz,
+        ),
     }
     status(rc)
 }
@@ -669,14 +714,21 @@ pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, 
 
 /// Pumps the window and drains ordered pointer samples. The caller supplies
 /// initialized storage for whole 48-byte records and three metadata words.
-pub fn poll_pointer_samples(mut ctx: Context, mut samples: Bytes, mut meta: List[u64]) -> Result[
-    PointerPoll, GfxError] waits {
+pub fn poll_pointer_samples(
+    mut ctx: Context,
+    mut samples: Bytes,
+    mut meta: List[u64],
+) -> Result[PointerPoll, GfxError] waits {
     let count = native.poll_pointer_samples(ctx.f, ctx.p, mut samples, mut meta)
     if count < 0 {
         return Error(error_for_code(count))
     }
-    Ok(PointerPoll(count: int.narrow(count), dropped_total: meta[0], epoch: meta[1],
-        flags: int.truncate(meta[2])))
+    Ok(PointerPoll(
+        count: int.narrow(count),
+        dropped_total: meta[0],
+        epoch: meta[1],
+        flags: int.truncate(meta[2]),
+    ))
 }
 
 pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] noalloc {
@@ -684,10 +736,16 @@ pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] 
         return None
     }
     let at = index * POINTER_SAMPLE_BYTES
-    Some(PointerSample(kind: list.word_le(samples, at), flags: list.word_le(samples, at + 4),
-        code: list.word_le(samples, at + 8), value: list.word_le(samples, at + 12),
-        epoch: list.word_le(samples, at + 16), time_ns: list.word_le(samples, at + 24),
-        dx_fp16: list.word_le(samples, at + 32), dy_fp16: list.word_le(samples, at + 40)))
+    Some(PointerSample(
+        kind: list.word_le(samples, at),
+        flags: list.word_le(samples, at + 4),
+        code: list.word_le(samples, at + 8),
+        value: list.word_le(samples, at + 12),
+        epoch: list.word_le(samples, at + 16),
+        time_ns: list.word_le(samples, at + 24),
+        dx_fp16: list.word_le(samples, at + 32),
+        dy_fp16: list.word_le(samples, at + 40),
+    ))
 }
 
 /// The origin of a sample's timestamp when the backend identifies it.
@@ -713,8 +771,10 @@ pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError
     status(native.load_shader_library(ctx.f, ctx.p, blob))
 }
 
-fn wrap_pipeline(f: Foreign[Gfx], handle: Option[foreign.Ptr[PipelineHandle]]) -> Result[Pipeline,
-    GfxError] waits {
+fn wrap_pipeline(
+    f: Foreign[Gfx],
+    handle: Option[foreign.Ptr[PipelineHandle]],
+) -> Result[Pipeline, GfxError] waits {
     match handle {
         None => Error(error_for_code(ERR_INVALID_ARG)),
         Some(p) => {
@@ -731,18 +791,41 @@ fn wrap_pipeline(f: Foreign[Gfx], handle: Option[foreign.Ptr[PipelineHandle]]) -
 }
 
 // shader_or_entry is SPIR-V on Vulkan and a UTF-8 library entry name on Metal.
-pub fn create_compute_pipeline(mut ctx: Context, shader_or_entry: Bytes, spec_u32: List[u32],
-    push_const_bytes: u32) -> Result[Pipeline, GfxError] waits {
-    let handle = native.create_compute_pipeline(ctx.f, ctx.p, shader_or_entry, spec_u32,
-        push_const_bytes)
+pub fn create_compute_pipeline(
+    mut ctx: Context,
+    shader_or_entry: Bytes,
+    spec_u32: List[u32],
+    push_const_bytes: u32,
+) -> Result[Pipeline, GfxError] waits {
+    let handle = native.create_compute_pipeline(
+        ctx.f,
+        ctx.p,
+        shader_or_entry,
+        spec_u32,
+        push_const_bytes,
+    )
     wrap_pipeline(ctx.f, handle)
 }
 
 // Stage inputs are SPIR-V on Vulkan and UTF-8 library entry names on Metal.
-pub fn create_graphics_pipeline(mut ctx: Context, vs_blob: Bytes, fs_blob: Bytes,
-    desc: GraphicsPipelineDesc) -> Result[Pipeline, GfxError] waits {
-    let words: List[u32] = [desc.slot_id, desc.color_format, desc.depth_format, desc.sample_count,
-        desc.flags, desc.push_const_bytes, desc.vs_entry_len, desc.fs_entry_len]
+pub fn create_graphics_pipeline(
+    mut ctx: Context,
+    vs_blob: Bytes,
+    fs_blob: Bytes,
+    desc: GraphicsPipelineDesc,
+) -> Result[Pipeline, GfxError] waits {
+    let words: List[
+        u32,
+    ] = [
+        desc.slot_id,
+        desc.color_format,
+        desc.depth_format,
+        desc.sample_count,
+        desc.flags,
+        desc.push_const_bytes,
+        desc.vs_entry_len,
+        desc.fs_entry_len,
+    ]
     let handle = native.create_graphics_pipeline(ctx.f, ctx.p, vs_blob, fs_blob, words)
     wrap_pipeline(ctx.f, handle)
 }
@@ -769,8 +852,11 @@ pub fn texture_id(t: Texture) -> u32 {
     t.bindless_id
 }
 
-pub fn create_buffer(mut ctx: Context, size_bytes: u64, usage_flags: u32) -> Result[Buffer,
-    GfxError] waits {
+pub fn create_buffer(
+    mut ctx: Context,
+    size_bytes: u64,
+    usage_flags: u32,
+) -> Result[Buffer, GfxError] waits {
     match native.create_buffer(ctx.f, ctx.p, size_bytes, usage_flags) {
         None => Error(error_for_code(ERR_OOM)),
         Some(p) => {
@@ -810,29 +896,50 @@ pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, Gf
     }
 }
 
-pub fn upload_u8(mut ctx: Context, buf: Buffer, dst_off: u64, src: Bytes) -> Result[(),
-    GfxError] waits {
+pub fn upload_u8(
+    mut ctx: Context,
+    buf: Buffer,
+    dst_off: u64,
+    src: Bytes,
+) -> Result[(), GfxError] waits {
     status(native.upload_u8(ctx.f, ctx.p, buf.p, dst_off, src))
 }
 
-pub fn upload_u32(mut ctx: Context, buf: Buffer, dst_off: u64, src: List[u32]) -> Result[(),
-    GfxError] waits {
+pub fn upload_u32(
+    mut ctx: Context,
+    buf: Buffer,
+    dst_off: u64,
+    src: List[u32],
+) -> Result[(), GfxError] waits {
     status(native.upload_u32(ctx.f, ctx.p, buf.p, dst_off, src))
 }
 
-pub fn upload_f32(mut ctx: Context, buf: Buffer, dst_off: u64, src: List[f32]) -> Result[(),
-    GfxError] waits {
+pub fn upload_f32(
+    mut ctx: Context,
+    buf: Buffer,
+    dst_off: u64,
+    src: List[f32],
+) -> Result[(), GfxError] waits {
     status(native.upload_f32(ctx.f, ctx.p, buf.p, dst_off, src))
 }
 
 // Copies list.len(dst) bytes from a CPU-visible USAGE_READBACK buffer after queued work completes.
-pub fn download_u8(mut ctx: Context, src: Buffer, src_off: u64, mut dst: Bytes) -> Result[(),
-    GfxError] waits {
+pub fn download_u8(
+    mut ctx: Context,
+    src: Buffer,
+    src_off: u64,
+    mut dst: Bytes,
+) -> Result[(), GfxError] waits {
     status(native.download_u8(ctx.f, ctx.p, src.p, src_off, mut dst))
 }
 
-pub fn upload_texture_u8(mut ctx: Context, dst: Texture, mip: u32, layer: u32, src: Bytes) ->
-    Result[(), GfxError] waits {
+pub fn upload_texture_u8(
+    mut ctx: Context,
+    dst: Texture,
+    mip: u32,
+    layer: u32,
+    src: Bytes,
+) -> Result[(), GfxError] waits {
     status(native.upload_texture_u8(ctx.f, ctx.p, dst.p, mip, layer, src))
 }
 
@@ -883,8 +990,12 @@ pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] 
 }
 
 // Pass an empty camera_f32 loan to submit without changing the view uniform.
-pub fn frame_latch_and_submit(mut ctx: Context, camera_ubo: Buffer, camera_off: u64,
-    camera_f32: List[f32]) -> Result[(), GfxError] waits {
+pub fn frame_latch_and_submit(
+    mut ctx: Context,
+    camera_ubo: Buffer,
+    camera_off: u64,
+    camera_f32: List[f32],
+) -> Result[(), GfxError] waits {
     status(native.frame_latch_and_submit(ctx.f, ctx.p, camera_ubo.p, camera_off, camera_f32))
 }
 
