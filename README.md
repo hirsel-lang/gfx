@@ -62,8 +62,16 @@ input system's (`NSTextInputClient`), so dead keys, keyboard layouts and
 input-method composition commit text there too. `EVENT_MOUSE_POS` carries the
 pointer's position while the cursor is unlocked, in logical units from the
 surface's top-left corner, as signed 32-bit `code` = x and `value` = y;
-multiply by the surface scale for pixels. Pass an empty output buffer to
-`gfx.save_pso_cache` to query its size.
+multiply by the surface scale for pixels. `EVENT_FOCUS` carries 1 when the
+window gains keyboard focus and 0 when it loses it (Wayland's keyboard enter
+and leave, macOS key-window status, the page's `focus` and `blur`); keys held
+across a loss send no release. On macOS a locked cursor is released while the
+window is not key and locked again when it is. The raw wheel sums are positive
+down and right on every backend; on macOS they follow the user's scrolling
+direction setting, as libinput's do on Wayland. On macOS, Quit (Command-Q, the
+app menu, the Dock) sends `EVENT_CLOSE` instead of ending the process, and the
+app and Window menus' commands are not key events. Pass an empty output buffer
+to `gfx.save_pso_cache` to query its size.
 
 For CPU readback, create a buffer with `gfx.USAGE_READBACK` and encode a GPU
 copy into it. After submission, `gfx.download_u8` waits for queued GPU work
@@ -96,7 +104,7 @@ stale.
 
 | Backend | Displays | Modes | Placement |
 | --- | --- | --- | --- |
-| macOS | Every `NSScreen`; position and logical size from CoreGraphics bounds | All CoreGraphics modes, including low-resolution duplicates | All three kinds. `Exclusive` captures the display and switches its mode, and `gfx` restores the mode when the window leaves exclusive or the context is destroyed. If the capture or the mode switch is refused, the result is `ERR_UNSUPPORTED` |
+| macOS | Every `NSScreen`; position and logical size from CoreGraphics bounds | All CoreGraphics modes, including low-resolution duplicates | All three kinds. `Exclusive` captures the display and switches its mode, and `gfx` restores the mode when the window leaves exclusive or the context is destroyed. If the capture or the mode switch is refused, the result is `ERR_UNSUPPORTED`. In `Windowed` the green button and Enter Full Screen (Control-Command-F) give macOS full screen; a placement asked for there leaves full screen first and applies when the exit finishes |
 | Wayland | Every `wl_output`; the id is its registry name. Positions are the compositor's and may be virtual. No display is primary | The current mode only | `Windowed` and `Borderless` (`xdg_toplevel` fullscreen on that output). The compositor chooses where a window goes. `Exclusive` returns `ERR_UNSUPPORTED` |
 | Headless | One fixed display (id 7, 1600×900 logical at scale 240) with five modes, declared in `c/hgfx_display.c` for the laws | Those modes | All three kinds. Each accepted placement queues one resize |
 | WebGPU | `ERR_UNSUPPORTED` | `ERR_UNSUPPORTED` | `Borderless` asks the canvas to go fullscreen, and `Windowed` leaves fullscreen. `Exclusive` returns `ERR_UNSUPPORTED` |

@@ -81,6 +81,7 @@ struct HgfxContext {
     dispatch_semaphore_t drawable_ready;
     id<CAMetalDrawable>  staged_drawable;
     int                 drawable_pending;
+    int                 pending_resize; /* the drawable size changed; frame_begin says so once */
     id<MTLCommandBuffer> current_cmd;
 
     dispatch_semaphore_t in_flight_sem;
@@ -872,8 +873,19 @@ static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timi
                            int try_only) {
     if (!ctx || ctx->frame_active) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
-        if (!ctx->headless && ctx->window && hgfx_win_macos_is_occluded(ctx->window)) {
-            return HGFX_STATUS_OCCLUDED;
+        if (!ctx->headless && ctx->window) {
+            /* As on Vulkan: after the drawable size changes, one HGFX_STATUS_RESIZED (no frame
+             * begins) so the program rebuilds its size-dependent targets; a try-begin answers
+             * HGFX_STATUS_RECREATE and leaves the report to frame_begin. */
+            int resized = 0;
+            hgfx_win_get_info(ctx->window, NULL, NULL, NULL, NULL, NULL, &resized);
+            if (resized) ctx->pending_resize = 1;
+            if (hgfx_win_macos_is_occluded(ctx->window)) return HGFX_STATUS_OCCLUDED;
+            if (ctx->pending_resize) {
+                if (try_only) return HGFX_STATUS_RECREATE;
+                ctx->pending_resize = 0;
+                return HGFX_STATUS_RESIZED;
+            }
         }
 
         /* Sync completion telemetry from completed handler into A6 empty-queue pacer */

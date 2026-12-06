@@ -173,6 +173,8 @@ pub const EVENT_MOUSE_BUTTON: u32 = 6
 /// is x and `value` is y, each a signed 32-bit value. Multiply by the surface scale for pixels.
 pub const EVENT_MOUSE_POS: u32 = 7
 
+/// Keyboard focus: `value` is 1 when the window gains it and 0 when it loses it. Keys held across
+/// a loss send no release.
 pub const EVENT_FOCUS: u32 = 8
 
 // Display and mode records. These constants are the one statement of the word layout of

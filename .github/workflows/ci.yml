@@ -299,7 +299,7 @@ jobs:
       - name: Build libhgfx.a
         run: ./build.sh
 
-      - name: Drive pointer position and text input through the public API
+      - name: Drive pointer, text, focus, resize, full screen, wheel, modifiers and quit through the public API
         run: |
           clang -std=c11 -O2 -fno-objc-arc -Wall -Wextra -Werror -Ic tests/c/test_macos_input.m build/libhgfx.a \
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController \

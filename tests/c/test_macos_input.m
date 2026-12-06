@@ -6,7 +6,15 @@
  *   - a pointer move gives EVENT_MOUSE_POS at the pointer's logical position from the surface's
  *     top-left corner;
  *   - typing `ab`, and Option-e then e on the US layout (a dead key), gives EVENT_TEXT_CHAR 'a',
- *     'b' and U+00E9, each after its key's EVENT_KEY_DOWN, and nothing for the dead key itself.
+ *     'b' and U+00E9, each after its key's EVENT_KEY_DOWN, and nothing for the dead key itself;
+ *   - another window becoming key gives EVENT_FOCUS 0, and the gfx window becoming key again
+ *     gives EVENT_FOCUS 1 (wl_keyboard leave and enter);
+ *   - a change of the surface size makes frame_begin return HGFX_STATUS_RESIZED exactly once;
+ *   - after the green button's full screen, a windowed placement leaves full screen and gives
+ *     the window the asked size;
+ *   - a wheel turned down and right adds positive wheel_y and wheel_x (wl_pointer.axis);
+ *   - a Command key event carrying only the generic Command flag is a press and its release;
+ *   - Command-Q is a close request (EVENT_CLOSE), not a key press.
  */
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -24,6 +32,7 @@
 static void *g_ctx;
 static HgfxInputEvent g_log[LOG_CAP];
 static size_t g_count;
+static int64_t g_wheel_x, g_wheel_y; /* wheel fp16 summed over every poll */
 
 static const char *kind_name(uint32_t kind) {
     static const char *names[] = { "none", "close", "resize", "key_down", "key_up", "text",
@@ -45,8 +54,11 @@ static void fail(const char *what) {
 
 static void poll_once(void) {
     HgfxInputEvent events[64];
-    int32_t n = hgfx_poll_input(g_ctx, (uint8_t *)events, sizeof(events), NULL, 0u);
+    int64_t raw[6] = { 0 };
+    int32_t n = hgfx_poll_input(g_ctx, (uint8_t *)events, sizeof(events), raw, 6u);
     if (n < 0) fail("hgfx_poll_input failed");
+    g_wheel_x += raw[2];
+    g_wheel_y += raw[3];
     for (int32_t i = 0; i < n && g_count < LOG_CAP; ++i) g_log[g_count++] = events[i];
 }
 
@@ -166,6 +178,184 @@ static void law_text(void) {
     printf("text: ab and the dead-key e-acute arrived as text\n");
 }
 
+static int g_want_kind, g_want_value;
+
+static int saw_wanted(void) {
+    for (size_t i = 0; i < g_count; ++i)
+        if (g_log[i].kind == (uint16_t)g_want_kind && (int)g_log[i].value == g_want_value) return 1;
+    return 0;
+}
+
+static void law_focus(NSWindow *win) {
+    NSWindow *other = [[NSWindow alloc] initWithContentRect:NSMakeRect(600.0, 400.0, 200.0, 120.0)
+                                                  styleMask:NSWindowStyleMaskTitled
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+    [other setReleasedWhenClosed:NO];
+    g_count = 0;
+    g_want_kind = HGFX_EVENT_FOCUS;
+    g_want_value = 0;
+    [other makeKeyAndOrderFront:nil];
+    if (!pump(3.0, saw_wanted)) fail("another window becoming key gave no EVENT_FOCUS 0");
+    g_count = 0;
+    g_want_value = 1;
+    [win makeKeyAndOrderFront:nil];
+    if (!pump(3.0, saw_wanted)) fail("the window becoming key again gave no EVENT_FOCUS 1");
+    [other close];
+    [other release];
+    pump(0.3, NULL);
+    printf("focus: another key window gave focus 0, the window again gave focus 1\n");
+}
+
+/* Ends a begun frame with an empty command stream. */
+static void end_frame(void) {
+    if (hgfx_frame_encode(g_ctx, NULL, 0u) != HGFX_OK) fail("hgfx_frame_encode");
+    if (hgfx_frame_latch_and_submit(g_ctx, NULL, 0u, NULL, 0u) != HGFX_OK)
+        fail("hgfx_frame_latch_and_submit");
+}
+
+static int32_t begin(void) {
+    uint64_t timing[7];
+    poll_once();
+    return hgfx_frame_begin(g_ctx, timing, 7u);
+}
+
+static void law_resized_once(NSWindow *win) {
+    g_count = 0;
+    int32_t rc = begin();
+    if (rc != HGFX_OK) {
+        fprintf(stderr, "first frame_begin: %d\n", rc);
+        fail("frame_begin before any resize was not OK");
+    }
+    end_frame();
+    [win setContentSize:NSMakeSize(360.0, 240.0)];
+    pump(0.3, NULL);
+    int32_t first = begin();
+    if (first == HGFX_OK) end_frame();
+    int32_t second = begin();
+    if (second == HGFX_OK) end_frame();
+    printf("frame_begin after a resize: %d, then %d\n", first, second);
+    if (first != HGFX_STATUS_RESIZED || second != HGFX_OK)
+        fail("a resize did not make frame_begin return RESIZED exactly once");
+    printf("resize: frame_begin returned RESIZED once, then OK\n");
+}
+
+static int in_fullscreen(void) {
+    return ([hgfx_window() styleMask] & NSWindowStyleMaskFullScreen) != 0;
+}
+
+static int out_of_fullscreen(void) {
+    return !in_fullscreen();
+}
+
+static int g_want_w, g_want_h;
+
+static int resized_to_wanted(void) {
+    for (size_t i = g_count; i-- > 0;)
+        if (g_log[i].kind == HGFX_EVENT_RESIZE)
+            return (int)g_log[i].code == g_want_w && (int)g_log[i].value == g_want_h &&
+                   out_of_fullscreen();
+    return 0;
+}
+
+static void law_green_button(NSWindow *win) {
+    uint32_t info[6] = { 0 };
+    hgfx_get_surface_info(g_ctx, info, 6u);
+    g_count = 0;
+    [win toggleFullScreen:nil]; /* what the green button and ctrl-cmd-f do */
+    if (!pump(6.0, in_fullscreen)) fail("the window did not enter full screen");
+    pump(0.5, NULL);
+    g_count = 0;
+    g_want_w = (int)((400u * info[2] + 60u) / 120u);
+    g_want_h = (int)((300u * info[2] + 60u) / 120u);
+    int32_t rc = hgfx_set_window_placement(g_ctx, HGFX_PLACE_WINDOWED, CGMainDisplayID(), 400u,
+                                           300u, 0u);
+    if (rc != HGFX_OK) fail("a windowed placement in full screen was refused");
+    if (!pump(6.0, resized_to_wanted))
+        fail("a windowed placement in full screen did not leave it at the asked size");
+    printf("full screen: a windowed placement left it with a %dx%d surface\n", g_want_w,
+           g_want_h);
+}
+
+static void law_wheel(NSWindow *win) {
+    __block int inverted = -1;
+    __block double appkit_y = 0.0;
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel
+                                                       handler:^NSEvent *(NSEvent *ev) {
+        inverted = [ev isDirectionInvertedFromDevice];
+        appkit_y = [ev scrollingDeltaY];
+        return ev;
+    }];
+    move_to(global_point(win, 100.0, 100.0));
+    pump(0.3, NULL);
+    g_wheel_x = g_wheel_y = 0;
+    /* CGEventCreateScrollWheelEvent: positive is up and left, so -3 is down and right. */
+    post(CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, -3, -3));
+    pump(1.0, NULL);
+    [NSEvent removeMonitor:monitor];
+    printf("wheel: wheel_x %lld wheel_y %lld (fp16), AppKit dy %.2f, inverted %d\n",
+           (long long)g_wheel_x, (long long)g_wheel_y, appkit_y, inverted);
+    /* With natural scrolling the system turns the deltas around, as libinput does on Wayland. */
+    int sign = inverted == 1 ? -1 : 1;
+    if (g_wheel_y * sign <= 0 || g_wheel_x * sign <= 0)
+        fail("a wheel turned down and right did not add positive wheel_y and wheel_x");
+}
+
+static void flags_changed(CGKeyCode code, CGEventFlags flags) {
+    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, code, true);
+    CGEventSetType(ev, kCGEventFlagsChanged);
+    CGEventSetFlags(ev, flags);
+    post(ev);
+}
+
+static int have_key_up(void) {
+    for (size_t i = 0; i < g_count; ++i)
+        if (g_log[i].kind == HGFX_EVENT_KEY_UP && g_log[i].code == kVK_Command) return 1;
+    return 0;
+}
+
+static void law_generic_modifier(void) {
+    __block unsigned long long seen_flags = ~0ull;
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+                                                       handler:^NSEvent *(NSEvent *ev) {
+        if (seen_flags == ~0ull) seen_flags = [ev modifierFlags];
+        return ev;
+    }];
+    g_count = 0;
+    flags_changed(kVK_Command, kCGEventFlagMaskCommand); /* no device (sided) bit */
+    flags_changed(kVK_Command, 0);
+    pump(2.0, have_key_up);
+    [NSEvent removeMonitor:monitor];
+    printf("generic modifier: AppKit flags 0x%llx\n", seen_flags);
+    size_t seen = 0;
+    for (size_t i = 0; i < g_count; ++i) {
+        HgfxInputEvent e = g_log[i];
+        if ((e.kind != HGFX_EVENT_KEY_DOWN && e.kind != HGFX_EVENT_KEY_UP) || e.code != kVK_Command)
+            continue;
+        if (seen >= 2 || e.kind != (seen == 0 ? HGFX_EVENT_KEY_DOWN : HGFX_EVENT_KEY_UP)) seen = 9;
+        else ++seen;
+    }
+    if (seen != 2) fail("Command with only the generic flag was not one press and one release");
+}
+
+static int have_close(void) {
+    for (size_t i = 0; i < g_count; ++i)
+        if (g_log[i].kind == HGFX_EVENT_CLOSE) return 1;
+    return 0;
+}
+
+static void law_quit_is_close(void) {
+    g_count = 0;
+    key(kVK_ANSI_Q, kCGEventFlagMaskCommand);
+    if (!pump(3.0, have_close)) fail("Command-Q gave no EVENT_CLOSE");
+    pump(0.3, NULL);
+    for (size_t i = 0; i < g_count; ++i)
+        if ((g_log[i].kind == HGFX_EVENT_KEY_DOWN || g_log[i].kind == HGFX_EVENT_KEY_UP ||
+             g_log[i].kind == HGFX_EVENT_TEXT_CHAR) && g_log[i].code == kVK_ANSI_Q)
+            fail("Command-Q also arrived as the Q key");
+    printf("quit: Command-Q arrived as EVENT_CLOSE only\n");
+}
+
 static void print_session(NSWindow *win) {
     TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
     CFStringRef id = source ? TISGetInputSourceProperty(source, kTISPropertyInputSourceID) : NULL;
@@ -185,6 +375,7 @@ static int window_is_key(void) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     @autoreleasepool {
         g_ctx = hgfx_create(480u, 320u, 0u, NULL, 0u, NULL, 0u);
         if (!g_ctx) fail("hgfx_create");
@@ -201,6 +392,12 @@ int main(void) {
 
         law_pointer_position(win);
         law_text();
+        law_focus(win);
+        law_resized_once(win);
+        law_wheel(win);
+        law_generic_modifier();
+        law_quit_is_close();
+        law_green_button(win);
 
         if (hgfx_destroy(g_ctx) != HGFX_OK) fail("hgfx_destroy");
     }

@@ -64,6 +64,13 @@ struct HgfxWindow {
     int32_t  last_y;
     int      marked;            /* the input method holds uncommitted (marked) text */
     uint32_t text_key_code;     /* keyCode of the key event interpretKeyEvents: is handling */
+    int      os_locked;         /* the OS pointer lock (disassociated, hidden) is applied */
+    int      fullscreen;        /* in macOS full screen (green button, menu, or ctrl-cmd-f) */
+    int      fs_exiting;        /* leaving full screen; the pending placement applies after */
+    int      place_pending;
+    uint32_t pend_kind, pend_display, pend_w, pend_h, pend_refresh;
+    int      menu_key_held;     /* menu_key's press went to the menu; drop its release too */
+    uint32_t menu_key;
     struct HgfxWindow *next_reg;
 };
 
@@ -101,7 +108,7 @@ static void win_sync_backing_size(HgfxWindow *w) {
         int first = w->pixel_w == 0u && w->pixel_h == 0u; /* hgfx_win_create's own sizing */
         w->pixel_w = pw;
         w->pixel_h = ph;
-        w->resized = 1;
+        if (!first) w->resized = 1; /* frame_begin returns HGFX_STATUS_RESIZED once */
         if (w->input && !first) {
             HgfxInputEvent ev = {0};
             ev.kind = HGFX_EVENT_RESIZE;
@@ -121,7 +128,7 @@ static void win_sync_backing_size(HgfxWindow *w) {
 static void cocoa_pointer_boundary(HgfxWindow *w) {
     if (!w || !w->input) return;
     uint32_t flags = w->pointer_focused ? HGFX_POINTER_FOCUSED : 0u;
-    if (w->pointer_focused && w->cursor_locked) {
+    if (w->pointer_focused && w->os_locked) {
         flags |= HGFX_POINTER_CAPTURED;
         if (w->active_mouse) flags |= HGFX_POINTER_RAW;
     }
@@ -134,12 +141,80 @@ static void cocoa_pointer_boundary(HgfxWindow *w) {
     }
 }
 
+/* The OS side of a cursor lock: warp to the window's centre, disassociate the pointer from the
+ * mouse and hide the cursor, or undo all three. Applied only while the window is key, so another
+ * window or app never gets a hidden, frozen pointer. */
+static void os_cursor_lock(HgfxWindow *w, int on) {
+    if (w->os_locked == on) return;
+    w->os_locked = on;
+    if (on) {
+        NSRect f = [w->window frame];
+        CGRect main_b = CGDisplayBounds(CGMainDisplayID());
+        CGPoint center = CGPointMake(
+            f.origin.x + f.size.width * 0.5,
+            main_b.size.height - (f.origin.y + f.size.height * 0.5));
+        /* PROSPECT §6 quirk #3: warp immediately paired with disassociate to avoid 250ms stall */
+        CGWarpMouseCursorPosition(center);
+        CGAssociateMouseAndMouseCursorPosition(false);
+        [NSCursor hide];
+        w->just_enabled_relative = 1;
+    } else {
+        CGAssociateMouseAndMouseCursorPosition(true);
+        [NSCursor unhide];
+    }
+}
+
+/* Key status is keyboard focus: HGFX_EVENT_FOCUS value 1 on becoming key and 0 on resigning, as
+ * Wayland's wl_keyboard enter and leave (no key releases are sent for keys held across a leave).
+ * Resigning drops the OS pointer lock; becoming key again restores it if it is still requested. */
 static void hgfx_del_focus(id self, SEL selector, NSNotification *note) {
     (void)note;
     HgfxWindow *w = delegate_get_win(self);
     if (!w) return;
-    w->pointer_focused = selector == sel_registerName("windowDidBecomeKey:");
+    int key = selector == sel_registerName("windowDidBecomeKey:");
+    w->pointer_focused = key;
+    if (w->input) {
+        HgfxInputEvent ev = {0};
+        ev.kind = HGFX_EVENT_FOCUS;
+        ev.value = key ? 1u : 0u;
+        ev.time_ms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
+        hgfx_input_push_event(w->input, &ev);
+    }
+    os_cursor_lock(w, key && w->cursor_locked);
     cocoa_pointer_boundary(w);
+}
+
+static int32_t place_now(HgfxWindow *w, uint32_t kind, uint32_t display_id,
+                         uint32_t width, uint32_t height, uint32_t refresh_mhz);
+
+static void hgfx_del_enter_fullscreen(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w) return;
+    w->fullscreen = 1;
+    win_sync_backing_size(w);
+}
+
+/* A placement asked for while in full screen waits here for the exit to finish. */
+static void hgfx_del_exit_fullscreen(id self, SEL _cmd, NSNotification *n) {
+    (void)_cmd; (void)n;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w) return;
+    w->fullscreen = 0;
+    w->fs_exiting = 0;
+    win_sync_backing_size(w);
+    if (w->place_pending) {
+        w->place_pending = 0;
+        place_now(w, w->pend_kind, w->pend_display, w->pend_w, w->pend_h, w->pend_refresh);
+    }
+}
+
+static void hgfx_del_fail_exit_fullscreen(id self, SEL _cmd, NSWindow *win) {
+    (void)_cmd; (void)win;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w) return;
+    w->fs_exiting = 0;
+    w->place_pending = 0;
 }
 
 static void hgfx_del_will_close(id self, SEL _cmd, NSNotification *n) {
@@ -393,6 +468,12 @@ static void ensure_delegate_class(void) {
                             (IMP)hgfx_del_focus, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidResignKey:"),
                             (IMP)hgfx_del_focus, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidEnterFullScreen:"),
+                            (IMP)hgfx_del_enter_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidExitFullScreen:"),
+                            (IMP)hgfx_del_exit_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidFailToExitFullScreen:"),
+                            (IMP)hgfx_del_fail_exit_fullscreen, "v@:@");
             objc_registerClassPair(cls);
             g_delegate_cls = cls;
         }
@@ -459,6 +540,104 @@ static void attach_gcmouse(HgfxWindow *w, GCMouse *mouse) {
     cocoa_pointer_boundary(w);
 }
 
+/* --- The application: Quit as a close request, and the standard menus --- */
+
+/* Quit (cmd-q, the app menu, the Dock) asks every window to close with HGFX_EVENT_CLOSE, as the
+ * close button does, and leaves the exit to the program. */
+static NSUInteger hgfx_app_should_terminate(id self, SEL _cmd, id sender) {
+    (void)self; (void)_cmd; (void)sender;
+    uint32_t tms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
+    os_unfair_lock_lock(&g_cls_lock);
+    for (HgfxWindow *cur = g_win_list; cur != NULL; cur = cur->next_reg) {
+        if (!cur->input) continue;
+        HgfxInputEvent ev = {0};
+        ev.kind = HGFX_EVENT_CLOSE;
+        ev.time_ms = tms;
+        hgfx_input_push_event(cur->input, &ev);
+    }
+    os_unfair_lock_unlock(&g_cls_lock);
+    return 0; /* NSTerminateCancel */
+}
+
+static NSMenuItem *add_item(NSMenu *menu, NSString *title, const char *action, NSString *key,
+                            NSEventModifierFlags mods) {
+    NSMenuItem *item = [menu addItemWithTitle:title action:sel_registerName(action)
+                                keyEquivalent:key];
+    [item setKeyEquivalentModifierMask:mods];
+    return item;
+}
+
+static NSMenu *add_submenu(NSMenu *bar, NSString *title) {
+    NSMenuItem *holder = [[NSMenuItem alloc] init];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:title];
+    [holder setSubmenu:menu];
+    [bar addItem:holder];
+    [holder release];
+    [menu release];
+    return menu;
+}
+
+static NSString *joined(const char *prefix, NSString *name) {
+    return [[NSString stringWithUTF8String:prefix] stringByAppendingString:name];
+}
+
+/* Once per process, and only when the program has not set up its own application: the app menu
+ * (Hide, Hide Others, Show All, Quit) and the Window menu (Minimize, Enter Full Screen), with the
+ * system key equivalents. */
+static void install_app_menu(void) {
+    static int installed;
+    if (installed || [NSApp mainMenu] != nil) return;
+    installed = 1;
+    Class defaults_cls = objc_getClass("NSUserDefaults");
+    /* AppKit would add a second Enter Full Screen item of its own; press-and-hold would offer
+     * accent choices instead of reporting a held key. */
+    NSDictionary *registered = [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:NO], [NSString stringWithUTF8String:"NSFullScreenMenuItemEverywhere"],
+        [NSNumber numberWithBool:NO], [NSString stringWithUTF8String:"ApplePressAndHoldEnabled"],
+        nil];
+    if (defaults_cls) {
+        id defaults = ((id (*)(Class, SEL))objc_msgSend)(defaults_cls,
+                                                         sel_registerName("standardUserDefaults"));
+        ((void (*)(id, SEL, id))objc_msgSend)(defaults, sel_registerName("registerDefaults:"),
+                                              registered);
+    }
+
+    NSString *name = [[NSProcessInfo processInfo] processName];
+    NSMenu *bar = [[NSMenu alloc] init];
+    NSMenu *app = add_submenu(bar, name);
+    add_item(app, joined("Hide ", name), "hide:", [NSString stringWithUTF8String:"h"],
+             NSEventModifierFlagCommand);
+    add_item(app, [NSString stringWithUTF8String:"Hide Others"], "hideOtherApplications:",
+             [NSString stringWithUTF8String:"h"],
+             NSEventModifierFlagCommand | NSEventModifierFlagOption);
+    add_item(app, [NSString stringWithUTF8String:"Show All"], "unhideAllApplications:",
+             [NSString stringWithUTF8String:""], 0);
+    [app addItem:[NSMenuItem separatorItem]];
+    add_item(app, joined("Quit ", name), "terminate:", [NSString stringWithUTF8String:"q"],
+             NSEventModifierFlagCommand);
+
+    NSMenu *window = add_submenu(bar, [NSString stringWithUTF8String:"Window"]);
+    add_item(window, [NSString stringWithUTF8String:"Minimize"], "performMiniaturize:",
+             [NSString stringWithUTF8String:"m"], NSEventModifierFlagCommand);
+    add_item(window, [NSString stringWithUTF8String:"Enter Full Screen"], "toggleFullScreen:",
+             [NSString stringWithUTF8String:"f"],
+             NSEventModifierFlagCommand | NSEventModifierFlagControl);
+    [NSApp setMainMenu:bar];
+    [NSApp setWindowsMenu:window];
+    [bar release];
+
+    if ([NSApp delegate] == nil) {
+        Class cls = objc_allocateClassPair([NSObject class], "HgfxAppDelegate", 0);
+        if (cls) {
+            class_addMethod(cls, sel_registerName("applicationShouldTerminate:"),
+                            (IMP)hgfx_app_should_terminate, "Q@:@");
+            objc_registerClassPair(cls);
+            /* NSApp keeps its delegate weakly; this one lives as long as the process. */
+            [NSApp setDelegate:[[cls alloc] init]];
+        }
+    }
+}
+
 HgfxWindow *hgfx_win_create(
     uint32_t width, uint32_t height,
     const char *title_utf8, HgfxInputState *input)
@@ -468,6 +647,7 @@ HgfxWindow *hgfx_win_create(
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         [NSApp finishLaunching];
+        install_app_menu();
 
         HgfxWindow *w = (HgfxWindow *)calloc(1, sizeof(HgfxWindow));
         if (!w) return NULL;
@@ -492,8 +672,9 @@ HgfxWindow *hgfx_win_create(
             ? [[NSString alloc] initWithUTF8String:title_utf8]
             : [[NSString alloc] initWithUTF8String:"hgfx"];
         [w->window setReleasedWhenClosed:NO];
-        /* hgfx_win_place is the one way to change placement; no Spaces full screen. */
-        [w->window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenNone];
+        /* The green button and Enter Full Screen work in the windowed placement; the delegate
+         * tracks them so hgfx_win_place leaves full screen before it places the window. */
+        [w->window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
         [w->window setTitle:ns_title];
         [ns_title release];
 
@@ -552,7 +733,7 @@ HgfxWindow *hgfx_win_create(
         }] retain];
 
         [w->window makeKeyAndOrderFront:nil];
-        [NSApp activateIgnoringOtherApps:YES];
+        [NSApp activate];
         win_sync_backing_size(w);
         return w;
     }
@@ -562,10 +743,7 @@ void hgfx_win_destroy(HgfxWindow *w) {
     if (!w) return;
     hgfx_win_macos_restore_display(w);
     @autoreleasepool {
-        if (w->cursor_locked) {
-            CGAssociateMouseAndMouseCursorPosition(true);
-            [NSCursor unhide];
-        }
+        os_cursor_lock(w, 0);
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         if (w->mouse_connect_obs) {
             [nc removeObserver:w->mouse_connect_obs];
@@ -609,19 +787,32 @@ static void push_key_event(HgfxInputState *input, uint32_t code, bool down, uint
     hgfx_input_push_event(input, &ev);
 }
 
-static NSEventModifierFlags sided_modifier_mask(unsigned short key_code) {
-    // The aggregate flags stay set when one side is released while the other is held.
+typedef struct {
+    NSEventModifierFlags own, other, generic;
+} ModifierMasks;
+
+static ModifierMasks modifier_masks(unsigned short key_code) {
     switch (key_code) {
-    case kVK_Shift:        return NX_DEVICELSHIFTKEYMASK;
-    case kVK_RightShift:   return NX_DEVICERSHIFTKEYMASK;
-    case kVK_Control:      return NX_DEVICELCTLKEYMASK;
-    case kVK_RightControl: return NX_DEVICERCTLKEYMASK;
-    case kVK_Option:       return NX_DEVICELALTKEYMASK;
-    case kVK_RightOption:  return NX_DEVICERALTKEYMASK;
-    case kVK_Command:      return NX_DEVICELCMDKEYMASK;
-    case kVK_RightCommand: return NX_DEVICERCMDKEYMASK;
-    default:               return 0;
+    case kVK_Shift:        return (ModifierMasks){ NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK, NSEventModifierFlagShift };
+    case kVK_RightShift:   return (ModifierMasks){ NX_DEVICERSHIFTKEYMASK, NX_DEVICELSHIFTKEYMASK, NSEventModifierFlagShift };
+    case kVK_Control:      return (ModifierMasks){ NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK, NSEventModifierFlagControl };
+    case kVK_RightControl: return (ModifierMasks){ NX_DEVICERCTLKEYMASK, NX_DEVICELCTLKEYMASK, NSEventModifierFlagControl };
+    case kVK_Option:       return (ModifierMasks){ NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, NSEventModifierFlagOption };
+    case kVK_RightOption:  return (ModifierMasks){ NX_DEVICERALTKEYMASK, NX_DEVICELALTKEYMASK, NSEventModifierFlagOption };
+    case kVK_Command:      return (ModifierMasks){ NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK, NSEventModifierFlagCommand };
+    case kVK_RightCommand: return (ModifierMasks){ NX_DEVICERCMDKEYMASK, NX_DEVICELCMDKEYMASK, NSEventModifierFlagCommand };
+    default:               return (ModifierMasks){ 0, 0, 0 };
     }
+}
+
+/* Whether a modifier key is down after a FlagsChanged event. The sided device bits say which key
+ * is held (the generic flag stays set while the other side is), but some keyboards, remote
+ * sessions and synthesized events send only the generic flag; with neither side's bit set, the
+ * generic flag decides. */
+static int modifier_down(unsigned short key_code, NSEventModifierFlags flags) {
+    ModifierMasks m = modifier_masks(key_code);
+    if (flags & (m.own | m.other)) return (flags & m.own) != 0;
+    return (flags & m.generic) != 0;
 }
 
 /* HGFX_EVENT_MOUSE_POS, as on Wayland: the pointer's position in the content view in logical
@@ -629,7 +820,7 @@ static NSEventModifierFlags sided_modifier_mask(unsigned short key_code) {
  * counts only inside the view; a drag counts outside it too (Wayland's implicit grab). Nothing is
  * pushed while the cursor is locked, and a position equal to the last one is not repeated. */
 static void push_pointer_position(HgfxWindow *w, NSEvent *ev, int dragging, uint32_t time_ms) {
-    if (w->cursor_locked || [ev window] != w->window || !w->view) return;
+    if (w->os_locked || [ev window] != w->window || !w->view) return;
     NSPoint p = [w->view convertPoint:[ev locationInWindow] fromView:nil];
     NSRect bounds = [w->view bounds];
     double x = p.x - bounds.origin.x;
@@ -661,15 +852,28 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
             NSEventType t = [ev type];
             uint32_t tms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
             if (w->input) {
+                if (t == NSEventTypeKeyDown && ([ev modifierFlags] & NSEventModifierFlagCommand) &&
+                    [[NSApp mainMenu] performKeyEquivalent:ev]) {
+                    /* A menu command (cmd-q, cmd-h, cmd-m, ...) is not a key press. */
+                    w->menu_key_held = 1;
+                    w->menu_key = [ev keyCode];
+                    continue;
+                }
+                if (t == NSEventTypeKeyUp && w->menu_key_held && (uint32_t)[ev keyCode] == w->menu_key) {
+                    w->menu_key_held = 0;
+                    [NSApp sendEvent:ev];
+                    continue;
+                }
                 if (t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) {
                     /* Key repeats are not key presses (Wayland and the web send none). */
                     if (!(t == NSEventTypeKeyDown && [ev isARepeat]))
                         push_key_event(w->input, [ev keyCode], t == NSEventTypeKeyDown, tms);
+                    if (t == NSEventTypeKeyDown && (uint32_t)[ev keyCode] == w->menu_key)
+                        w->menu_key_held = 0;
                 } else if (t == NSEventTypeFlagsChanged) {
                     unsigned short code = [ev keyCode];
-                    NSEventModifierFlags mask = sided_modifier_mask(code);
-                    if (mask) {
-                        push_key_event(w->input, code, ([ev modifierFlags] & mask) != 0, tms);
+                    if (modifier_masks(code).generic) {
+                        push_key_event(w->input, code, modifier_down(code, [ev modifierFlags]), tms);
                     }
                 } else if (t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged ||
                            t == NSEventTypeRightMouseDragged || t == NSEventTypeOtherMouseDragged)
@@ -677,7 +881,7 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                     push_pointer_position(w, ev, t != NSEventTypeMouseMoved, tms);
                     if (w->just_enabled_relative) {
                         w->just_enabled_relative = 0; /* PROSPECT §6 quirk #3 */
-                    } else if (!w->cursor_locked || !w->active_mouse) {
+                    } else if (!w->os_locked || !w->active_mouse) {
                         /* Trackpad fallback when no GCMouse connected */
                         int64_t adx = (int64_t)([ev deltaX] * 65536.0);
                         int64_t ady = (int64_t)([ev deltaY] * 65536.0);
@@ -693,9 +897,12 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                             }, HGFX_POINTER_FOCUSED);
                     }
                 } else if (t == NSEventTypeScrollWheel) {
-                    /* Always read scroll from NSEvent (PROSPECT §6 quirk #2) */
-                    int64_t sx = (int64_t)([ev scrollingDeltaX] * 65536.0);
-                    int64_t sy = (int64_t)([ev scrollingDeltaY] * 65536.0);
+                    /* Always read scroll from NSEvent (PROSPECT §6 quirk #2). Wayland's sign:
+                     * positive is down and right, the opposite of AppKit's scrollingDelta. The
+                     * deltas already carry the user's natural-scrolling setting, as libinput's
+                     * do on Wayland, so isDirectionInvertedFromDevice is not consulted. */
+                    int64_t sx = (int64_t)(-[ev scrollingDeltaX] * 65536.0);
+                    int64_t sy = (int64_t)(-[ev scrollingDeltaY] * 65536.0);
                     atomic_fetch_add_explicit(&w->input->wheel_x_fp16, sx, memory_order_acq_rel);
                     atomic_fetch_add_explicit(&w->input->wheel_y_fp16, sy, memory_order_acq_rel);
                 } else if (t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp ||
@@ -718,7 +925,7 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                     ie.value = down ? 1u : 0u;
                     ie.time_ms = tms;
                     hgfx_input_push_event(w->input, &ie);
-                    if ((!w->active_mouse || !w->cursor_locked) && [ev window] == w->window)
+                    if ((!w->active_mouse || !w->os_locked) && [ev window] == w->window)
                         hgfx_pointer_push(w->input, (HgfxPointerSample){
                             .kind = HGFX_POINTER_BUTTON, .code = btn, .value = down ? 1u : 0u,
                             .time_ns = (uint64_t)(ev.timestamp * 1e9),
@@ -883,12 +1090,56 @@ static int32_t enter_exclusive(HgfxWindow *w, CGDirectDisplayID display,
     return HGFX_OK;
 }
 
+/* Whether a listed mode of display matches the triple. */
+static int has_mode(CGDirectDisplayID display, uint32_t width, uint32_t height,
+                    uint32_t refresh_mhz) {
+    CFArrayRef all = copy_all_modes(display);
+    if (!all) return 0;
+    int found = 0;
+    for (CFIndex i = 0, n = CFArrayGetCount(all); i < n && !found; ++i) {
+        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(all, i);
+        found = CGDisplayModeGetPixelWidth(mode) == width &&
+                CGDisplayModeGetPixelHeight(mode) == height &&
+                mode_refresh_mhz(mode) == refresh_mhz;
+    }
+    CFRelease(all);
+    return found;
+}
+
+/* In macOS full screen (entered with the green button or the menu) the window's style and frame
+ * belong to the system, so a placement first leaves full screen and is applied when the exit
+ * finishes (hgfx_del_exit_fullscreen). The request is checked now, so its error is returned now. */
 int32_t hgfx_win_place(HgfxWindow *w, uint32_t kind, uint32_t display_id,
                        uint32_t width, uint32_t height, uint32_t refresh_mhz) {
     if (!w->window) return HGFX_ERR_UNSUPPORTED;
+    if (!w->fullscreen) return place_now(w, kind, display_id, width, height, refresh_mhz);
+    @autoreleasepool {
+        if (!find_screen(display_id)) return HGFX_ERR_INVALID_ARG;
+        if (kind == HGFX_PLACE_EXCLUSIVE && !has_mode(display_id, width, height, refresh_mhz))
+            return HGFX_ERR_INVALID_ARG;
+        w->place_pending = 1;
+        w->pend_kind = kind;
+        w->pend_display = display_id;
+        w->pend_w = width;
+        w->pend_h = height;
+        w->pend_refresh = refresh_mhz;
+        if (!w->fs_exiting) {
+            w->fs_exiting = 1;
+            [w->window toggleFullScreen:nil];
+        }
+    }
+    return HGFX_OK;
+}
+
+static int32_t place_now(HgfxWindow *w, uint32_t kind, uint32_t display_id,
+                         uint32_t width, uint32_t height, uint32_t refresh_mhz) {
     @autoreleasepool {
         NSScreen *screen = find_screen(display_id);
         if (!screen) return HGFX_ERR_INVALID_ARG;
+        /* Only the windowed placement offers macOS full screen. */
+        [w->window setCollectionBehavior:kind == HGFX_PLACE_WINDOWED
+            ? NSWindowCollectionBehaviorFullScreenPrimary
+            : NSWindowCollectionBehaviorFullScreenNone];
         if (kind == HGFX_PLACE_EXCLUSIVE) {
             int32_t rc = enter_exclusive(w, display_id, width, height, refresh_mhz);
             if (rc != HGFX_OK) return rc;
@@ -956,27 +1207,14 @@ int32_t hgfx_win_get_clipboard_text(HgfxWindow *w, uint8_t **text, uint64_t *len
     }
 }
 
+/* The lock is a request: the OS lock follows it while the window is key (hgfx_del_focus). */
 int32_t hgfx_win_set_cursor_locked(HgfxWindow *w, uint32_t locked) {
     if (!w || !w->window) return HGFX_OK;
     int target = locked ? 1 : 0;
     if (w->cursor_locked == target) return HGFX_OK;
     w->cursor_locked = target;
     @autoreleasepool {
-        if (target) {
-            NSRect f = [w->window frame];
-            CGRect main_b = CGDisplayBounds(CGMainDisplayID());
-            CGPoint center = CGPointMake(
-                f.origin.x + f.size.width * 0.5,
-                main_b.size.height - (f.origin.y + f.size.height * 0.5));
-            /* PROSPECT §6 quirk #3: warp immediately paired with disassociate to avoid 250ms stall */
-            CGWarpMouseCursorPosition(center);
-            CGAssociateMouseAndMouseCursorPosition(false);
-            [NSCursor hide];
-            w->just_enabled_relative = 1;
-        } else {
-            CGAssociateMouseAndMouseCursorPosition(true);
-            [NSCursor unhide];
-        }
+        os_cursor_lock(w, target && [w->window isKeyWindow]);
     }
     cocoa_pointer_boundary(w);
     return HGFX_OK;
