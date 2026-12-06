@@ -53,10 +53,17 @@ Hirsel's byte bound accounts for Hirsel heap allocations.
 Use `gfx.pipeline_id` for the slot assigned by either pipeline constructor.
 `gfx.poll_input` returns the raw mouse state and the number of packed
 16-byte events written into the caller's initialized event buffer. Key
-events carry a Linux evdev scancode or a macOS virtual key code. On macOS,
-left and right Shift, Control, Option, and Command each produce press and
-release events. Pass an empty output buffer to `gfx.save_pso_cache` to query
-its size.
+events carry a Linux evdev scancode or a macOS virtual key code; auto-repeat
+sends no further presses. On macOS, left and right Shift, Control, Option,
+and Command each produce press and release events. `EVENT_TEXT_CHAR` carries
+one committed Unicode scalar as `value` (control characters dropped) and the
+key's code as `code`: xkbcommon's text on Wayland, and on macOS the text
+input system's (`NSTextInputClient`), so dead keys, keyboard layouts and
+input-method composition commit text there too. `EVENT_MOUSE_POS` carries the
+pointer's position while the cursor is unlocked, in logical units from the
+surface's top-left corner, as signed 32-bit `code` = x and `value` = y;
+multiply by the surface scale for pixels. Pass an empty output buffer to
+`gfx.save_pso_cache` to query its size.
 
 For CPU readback, create a buffer with `gfx.USAGE_READBACK` and encode a GPU
 copy into it. After submission, `gfx.download_u8` waits for queued GPU work

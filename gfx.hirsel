@@ -163,10 +163,14 @@ pub const EVENT_KEY_DOWN: u32 = 3
 
 pub const EVENT_KEY_UP: u32 = 4
 
+/// One committed Unicode scalar in `value`; `code` is the key that typed it (0 when an input
+/// method commits without a key).
 pub const EVENT_TEXT_CHAR: u32 = 5
 
 pub const EVENT_MOUSE_BUTTON: u32 = 6
 
+/// The unlocked pointer's position in logical units from the surface's top-left corner: `code`
+/// is x and `value` is y, each a signed 32-bit value. Multiply by the surface scale for pixels.
 pub const EVENT_MOUSE_POS: u32 = 7
 
 pub const EVENT_FOCUS: u32 = 8

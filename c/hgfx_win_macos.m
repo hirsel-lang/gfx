@@ -59,19 +59,26 @@ struct HgfxWindow {
     int      in_live_resize;
     int      closed;
     int      pointer_focused;
+    int      have_pos;          /* last_x/last_y hold the last EVENT_MOUSE_POS pushed */
+    int32_t  last_x;
+    int32_t  last_y;
+    int      marked;            /* the input method holds uncommitted (marked) text */
+    uint32_t text_key_code;     /* keyCode of the key event interpretKeyEvents: is handling */
     struct HgfxWindow *next_reg;
 };
 
 static Class g_delegate_cls = Nil;
 static Class g_window_cls = Nil; /* NSWindow that can become key without a title bar */
+static Class g_view_cls = Nil;   /* content view: first responder and NSTextInputClient */
 static os_unfair_lock g_cls_lock = OS_UNFAIR_LOCK_INIT;
 static HgfxWindow *g_win_list = NULL;
 
+/* The window whose delegate or content view is self. */
 static HgfxWindow *delegate_get_win(id self) {
     HgfxWindow *found = NULL;
     os_unfair_lock_lock(&g_cls_lock);
     for (HgfxWindow *cur = g_win_list; cur != NULL; cur = cur->next_reg) {
-        if (cur->delegate == self) {
+        if (cur->delegate == self || cur->view == self) {
             found = cur;
             break;
         }
@@ -184,8 +191,174 @@ static BOOL hgfx_window_can_become_key(id self, SEL _cmd) {
     return YES;
 }
 
+
+/* --- Content view: keyboard text through the text input system (NSTextInputClient) ---
+ * KeyDown reaches the view through [NSApp sendEvent:] after hgfx_win_poll has pushed its
+ * HGFX_EVENT_KEY_DOWN, and interpretKeyEvents: turns it into committed text (insertText:), marked
+ * text (dead keys, IME composition) or a command. Committed text arrives as one
+ * HGFX_EVENT_TEXT_CHAR per Unicode scalar, as on Wayland: code is the key's code (0 when the
+ * input method commits without a key) and value the scalar; control characters (below U+0020 and
+ * U+007F) are dropped. Command chords and key repeats give no text, as on Wayland and the web. */
+static const NSRange k_no_range = { NSNotFound, 0 };
+
+static BOOL hgfx_view_yes(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return YES;
+}
+
+static void push_text(HgfxWindow *w, NSString *str) {
+    if (!w->input || !str) return;
+    NSUInteger n = [str length];
+    uint32_t tms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
+    for (NSUInteger i = 0; i < n; ++i) {
+        uint32_t cp = [str characterAtIndex:i];
+        if (cp >= 0xD800u && cp < 0xDC00u && i + 1u < n) {
+            uint32_t lo = [str characterAtIndex:i + 1u];
+            if (lo >= 0xDC00u && lo < 0xE000u) {
+                cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+                ++i;
+            }
+        }
+        if (cp < 0x20u || cp == 0x7Fu || (cp >= 0xD800u && cp < 0xE000u)) continue;
+        HgfxInputEvent ev = {0};
+        ev.kind = HGFX_EVENT_TEXT_CHAR;
+        ev.code = w->text_key_code;
+        ev.value = cp;
+        ev.time_ms = tms;
+        hgfx_input_push_event(w->input, &ev);
+    }
+}
+
+/* insertText: takes an NSString or an NSAttributedString. */
+static NSString *plain_string(id string) {
+    if ([string respondsToSelector:sel_registerName("string")])
+        return (NSString *)((id (*)(id, SEL))objc_msgSend)(string, sel_registerName("string"));
+    return (NSString *)string;
+}
+
+static void hgfx_view_key_down(id self, SEL _cmd, NSEvent *ev) {
+    (void)_cmd;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w) return;
+    /* An input method mid-composition still takes repeats (arrows through its candidates). */
+    if ([ev isARepeat] && !w->marked) return;
+    if (([ev modifierFlags] & NSEventModifierFlagCommand) && !w->marked) return;
+    w->text_key_code = [ev keyCode];
+    [(NSView *)self interpretKeyEvents:[NSArray arrayWithObject:ev]];
+    w->text_key_code = 0u;
+}
+
+static void hgfx_view_insert_text_range(id self, SEL _cmd, id string, NSRange replacement) {
+    (void)_cmd; (void)replacement;
+    HgfxWindow *w = delegate_get_win(self);
+    if (!w) return;
+    w->marked = 0;
+    push_text(w, plain_string(string));
+}
+
+static void hgfx_view_insert_text(id self, SEL _cmd, id string) {
+    hgfx_view_insert_text_range(self, _cmd, string, k_no_range);
+}
+
+static void hgfx_view_do_command(id self, SEL _cmd, SEL command) {
+    (void)self; (void)_cmd; (void)command; /* keys already arrive as HGFX_EVENT_KEY_DOWN */
+}
+
+static void hgfx_view_set_marked(id self, SEL _cmd, id string, NSRange selected, NSRange replacement) {
+    (void)_cmd; (void)selected; (void)replacement;
+    HgfxWindow *w = delegate_get_win(self);
+    if (w) w->marked = [plain_string(string) length] > 0u;
+}
+
+static void hgfx_view_unmark(id self, SEL _cmd) {
+    (void)_cmd;
+    HgfxWindow *w = delegate_get_win(self);
+    if (w) w->marked = 0;
+}
+
+static BOOL hgfx_view_has_marked(id self, SEL _cmd) {
+    (void)_cmd;
+    HgfxWindow *w = delegate_get_win(self);
+    return (w && w->marked) ? YES : NO;
+}
+
+static NSRange hgfx_view_marked_range(id self, SEL _cmd) {
+    (void)_cmd;
+    HgfxWindow *w = delegate_get_win(self);
+    return (w && w->marked) ? NSMakeRange(0, 1) : k_no_range;
+}
+
+static NSRange hgfx_view_selected_range(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return k_no_range;
+}
+
+static id hgfx_view_attributed_substring(id self, SEL _cmd, NSRange range, NSRangePointer actual) {
+    (void)self; (void)_cmd; (void)range;
+    if (actual) *actual = k_no_range;
+    return nil;
+}
+
+static id hgfx_view_valid_attributes(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return [NSArray array];
+}
+
+/* The candidate window opens at the view's top-left corner, in screen coordinates. */
+static NSRect hgfx_view_first_rect(id self, SEL _cmd, NSRange range, NSRangePointer actual) {
+    (void)_cmd; (void)range;
+    if (actual) *actual = k_no_range;
+    NSView *view = (NSView *)self;
+    NSWindow *window = [view window];
+    if (!window) return NSMakeRect(0.0, 0.0, 0.0, 0.0);
+    NSRect bounds = [view bounds];
+    NSRect top_left = NSMakeRect(bounds.origin.x, bounds.origin.y + bounds.size.height, 0.0, 0.0);
+    return [window convertRectToScreen:[view convertRect:top_left toView:nil]];
+}
+
+static NSUInteger hgfx_view_character_index(id self, SEL _cmd, NSPoint point) {
+    (void)self; (void)_cmd; (void)point;
+    return NSNotFound;
+}
+
+#define HGFX_RANGE "{_NSRange=QQ}"
+#define HGFX_RECT "{CGRect={CGPoint=dd}{CGSize=dd}}"
+
+static void ensure_view_class(void) {
+    if (g_view_cls != Nil) return;
+    Class cls = objc_allocateClassPair([NSView class], "HgfxContentView", 0);
+    if (!cls) return;
+    class_addMethod(cls, sel_registerName("acceptsFirstResponder"), (IMP)hgfx_view_yes, "B@:");
+    class_addMethod(cls, sel_registerName("keyDown:"), (IMP)hgfx_view_key_down, "v@:@");
+    class_addMethod(cls, sel_registerName("insertText:"), (IMP)hgfx_view_insert_text, "v@:@");
+    class_addMethod(cls, sel_registerName("insertText:replacementRange:"),
+                    (IMP)hgfx_view_insert_text_range, "v@:@" HGFX_RANGE);
+    class_addMethod(cls, sel_registerName("doCommandBySelector:"), (IMP)hgfx_view_do_command, "v@::");
+    class_addMethod(cls, sel_registerName("setMarkedText:selectedRange:replacementRange:"),
+                    (IMP)hgfx_view_set_marked, "v@:@" HGFX_RANGE HGFX_RANGE);
+    class_addMethod(cls, sel_registerName("unmarkText"), (IMP)hgfx_view_unmark, "v@:");
+    class_addMethod(cls, sel_registerName("hasMarkedText"), (IMP)hgfx_view_has_marked, "B@:");
+    class_addMethod(cls, sel_registerName("markedRange"), (IMP)hgfx_view_marked_range,
+                    HGFX_RANGE "@:");
+    class_addMethod(cls, sel_registerName("selectedRange"), (IMP)hgfx_view_selected_range,
+                    HGFX_RANGE "@:");
+    class_addMethod(cls, sel_registerName("attributedSubstringForProposedRange:actualRange:"),
+                    (IMP)hgfx_view_attributed_substring, "@@:" HGFX_RANGE "^" HGFX_RANGE);
+    class_addMethod(cls, sel_registerName("validAttributesForMarkedText"),
+                    (IMP)hgfx_view_valid_attributes, "@@:");
+    class_addMethod(cls, sel_registerName("firstRectForCharacterRange:actualRange:"),
+                    (IMP)hgfx_view_first_rect, HGFX_RECT "@:" HGFX_RANGE "^" HGFX_RANGE);
+    class_addMethod(cls, sel_registerName("characterIndexForPoint:"),
+                    (IMP)hgfx_view_character_index, "Q@:{CGPoint=dd}");
+    Protocol *client = objc_getProtocol("NSTextInputClient");
+    if (client) class_addProtocol(cls, client);
+    objc_registerClassPair(cls);
+    g_view_cls = cls;
+}
+
 static void ensure_delegate_class(void) {
     os_unfair_lock_lock(&g_cls_lock);
+    ensure_view_class();
     if (g_window_cls == Nil) {
         /* A borderless NSWindow refuses key and main status, which would drop keyboard input
          * in the borderless and exclusive placements. */
@@ -324,7 +497,15 @@ HgfxWindow *hgfx_win_create(
         [w->window setTitle:ns_title];
         [ns_title release];
 
+        if (g_view_cls) {
+            NSView *view = [[g_view_cls alloc] initWithFrame:[[w->window contentView] frame]];
+            [w->window setContentView:view];
+            [view release]; /* the window owns its content view */
+        }
         w->view = [w->window contentView];
+        [w->window makeFirstResponder:w->view];
+        /* Mouse-moved events, for HGFX_EVENT_MOUSE_POS and the no-GCMouse delta fallback. */
+        [w->window setAcceptsMouseMovedEvents:YES];
         [w->view setWantsLayer:YES];
         w->layer = [[CAMetalLayer alloc] init];
         w->layer.opaque = YES;
@@ -443,6 +624,31 @@ static NSEventModifierFlags sided_modifier_mask(unsigned short key_code) {
     }
 }
 
+/* HGFX_EVENT_MOUSE_POS, as on Wayland: the pointer's position in the content view in logical
+ * units (points), origin top-left, code = x and value = y as int32 truncated toward zero. A move
+ * counts only inside the view; a drag counts outside it too (Wayland's implicit grab). Nothing is
+ * pushed while the cursor is locked, and a position equal to the last one is not repeated. */
+static void push_pointer_position(HgfxWindow *w, NSEvent *ev, int dragging, uint32_t time_ms) {
+    if (w->cursor_locked || [ev window] != w->window || !w->view) return;
+    NSPoint p = [w->view convertPoint:[ev locationInWindow] fromView:nil];
+    NSRect bounds = [w->view bounds];
+    double x = p.x - bounds.origin.x;
+    double y = bounds.size.height - (p.y - bounds.origin.y);
+    if (!dragging && (x < 0.0 || y < 0.0 || x >= bounds.size.width || y >= bounds.size.height))
+        return;
+    int32_t ix = (int32_t)x, iy = (int32_t)y;
+    if (w->have_pos && ix == w->last_x && iy == w->last_y) return;
+    w->have_pos = 1;
+    w->last_x = ix;
+    w->last_y = iy;
+    HgfxInputEvent pos = {0};
+    pos.kind = HGFX_EVENT_MOUSE_POS;
+    pos.code = (uint32_t)ix;
+    pos.value = (uint32_t)iy;
+    pos.time_ms = time_ms;
+    hgfx_input_push_event(w->input, &pos);
+}
+
 int32_t hgfx_win_poll(HgfxWindow *w) {
     if (!w) return HGFX_OK;
     @autoreleasepool {
@@ -456,7 +662,9 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
             uint32_t tms = (uint32_t)(hgfx_mono_ns() / 1000000ull);
             if (w->input) {
                 if (t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) {
-                    push_key_event(w->input, [ev keyCode], t == NSEventTypeKeyDown, tms);
+                    /* Key repeats are not key presses (Wayland and the web send none). */
+                    if (!(t == NSEventTypeKeyDown && [ev isARepeat]))
+                        push_key_event(w->input, [ev keyCode], t == NSEventTypeKeyDown, tms);
                 } else if (t == NSEventTypeFlagsChanged) {
                     unsigned short code = [ev keyCode];
                     NSEventModifierFlags mask = sided_modifier_mask(code);
@@ -466,6 +674,7 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                 } else if (t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged ||
                            t == NSEventTypeRightMouseDragged || t == NSEventTypeOtherMouseDragged)
                 {
+                    push_pointer_position(w, ev, t != NSEventTypeMouseMoved, tms);
                     if (w->just_enabled_relative) {
                         w->just_enabled_relative = 0; /* PROSPECT §6 quirk #3 */
                     } else if (!w->cursor_locked || !w->active_mouse) {
@@ -495,6 +704,8 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                 {
                     int down = (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
                                 t == NSEventTypeOtherMouseDown);
+                    /* A press lands where it happened, even with no move since the last one. */
+                    if (down) push_pointer_position(w, ev, 0, tms);
                     uint32_t btn = (uint32_t)[ev buttonNumber];
                     uint64_t bit = (btn < 8u) ? (1ull << btn) : 0ull;
                     if (bit) {

@@ -289,3 +289,20 @@ jobs:
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController -framework Foundation \
             -lm -o build/test_context_lifecycle
           ./build/test_context_lifecycle shaders/out/hgfx_shaders.metallib
+
+  darwin-input:
+    name: Darwin input on a real window, driven by synthesized CGEvents (macos-26 aarch64)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build libhgfx.a
+        run: ./build.sh
+
+      - name: Drive pointer position and text input through the public API
+        run: |
+          clang -std=c11 -O2 -fno-objc-arc -Wall -Wextra -Werror -Ic tests/c/test_macos_input.m build/libhgfx.a \
+            -framework Metal -framework QuartzCore -framework Cocoa -framework GameController \
+            -framework CoreGraphics -framework Foundation -framework ApplicationServices -framework Carbon \
+            -lobjc -lm -o build/test_macos_input
+          ./build/test_macos_input
