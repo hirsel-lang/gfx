@@ -7,8 +7,10 @@
 //   bitmap glyph '|' at (8, 4), scale 1, color (40, 220, 90, 255) -> mode 2, texture 1
 //   SDF glyph 'A' at (16, 0), size 16, color (255, 255, 255, 255) -> mode 1, texture 2,
 //     px_range 4 * 16 = 64, quad (16, 0)-(32, 16) over uv (0, 0)-(1, 1)
-const DIGITS: Inline[char, 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c',
-    'd', 'e', 'f']
+const DIGITS: Inline[
+    char,
+    16,
+] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
 
 fn push_hex(mut text: String, data: Bytes) {
     for b in data {
@@ -20,18 +22,21 @@ fn push_hex(mut text: String, data: Bytes) {
 
 pub fn main(out: Stdout) -> Result[(), Exit] waits {
     let mut glyphs: List[ui_im.font.SdfGlyph] = list.new()
-    list.push(mut glyphs, ui_im.font.SdfGlyph(
-        codepoint: 65u32,
-        u0: 0.0f32,
-        v0: 0.0f32,
-        u1: 1.0f32,
-        v1: 1.0f32,
-        bearing_x: 0.0f32,
-        bearing_y: 1.0f32,
-        width: 1.0f32,
-        height: 1.0f32,
-        advance: 1.0f32,
-    ))
+    list.push(
+        mut glyphs,
+        ui_im.font.SdfGlyph(
+            codepoint: 65u32,
+            u0: 0.0f32,
+            v0: 0.0f32,
+            u1: 1.0f32,
+            v1: 1.0f32,
+            bearing_x: 0.0f32,
+            bearing_y: 1.0f32,
+            width: 1.0f32,
+            height: 1.0f32,
+            advance: 1.0f32,
+        ),
+    )
     let metrics = ui_im.font.SdfFontMetrics(
         texture_id: 2u32,
         atlas_width: 16.0f32,
@@ -45,12 +50,28 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     )
     let mut ctx = ui_im.new_context(64, 64, 8, 8, 16)
     ui_im.begin_frame(mut ctx, 48.0f32, 16.0f32, ui_im.empty_input())
-    ui_im.draw.rect_filled(mut ctx, ui_im.rect(1.0f32, 1.0f32, 6.0f32, 6.0f32),
-        ui_im.color_rgba(200u8, 40u8, 20u8, 255u8))
-    ui_im.font.draw_bitmap_bytes(mut ctx, string.as_bytes("|"), 8.0f32, 4.0f32, 1.0f32,
-        ui_im.color_rgba(40u8, 220u8, 90u8, 255u8))
-    ui_im.font.draw_sdf_bytes(mut ctx, metrics, string.as_bytes("A"), 16.0f32, 0.0f32, 16.0f32,
-        ui_im.color_rgba(255u8, 255u8, 255u8, 255u8))
+    ui_im.draw.rect_filled(
+        mut ctx,
+        ui_im.rect(1.0f32, 1.0f32, 6.0f32, 6.0f32),
+        ui_im.color_rgba(200u8, 40u8, 20u8, 255u8),
+    )
+    ui_im.font.draw_bitmap_bytes(
+        mut ctx,
+        string.as_bytes("|"),
+        8.0f32,
+        4.0f32,
+        1.0f32,
+        ui_im.color_rgba(40u8, 220u8, 90u8, 255u8),
+    )
+    ui_im.font.draw_sdf_bytes(
+        mut ctx,
+        metrics,
+        string.as_bytes("A"),
+        16.0f32,
+        0.0f32,
+        16.0f32,
+        ui_im.color_rgba(255u8, 255u8, 255u8, 255u8),
+    )
     ui_im.end_frame(mut ctx)
     let mut frame: Bytes = list.new()
     ui_im.draw.pack_draw_list(mut frame, ctx.draw_list)

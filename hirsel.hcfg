@@ -18,32 +18,35 @@ pkg_v1.Package(
         runs: [],
     )),
     foreign: Some([
-        ("native", Native(
-            symbols: "hgfx_",
-            thread: Some(Initial),
-            archives: [
-                ArchiveFile(
-                    target: "aarch64-apple-darwin",
-                    file: "native/aarch64-apple-darwin/libhgfx.a",
-                    sha256: "c0638b175f4f5cee7713fad198d3aff0d4560348dca79d1ab7a15727ad0fed16",
-                    system: Some([
-                        "AppKit",
-                        "CoreFoundation",
-                        "CoreGraphics",
-                        "Foundation",
-                        "GameController",
-                        "Metal",
-                        "QuartzCore",
-                        "objc",
-                    ]),
-                ),
-                ArchiveFile(
-                    target: "x86_64-unknown-linux-gnu",
-                    file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
-                    sha256: "0e1d4ba8b6ec88e315e44bb0ebc4cde4971f2d2e748ffd91f85b4bb5359a01db",
-                    system: Some(["vulkan", "wayland-client", "xkbcommon"]),
-                ),
-            ],
-        )),
+        (
+            "native",
+            Native(
+                symbols: "hgfx_",
+                thread: Some(Initial),
+                archives: [
+                    ArchiveFile(
+                        target: "aarch64-apple-darwin",
+                        file: "native/aarch64-apple-darwin/libhgfx.a",
+                        sha256: "c0638b175f4f5cee7713fad198d3aff0d4560348dca79d1ab7a15727ad0fed16",
+                        system: Some([
+                            "AppKit",
+                            "CoreFoundation",
+                            "CoreGraphics",
+                            "Foundation",
+                            "GameController",
+                            "Metal",
+                            "QuartzCore",
+                            "objc",
+                        ]),
+                    ),
+                    ArchiveFile(
+                        target: "x86_64-unknown-linux-gnu",
+                        file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
+                        sha256: "0e1d4ba8b6ec88e315e44bb0ebc4cde4971f2d2e748ffd91f85b4bb5359a01db",
+                        system: Some(["vulkan", "wayland-client", "xkbcommon"]),
+                    ),
+                ],
+            ),
+        ),
     ]),
 )

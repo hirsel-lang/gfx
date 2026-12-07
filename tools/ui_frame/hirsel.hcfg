@@ -6,18 +6,36 @@ pkg_v1.Package(
     sources: [("ui_frame.hirsel", "ui_frame")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("ui_im", Published(
-            package: "hirsel.ai/ui_im", major: 1,
-            root: "sha256:2cef10611874d3b7b5bbe7e3ac926b18bd1b4de53b634c5ade3af00aef6e04dd",
-            locator: Git(url: "https://github.com/hirsel-lang/ui_im",
-            rev: "3533744d6269c918021bde608c9bdb79818ecae0", reference: None, dir: None),
-            authority: [])),
-        ("math3d", Published(
-            package: "hirsel.ai/math3d", major: 1,
-            root: "sha256:98970fa94c946649f019c142083c6948e9928a69bd777f779bfac306c65c576d",
-            locator: Git(url: "https://github.com/hirsel-lang/math3d",
-            rev: "fe05e99c670dd415c0cdc6bb3e4c33cab69a64de", reference: None, dir: None),
-            authority: [])),
+        (
+            "ui_im",
+            Published(
+                package: "hirsel.ai/ui_im",
+                major: 1,
+                root: "sha256:2cef10611874d3b7b5bbe7e3ac926b18bd1b4de53b634c5ade3af00aef6e04dd",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/ui_im",
+                    rev: "3533744d6269c918021bde608c9bdb79818ecae0",
+                    reference: None,
+                    dir: None,
+                ),
+                authority: [],
+            ),
+        ),
+        (
+            "math3d",
+            Published(
+                package: "hirsel.ai/math3d",
+                major: 1,
+                root: "sha256:98970fa94c946649f019c142083c6948e9928a69bd777f779bfac306c65c576d",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/math3d",
+                    rev: "fe05e99c670dd415c0cdc6bb3e4c33cab69a64de",
+                    reference: None,
+                    dir: None,
+                ),
+                authority: [],
+            ),
+        ),
     ],
     program: Some(Program(module: Some("ui_frame"), grants: Some([Stdout]))),
 )

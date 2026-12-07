@@ -3,13 +3,21 @@
 // u64 field has a non-zero high word. tests/c/test_cmd_stream.c decodes these bytes with the C
 // decoder and checks each field against the same hand-placed values (docs/layouts.md is the
 // layout both sides follow). tools/cmd-stream.sh builds this beside gfx.hirsel and cmd.hirsel.
-const DIGITS: Inline[char, 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c',
-    'd', 'e', 'f']
+const DIGITS: Inline[
+    char,
+    16,
+] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
 
 pub fn main(out: Stdout) -> Result[(), Exit] waits {
     let mut enc = cmd.new_encoder(1024)
-    cmd.barrier(mut enc, cmd.BARRIER_COMPUTE_TO_DRAW | cmd.BARRIER_RENDER_TO_SAMPLED, 0x101, 0x102,
-        0x103, 0x104)
+    cmd.barrier(
+        mut enc,
+        cmd.BARRIER_COMPUTE_TO_DRAW | cmd.BARRIER_RENDER_TO_SAMPLED,
+        0x101,
+        0x102,
+        0x103,
+        0x104,
+    )
     cmd.copy_buffer(mut enc, 0x201, 0x202, 0x100000203, 0x200000204, 0x300000205)
     cmd.fill_zero(mut enc, 0x301, 0x400000302, 0x500000303)
     cmd.bind_compute(mut enc, 0x401)
@@ -31,8 +39,20 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
         cmd.STORE_STORE,
         4,
     )
-    cmd.begin_render(mut enc, 0x801, 0x802, 0x803, rflags, 0.25, 0.5, 0.75, 0.125, 0.0625, 1281,
-        719)
+    cmd.begin_render(
+        mut enc,
+        0x801,
+        0x802,
+        0x803,
+        rflags,
+        0.25,
+        0.5,
+        0.75,
+        0.125,
+        0.0625,
+        1281,
+        719,
+    )
     cmd.set_dynamic_state(
         mut enc,
         cmd.DYN_VIEWPORT | cmd.DYN_SCISSOR | cmd.DYN_CULL_MODE | cmd.DYN_DEPTH_BIAS,
@@ -55,12 +75,56 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     cmd.end_render(mut enc)
     cmd.timestamp(mut enc, 0x1001)
     cmd.copy_texture_to_buffer(mut enc, 0x1101, 0x1102, 0x1103, 0xb00001104, 0x1105, 0x1106)
-    cmd.draw_sdf_decals(mut enc, 0x1201, 0x1202, 0x1203, 0x1204, 0x1205, 0x1206, 0x1207, 0x1208,
-        2.25, -1.25, 0x1209)
-    cmd.draw_mesh_instances(mut enc, 0x1301, 0x1302, 0x1303, 0x1304, 0x1305, 0x1306, 0xc00001307,
-        cmd.INDEX_U16, 0x1308, 0x1309, 0x130a, 0.5, -2.0, 0.25, 0.375)
-    if let Error(_) = cmd.set_dynamic_state_with_depth_range(mut enc, cmd.DYN_VIEWPORT |
-        cmd.DYN_SCISSOR, 2.0, 4.0, 64.0, 32.0, 3, 5, 61, 27, 0, 0.0, 0.25, 0.75) {
+    cmd.draw_sdf_decals(
+        mut enc,
+        0x1201,
+        0x1202,
+        0x1203,
+        0x1204,
+        0x1205,
+        0x1206,
+        0x1207,
+        0x1208,
+        2.25,
+        -1.25,
+        0x1209,
+    )
+    cmd.draw_mesh_instances(
+        mut enc,
+        0x1301,
+        0x1302,
+        0x1303,
+        0x1304,
+        0x1305,
+        0x1306,
+        0xc00001307,
+        cmd.INDEX_U16,
+        0x1308,
+        0x1309,
+        0x130a,
+        0.5,
+        -2.0,
+        0.25,
+        0.375,
+    )
+    if let Error(
+        _,
+    ) = cmd.set_dynamic_state_with_depth_range(
+        mut enc,
+        cmd.DYN_VIEWPORT | cmd.DYN_SCISSOR,
+        2.0,
+        4.0,
+        64.0,
+        32.0,
+        3,
+        5,
+        61,
+        27,
+        0,
+        0.0,
+        0.25,
+        0.75,
+    ) {
         return Error(Exit(status: 1))
     }
     let wire = cmd.finish(take enc)
