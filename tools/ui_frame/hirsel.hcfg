@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "local/gfx_ui_frame",
     version: "0.1.0",
-    min_hirsel: "0.4.4",
+    min_hirsel: "0.5.0",
     charge: ChargeV1,
     sources: [("ui_frame.hirsel", "ui_frame")],
     dependencies: [
@@ -11,10 +11,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/ui_im",
                 major: 1,
-                root: "sha256:2cef10611874d3b7b5bbe7e3ac926b18bd1b4de53b634c5ade3af00aef6e04dd",
+                root: "sha256:16e059bdc2cf396ed9edeffdfd2278c8c5b9ac9e3398daecd9aee919bdf52452",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/ui_im",
-                    rev: "3533744d6269c918021bde608c9bdb79818ecae0",
+                    rev: "a59cfa8deb4d3b94f995447f2aa0e9e0ff656e67",
                     reference: None,
                     dir: None,
                 ),
@@ -26,10 +26,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/math3d",
                 major: 1,
-                root: "sha256:98970fa94c946649f019c142083c6948e9928a69bd777f779bfac306c65c576d",
+                root: "sha256:a2b9e8ba481970d7ce15dd1cbef8b1b903961b6d8bf6eb34aa659543f91eefdf",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/math3d",
-                    rev: "fe05e99c670dd415c0cdc6bb3e4c33cab69a64de",
+                    rev: "a58c1d3742ba7ebb4d74866c4a3ef69129c3429c",
                     reference: None,
                     dir: None,
                 ),

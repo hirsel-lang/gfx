@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.5.2",
-    min_hirsel: "0.4.4",
+    version: "1.5.3",
+    min_hirsel: "0.5.0",
     charge: ChargeV1,
     sources: [
         ("gfx.hirsel", "gfx"),
