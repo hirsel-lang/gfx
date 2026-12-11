@@ -38,6 +38,10 @@ export const POINTER_SAMPLE_BYTES = 48, INPUT_EVENT_BYTES = 16;
 
 const MAX_BUFFERS = 4096, MAX_TEXTURES = 4096, MAX_PIPELINES = 256, FRAMES_IN_FLIGHT = 2;
 const SAMPLED_SLOTS = 8; // docs/webgpu.md#bindings
+const UNFILTERABLE_SLOTS = 2; // slots 6..7 use unfilterable-float when float32-filterable is absent
+const FILTERABLE_SLOTS = SAMPLED_SLOTS - UNFILTERABLE_SLOTS;
+const MAX_PUSH_BYTES = 128; // native HGFX_MAX_PUSH_CONST_BYTES
+const PUSH_SLAB_ENTRIES = 256;
 const ATOMIC_TAG = 0x80000000;
 const ALLOC_ALIGN = 256;
 const REFRESH_NS = 16666667;
@@ -90,6 +94,62 @@ function slotAlloc(table, next, max, requested) {
   return 0;
 }
 
+function findGroup0BindingVar(code, binding) {
+  const re = new RegExp(
+    `(?:@binding\\(\\s*${binding}\\s*\\)\\s*@group\\(\\s*0\\s*\\)|@group\\(\\s*0\\s*\\)\\s*@binding\\(\\s*${binding}\\s*\\))\\s+var\\s+(\\w+)\\s*:`,
+  );
+  const m = code.match(re);
+  return m ? m[1] : null;
+}
+
+function replaceUnfilterableSamples(code, texName, s0Name, s1Name) {
+  if (s1Name) {
+    const re = new RegExp(
+      `(textureSample(?:Level)?\\s*\\(\\s*\\(?\\b${texName}\\b\\)?\\s*,\\s*\\(?)\\b${s0Name}\\b`,
+      'g',
+    );
+    return code.replace(re, `$1${s1Name}`);
+  }
+  const callRe = new RegExp(
+    `\\btextureSample(?:Level)?\\s*\\(\\s*\\(?\\b${texName}\\b\\)?\\s*,\\s*\\(?\\b${s0Name}\\b\\)?\\s*,`,
+    'g',
+  );
+  let out = '', pos = 0, m;
+  while ((m = callRe.exec(code)) !== null) {
+    const open = code.indexOf('(', m.index);
+    let depth = 0, end = open;
+    for (; end < code.length; end++) {
+      if (code[end] === '(') depth++;
+      else if (code[end] === ')' && --depth === 0) { end++; break; }
+    }
+    out += code.slice(pos, m.index) + 'vec4<f32>(0.0)';
+    pos = end;
+    callRe.lastIndex = end;
+  }
+  return out + code.slice(pos);
+}
+
+// Specializes compiled WGSL for adapters lacking immediate data or
+// float32-filterable without requiring a separate shader build.
+function patchWgsl(code, useImmediates, f32Filterable) {
+  let out = code;
+  if (!useImmediates) {
+    out = out.replace(/^\s*requires\s+immediate_address_space\s*;\s*\r?\n?/gm, '');
+    out = out.replace(/\bvar\s*<\s*immediate\s*>/g, '@group(1) @binding(0) var<storage, read>');
+  }
+  if (!f32Filterable) {
+    const s0 = findGroup0BindingVar(out, 11);
+    if (s0) {
+      const s1 = findGroup0BindingVar(out, 12);
+      for (let slot = FILTERABLE_SLOTS; slot < SAMPLED_SLOTS; slot++) {
+        const tn = findGroup0BindingVar(out, 3 + slot);
+        if (tn) out = replaceUnfilterableSamples(out, tn, s0, s1);
+      }
+    }
+  }
+  return out;
+}
+
 let decoderModule = null;
 async function loadDecoder(source) {
   if (source instanceof WebAssembly.Module) return source;
@@ -133,16 +193,17 @@ export async function create(opts = {}) {
     fail(ERR_UNSUPPORTED, 'WebGPU adapter lacks indirect-first-instance');
   }
   const L = adapter.limits;
-  if (!(L.maxImmediateSize > 0)) fail(ERR_UNSUPPORTED, 'WebGPU adapter has no immediate data (push constants)');
+  const maxImmediateSize = L.maxImmediateSize > 0 ? L.maxImmediateSize : 0;
   const features = ['indirect-first-instance'];
   if (adapter.features.has('float32-filterable')) features.push('float32-filterable');
+  const requiredLimits = {
+    maxStorageBufferBindingSize: L.maxStorageBufferBindingSize,
+    maxBufferSize: L.maxBufferSize,
+  };
+  if (maxImmediateSize > 0) requiredLimits.maxImmediateSize = maxImmediateSize;
   const device = await adapter.requestDevice({
     requiredFeatures: features,
-    requiredLimits: {
-      maxImmediateSize: L.maxImmediateSize,
-      maxStorageBufferBindingSize: L.maxStorageBufferBindingSize,
-      maxBufferSize: L.maxBufferSize,
-    },
+    requiredLimits,
   });
   const decoder = await loadDecoder(opts.decoder);
   const ctx = new Context(adapter, device, decoder, opts, flags, headless);
@@ -353,7 +414,10 @@ class Context {
     this.pendingSize = null;
     this.input = new InputQueue();
     this.f32Filterable = device.features.has('float32-filterable');
-    this.maxImmediate = device.limits.maxImmediateSize;
+    this.maxImmediate = device.limits.maxImmediateSize > 0 ? device.limits.maxImmediateSize : 0;
+    this.useImmediates = this.maxImmediate > 0;
+    this.maxPushBytes = this.useImmediates ? this.maxImmediate : MAX_PUSH_BYTES;
+    this.pushAlign = align(MAX_PUSH_BYTES, Math.max(ALLOC_ALIGN, device.limits.minStorageBufferOffsetAlignment || ALLOC_ALIGN));
     const cap = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
     this.atomicBytes = align(opts.atomicBytes ?? (1 << 20), ALLOC_ALIGN);
     this.generalBytes = align(Math.min(opts.arenaBytes ?? (64 << 20), cap - this.atomicBytes), ALLOC_ALIGN);
@@ -367,8 +431,9 @@ class Context {
     this.frameActive = false;
     this.frameEncoded = false;
     this.frameSlot = 0;
-    this.slots = Array.from({ length: FRAMES_IN_FLIGHT }, () => ({ done: true, promise: null, rings: [] }));
+    this.slots = Array.from({ length: FRAMES_IN_FLIGHT }, () => ({ done: true, promise: null, rings: [], pushSlabs: [] }));
     this.pendingDeviceOnly = [];
+    this.pendingPushUploads = null;
     this.recorded = null;
     this.acquired = null;
     this.lastGpuDoneNs = 0;
@@ -400,16 +465,21 @@ class Context {
     const shared = vis => [
       { binding: 1, visibility: vis, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: vis, buffer: { type: 'read-only-storage' } },
-      ...Array.from({ length: SAMPLED_SLOTS }, (_, i) => ({ binding: 3 + i, visibility: vis, texture: { sampleType: 'float' } })),
+      ...Array.from({ length: SAMPLED_SLOTS }, (_, i) => ({
+        binding: 3 + i,
+        visibility: vis,
+        texture: { sampleType: (!this.f32Filterable && i >= FILTERABLE_SLOTS) ? 'unfilterable-float' : 'float' },
+      })),
       { binding: 11, visibility: vis, sampler: { type: 'filtering' } },
-      { binding: 12, visibility: vis, sampler: { type: 'filtering' } },
+      { binding: 12, visibility: vis, sampler: { type: this.f32Filterable ? 'filtering' : 'non-filtering' } },
     ];
-    void all;
     this.gfxLayout = d.createBindGroupLayout({ label: 'hgfx_heap_graphics', entries: [
       { binding: 0, visibility: S.VERTEX | S.FRAGMENT, buffer: { type: 'read-only-storage' } }, ...shared(S.VERTEX | S.FRAGMENT)] });
     this.cmpLayout = d.createBindGroupLayout({ label: 'hgfx_heap_compute', entries: [
       { binding: 0, visibility: S.COMPUTE, buffer: { type: 'storage' } }, ...shared(S.COMPUTE),
       { binding: 13, visibility: S.COMPUTE, buffer: { type: 'storage' } }] });
+    this.pushLayout = this.useImmediates ? null : d.createBindGroupLayout({ label: 'hgfx_push_buffer', entries: [
+      { binding: 0, visibility: all, buffer: { type: 'read-only-storage', hasDynamicOffset: true } }] });
     this.gfxGroups = new Map();
     this.cmpGroup = null;
     this.scratch = null;
@@ -612,13 +682,15 @@ class Context {
       if (typeof code !== 'string') return this._refuse(ERR_INVALID_ARG, `library has no source for ${rec.file}`);
       let mod = modules.get(rec.file);
       if (!mod) {
-        mod = this.device.createShaderModule({ label: name, code });
+        const patched = patchWgsl(code, this.useImmediates, this.f32Filterable);
+        mod = this.device.createShaderModule({ label: name, code: patched });
         const info = await mod.getCompilationInfo();
         const errs = info.messages.filter(m => m.type === 'error');
         if (errs.length) return this._refuse(ERR_INVALID_ARG, `${rec.file}:${errs[0].lineNum}: ${errs[0].message}`);
         modules.set(rec.file, mod);
       }
-      byEntry.set(rec.entry, { ...rec, module: mod });
+      const usesPush = (rec.push_bytes >>> 0) > 0 || /\bvar\s*<\s*immediate\s*>/.test(code);
+      byEntry.set(rec.entry, { ...rec, module: mod, usesPush });
     }
     this.library = byEntry;
     return OK;
@@ -643,11 +715,14 @@ class Context {
     if (spec.length > 1) return this._null('compute specialization constants are not supported');
     const rec = this._entry(entry, 'compute');
     if (!rec) return null;
-    const imm = Math.max(pushBytes >>> 0, rec.push_bytes);
-    if (imm > this.maxImmediate) return this._null(`push constants ${imm} B exceed maxImmediateSize ${this.maxImmediate}`);
+    const imm = Math.max(pushBytes >>> 0, rec.push_bytes >>> 0);
+    if (imm > this.maxPushBytes) return this._null(`push constants ${imm} B exceed push limit ${this.maxPushBytes}`);
     const slot = this._reservePso(spec.length ? spec[0] >>> 0 : 0);
     if (!slot) return this._null('no free pipeline slot');
-    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.cmpLayout], immediateSize: imm });
+    const needsPush = !this.useImmediates && (imm > 0 || rec.usesPush);
+    const layout = this.device.createPipelineLayout(this.useImmediates
+      ? { bindGroupLayouts: [this.cmpLayout], immediateSize: imm }
+      : { bindGroupLayouts: needsPush ? [this.cmpLayout, this.pushLayout] : [this.cmpLayout] });
     let pipeline;
     try {
       pipeline = await this.device.createComputePipelineAsync({ label: entry, layout,
@@ -657,7 +732,7 @@ class Context {
       return this._null(`compute pipeline ${entry}: ${e.message}`);
     }
     if (this.destroyed) return null;
-    const pso = new Pipeline(this, slot, true, imm);
+    const pso = new Pipeline(this, slot, true, imm, needsPush);
     pso.pipeline = pipeline;
     this.pipelines[slot] = pso;
     return pso;
@@ -686,15 +761,18 @@ class Context {
     if ((flags & PSO_ALPHA_TO_COVERAGE) && samples === 1) {
       return this._null('alpha-to-coverage needs 4x MSAA in WebGPU');
     }
-    const imm = Math.max(desc[5] >>> 0, vs.push_bytes, fs.push_bytes);
-    if (imm > this.maxImmediate) return this._null(`push constants ${imm} B exceed maxImmediateSize ${this.maxImmediate}`);
+    const imm = Math.max(desc[5] >>> 0, vs.push_bytes >>> 0, fs.push_bytes >>> 0);
+    if (imm > this.maxPushBytes) return this._null(`push constants ${imm} B exceed push limit ${this.maxPushBytes}`);
     const constants = {};
     for (let i = 8; i + 1 < desc.length; i += 2) constants[String(desc[i] >>> 0)] = desc[i + 1] >>> 0;
     const slot = this._reservePso(desc[0] >>> 0);
     if (!slot) return this._null('no free pipeline slot');
-    const pso = new Pipeline(this, slot, false, imm);
+    const needsPush = !this.useImmediates && (imm > 0 || vs.usesPush || fs.usesPush);
+    const pso = new Pipeline(this, slot, false, imm, needsPush);
     pso.colorFmt = colorFmt; pso.depthFmt = depthFmt; pso.samples = samples; pso.flags = flags;
-    pso.layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.gfxLayout], immediateSize: imm });
+    pso.layout = this.device.createPipelineLayout(this.useImmediates
+      ? { bindGroupLayouts: [this.gfxLayout], immediateSize: imm }
+      : { bindGroupLayouts: needsPush ? [this.gfxLayout, this.pushLayout] : [this.gfxLayout] });
     pso.vs = vs; pso.fs = fs; pso.constants = constants;
     pso.baseKey = pso.key(flags & PSO_CULL_BACK ? 2 : flags & PSO_CULL_FRONT ? 1 : 0, false, 0, 0);
     try {
@@ -802,6 +880,16 @@ class Context {
 
   // --- textures ------------------------------------------------------------
 
+  _allocSampledSlot(fmt) {
+    if (!this.f32Filterable && fmt === FORMAT_R32_FLOAT) {
+      for (let i = FILTERABLE_SLOTS; i < SAMPLED_SLOTS; i++) {
+        if (!this.sampledSlots[i]) return i;
+      }
+      return -1;
+    }
+    return this.sampledSlots.indexOf(null);
+  }
+
   createTexture(desc) {
     if (this._gone()) return this._null('device lost');
     if (!desc || desc.length < 6) return this._null('texture desc needs 6 words');
@@ -815,16 +903,18 @@ class Context {
     if (sampled && ((uflags & TEX_DEPTH) || samples !== 1 || layers !== 1)) {
       return this._null('a sampled texture must be single-sample, single-layer color (UNSUPPORTED)');
     }
-    if (sampled && fmt === FORMAT_R32_FLOAT && !this.f32Filterable) {
-      return this._null('sampled R32_FLOAT needs the float32-filterable feature (UNSUPPORTED)');
-    }
     if ((uflags & TEX_DEPTH) !== (fmt === FORMAT_D32_FLOAT ? TEX_DEPTH : 0)) {
       return this._null('HGFX_TEX_DEPTH goes with D32_FLOAT exactly');
     }
     let sampledSlot = -1;
     if (sampled) {
-      sampledSlot = this.sampledSlots.indexOf(null);
-      if (sampledSlot < 0) return this._null(`all ${SAMPLED_SLOTS} sampled texture slots are live (UNSUPPORTED)`);
+      sampledSlot = this._allocSampledSlot(fmt);
+      if (sampledSlot < 0) {
+        if (!this.f32Filterable && fmt === FORMAT_R32_FLOAT) {
+          return this._null(`all ${UNFILTERABLE_SLOTS} unfilterable sampled texture slots are live (UNSUPPORTED)`);
+        }
+        return this._null(`all ${SAMPLED_SLOTS} sampled texture slots are live (UNSUPPORTED)`);
+      }
     }
     const slot = slotAlloc(this.textures, this.nextTex, MAX_TEXTURES, 0);
     if (!slot) return this._null('no free texture slot');
@@ -908,6 +998,7 @@ class Context {
     this.frameActive = true;
     this.frameEncoded = false;
     this.recorded = null;
+    this.pendingPushUploads = null;
     this.frameId++;
     this._timing(timing, performance.now() * 1e6);
     return OK;
@@ -959,10 +1050,12 @@ class Context {
     if (rc !== OK) {
       this.frameEncoded = false;
       this.recorded = null;
+      this.pendingPushUploads = null;
       if (!this.lastError || e.errored) this.lastError = e.why || `command stream rejected (${rc})`;
       return rc;
     }
     this.recorded = e.gpu.finish();
+    this.pendingPushUploads = e.pushUploads;
     this.frameEncoded = true;
     return OK;
   }
@@ -992,8 +1085,14 @@ class Context {
       }
     }
     if (this._gone()) {
-      this.frameActive = false; this.frameEncoded = false; this.recorded = null;
+      this.frameActive = false; this.frameEncoded = false; this.recorded = null; this.pendingPushUploads = null;
       return this._refuse(ERR_DEVICE_LOST, this.lost || 'context destroyed');
+    }
+    if (this.pendingPushUploads) {
+      for (const u of this.pendingPushUploads) {
+        if (u) this.device.queue.writeBuffer(u.slab.buf, 0, u.slab.staging.subarray(0, u.end));
+      }
+      this.pendingPushUploads = null;
     }
     this.device.queue.submit([this.recorded]);
     const s = this.slots[this.frameSlot];
@@ -1097,8 +1196,8 @@ class Texture {
 }
 
 class Pipeline {
-  constructor(ctx, slot, compute, imm) {
-    Object.assign(this, { ctx, slot, compute, imm, dead: false, pending: false });
+  constructor(ctx, slot, compute, imm, usesPush = false) {
+    Object.assign(this, { ctx, slot, compute, imm, usesPush, dead: false, pending: false });
     this.variants = new Map();
   }
   get id() { return this.dead ? 0 : this.slot; }
@@ -1163,8 +1262,10 @@ class Encoder {
     this.pass = null;
     this.gpso = null; this.cpso = null;
     this.setRender = null; this.setCompute = null;
-    this.push = new Uint8Array(128);
+    this.push = new Uint8Array(MAX_PUSH_BYTES);
     this.pushDirty = true;
+    this.pushUsed = 0;
+    this.pushUploads = [];
     this.index = null; this.indexApplied = false;
     this.dynCull = null; this.dynCw = false; this.dynBias = 0; this.dynSlope = 0;
     this.viewport = null; this.scissor = null;
@@ -1237,7 +1338,35 @@ class Encoder {
   }
 
   applyPush(pass, pso) {
-    if (this.pushDirty && pso.imm > 0) pass.setImmediates(0, this.push, 0, pso.imm);
+    if (this.ctx.useImmediates) {
+      if (this.pushDirty && pso.imm > 0) pass.setImmediates(0, this.push, 0, pso.imm);
+      this.pushDirty = false;
+      return;
+    }
+    if (!this.pushDirty || !pso.usesPush) return;
+    const stride = this.ctx.pushAlign;
+    const slabIndex = this.pushUsed >> 8, entry = this.pushUsed & 255;
+    let slab = this.slot.pushSlabs[slabIndex];
+    if (!slab) {
+      const buf = this.ctx.device.createBuffer({
+        label: 'hgfx_push_slab',
+        size: PUSH_SLAB_ENTRIES * stride,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      const group = this.ctx.device.createBindGroup({
+        layout: this.ctx.pushLayout,
+        entries: [{ binding: 0, resource: { buffer: buf, offset: 0, size: MAX_PUSH_BYTES } }],
+      });
+      slab = { buf, group, staging: new Uint8Array(PUSH_SLAB_ENTRIES * stride) };
+      this.slot.pushSlabs[slabIndex] = slab;
+    }
+    const off = entry * stride;
+    slab.staging.set(this.push, off);
+    const end = off + MAX_PUSH_BYTES;
+    if (!this.pushUploads[slabIndex]) this.pushUploads[slabIndex] = { slab, end };
+    else this.pushUploads[slabIndex].end = end;
+    this.pushUsed++;
+    pass.setBindGroup(1, slab.group, [off]);
     this.pushDirty = false;
   }
 

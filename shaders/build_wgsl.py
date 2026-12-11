@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,8 +45,21 @@ GFX_ENTRIES = {
 # Native shaders call ddx/ddy/fwidth/Sample under per-pixel branches and
 # behind the texture-slot switch. Vulkan and Metal define those results
 # per quad; WGSL rejects them statically unless this diagnostic is off.
-# Hirsel gap: Slang 2026.23 does not emit it for the wgsl target.
+# Slang 2026.23 does not emit it for -target wgsl, so ensure_wgsl_prelude
+# inserts it idempotently only when absent (never duplicating an existing
+# directive emitted by a newer Slang or explicit shader prelude).
 WGSL_PRELUDE = "diagnostic(off, derivative_uniformity);\n"
+DERIVATIVE_UNIFORMITY_RE = re.compile(
+    r"^\s*diagnostic\s*\([^)]*\bderivative_uniformity\b[^)]*\)\s*;",
+    re.MULTILINE,
+)
+
+
+def ensure_wgsl_prelude(text: str) -> str:
+    """Ensure `diagnostic(off, derivative_uniformity);` is present once."""
+    if DERIVATIVE_UNIFORMITY_RE.search(text):
+        return text
+    return WGSL_PRELUDE + text
 
 HEAP_BINDINGS = {
     "hgfx_arena": 0,
@@ -137,7 +151,7 @@ def main() -> int:
                 failed.append(name)
                 sys.stderr.write(f"== {name} ({src}:{entry}) failed ==\n{res.stderr}\n")
                 continue
-            text = WGSL_PRELUDE + raw.read_text()
+            text = ensure_wgsl_prelude(raw.read_text())
             (args.out / f"{name}.wgsl").write_text(text)
             info = reflect(refl, entry, stage)
             info["file"] = f"{name}.wgsl"

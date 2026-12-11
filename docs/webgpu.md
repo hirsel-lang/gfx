@@ -30,13 +30,18 @@ its slot in the contract below.
 Every module starts with `diagnostic(off, derivative_uniformity);`.
 Native shaders call `ddx`, `ddy`, `fwidth` and implicit-LOD `Sample`
 under per-pixel branches. Vulkan and Metal define these results per quad,
-and this directive keeps the same semantics.
+and this directive keeps the same semantics. `build_wgsl.py` adds it only
+when absent so compilers that emit it natively are never duplicated.
 
 Push constants lower to WGSL immediates (`var<immediate>`, set with
-`setImmediates`). A pipeline whose `push_const_bytes` exceeds the device's
+`setImmediates`) when the adapter reports a nonzero `maxImmediateSize`.
+A pipeline whose `push_const_bytes` exceeds the device's
 `maxImmediateSize` is refused with `HGFX_ERR_UNSUPPORTED`. The native
 limit is 128 bytes. Chrome 158 reports 64, which covers every current
-consumer pipeline (at most 40 bytes).
+consumer pipeline (at most 40 bytes). When `maxImmediateSize` is 0 or
+absent, `web/hgfx_webgpu.js` rewrites `var<immediate>` to a dynamic
+read-only storage buffer at `@group(1) @binding(0)` covering the full
+128-byte native limit.
 
 ## Bindings
 
@@ -70,7 +75,11 @@ These bindings replace the native 4096-entry descriptor arrays. WGSL has
 no arrays of resources, and Chrome exposes no bindless extension. A
 context can therefore hold at most eight live textures created with
 `HGFX_TEX_SAMPLED`. A ninth is refused with `HGFX_ERR_UNSUPPORTED`, and so
-is a sampled texture that is also depth or multisampled. Each
+is a sampled texture that is also depth or multisampled. When the adapter
+lacks `float32-filterable`, slots 6 and 7 (`bindings 9..10`) are declared
+`unfilterable-float` and `hgfx_s1` (nearest) is `non-filtering`, so up to
+two sampled `R32_FLOAT` textures (read with `textureLoad`) remain usable
+alongside filterable formats in slots 0..5. Each
 slot keeps its texture until the texture is destroyed. During a render
 pass, a placeholder texture fills the slot of any texture that pass writes
 as an attachment, so a pass cannot sample its own attachment.
@@ -104,9 +113,10 @@ LLVM 21 and checks that it matches the committed bytes. The released
 Hirsel compute clang has no WebAssembly backend, so the build uses a
 system LLVM.
 
-The adapter must expose `indirect-first-instance` and a nonzero
-`maxImmediateSize`. Without them `create` fails with
-`HGFX_ERR_UNSUPPORTED`. `HGFX_FLAG_HDR` is also refused with
+The adapter must expose `indirect-first-instance`; without it `create`
+fails with `HGFX_ERR_UNSUPPORTED`. When `maxImmediateSize` is 0 or
+absent, push constants fall back to a dynamic read-only storage buffer at
+`@group(1) @binding(0)`. `HGFX_FLAG_HDR` is refused with
 `HGFX_ERR_UNSUPPORTED`.
 
 ## Refusals
