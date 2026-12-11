@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.5.4",
+    version: "1.5.5",
     min_hirsel: "0.5.0",
     description: Some("Direct Metal 3 and Vulkan 1.3 GPU rendering, windowing, and raw input library."),
     topics: Some(["graphics", "vulkan", "metal", "windowing", "rendering"]),
@@ -29,7 +29,7 @@ pkg_v1.Package(
                     ArchiveFile(
                         target: "aarch64-apple-darwin",
                         file: "native/aarch64-apple-darwin/libhgfx.a",
-                        sha256: "c0638b175f4f5cee7713fad198d3aff0d4560348dca79d1ab7a15727ad0fed16",
+                        sha256: "133a378bdab5a977468afeccc0af38d30ec5399223db27498e2d2b5a1bd6240d",
                         system: Some([
                             "AppKit",
                             "CoreFoundation",

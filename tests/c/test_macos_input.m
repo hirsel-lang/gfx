@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
 
@@ -477,7 +478,53 @@ static void law_captured_synthesized(void) {
         fail("captured relative motion (5 x (7, -3)) did not arrive as pointer sample deltas");
     if (g_presses != 1 || g_releases != 1)
         fail("a captured left click did not arrive as one button press and one release sample");
+    struct timespec mono_ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &mono_ts) == 0) {
+        uint64_t now_ns = (uint64_t)mono_ts.tv_sec * 1000000000ull + (uint64_t)mono_ts.tv_nsec;
+        for (size_t i = 0; i < g_sample_count; ++i) {
+            HgfxPointerSample s = g_samples[i];
+            if (s.kind != HGFX_POINTER_MOTION && s.kind != HGFX_POINTER_BUTTON) continue;
+            uint64_t diff = s.time_ns > now_ns ? s.time_ns - now_ns : now_ns - s.time_ns;
+            if (diff > 30000000000ull)
+                fail("captured NSEvent pointer sample timestamp drifted from CLOCK_MONOTONIC");
+        }
+    }
     printf("captured: motion and a click arrived as captured pointer samples\n");
+}
+
+/* Clearing have_pos on unlock and focus changes guarantees a subsequent click at the exact same
+ * coordinates still delivers EVENT_MOUSE_POS before EVENT_MOUSE_BUTTON, and HgfxContentView
+ * supports first-mouse click-through and active-always hover tracking. */
+static void law_unlock_same_pos_and_tracking(NSWindow *win) {
+    NSView *view = [win contentView];
+    if (![view acceptsFirstMouse:nil])
+        fail("HgfxContentView must accept first mouse click-through");
+    int has_always_tracking = 0;
+    for (NSTrackingArea *area in [view trackingAreas]) {
+        NSTrackingAreaOptions opts = [area options];
+        if ((opts & NSTrackingMouseMoved) && (opts & NSTrackingActiveAlways))
+            has_always_tracking = 1;
+    }
+    if (!has_always_tracking)
+        fail("HgfxContentView missing NSTrackingArea with NSTrackingMouseMoved | NSTrackingActiveAlways");
+
+    g_want_x = 123;
+    g_want_y = 87;
+    CGPoint pt = global_point(win, g_want_x + 0.25, g_want_y + 0.25);
+    g_count = 0;
+    move_to(pt);
+    if (!pump(3.0, at_wanted_position)) fail("initial move to (123, 87) failed");
+
+    if (hgfx_set_cursor_locked(g_ctx, 1u) != HGFX_OK) fail("lock before unlock test");
+    pump(0.2, NULL);
+    if (hgfx_set_cursor_locked(g_ctx, 0u) != HGFX_OK) fail("unlock before same-pos click");
+    pump(0.2, NULL);
+
+    g_count = 0;
+    click_at(pt);
+    if (!pump(3.0, at_wanted_position))
+        fail("click at same coords (123, 87) after unlock did not re-emit EVENT_MOUSE_POS");
+    printf("unlock/tracking: first-mouse, active-always tracking, and same-pos click after unlock passed\n");
 }
 
 /* View > Enter Full Screen's key equivalent, as a user types it. */
@@ -643,6 +690,7 @@ int main(int argc, char **argv) {
         law_green_button(win);
         law_frame_after_fullscreen(win);
         law_captured_synthesized();
+        law_unlock_same_pos_and_tracking(win);
         law_ctrl_cmd_f();
         law_quit_is_close();
 

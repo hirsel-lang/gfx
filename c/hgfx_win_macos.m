@@ -45,6 +45,7 @@ struct HgfxWindow {
     id              mouse_disconnect_obs;
     dispatch_queue_t mouse_queue;
     GCMouse        *active_mouse;
+    _Atomic uint64_t gcmouse_last_ns;
     HgfxInputState *input;
 
     uint32_t pixel_w;
@@ -150,6 +151,7 @@ static void cocoa_pointer_boundary(HgfxWindow *w) {
 static void os_cursor_lock(HgfxWindow *w, int on) {
     if (w->os_locked == on) return;
     w->os_locked = on;
+    w->have_pos = 0;
     if (on) {
         NSRect f = [w->window frame];
         CGRect main_b = CGDisplayBounds(CGMainDisplayID());
@@ -176,6 +178,7 @@ static void hgfx_del_focus(id self, SEL selector, NSNotification *note) {
     if (!w) return;
     int key = selector == sel_registerName("windowDidBecomeKey:");
     w->pointer_focused = key;
+    w->have_pos = 0;
     if (w->input) {
         HgfxInputEvent ev = {0};
         ev.kind = HGFX_EVENT_FOCUS;
@@ -341,6 +344,11 @@ static BOOL hgfx_view_yes(id self, SEL _cmd) {
     return YES;
 }
 
+static BOOL hgfx_view_accepts_first_mouse(id self, SEL _cmd, NSEvent *ev) {
+    (void)self; (void)_cmd; (void)ev;
+    return YES;
+}
+
 static void push_text(HgfxWindow *w, NSString *str) {
     if (!w->input || !str) return;
     NSUInteger n = [str length];
@@ -464,6 +472,8 @@ static void ensure_view_class(void) {
     Class cls = objc_allocateClassPair([NSView class], "HgfxContentView", 0);
     if (!cls) return;
     class_addMethod(cls, sel_registerName("acceptsFirstResponder"), (IMP)hgfx_view_yes, "B@:");
+    class_addMethod(cls, sel_registerName("acceptsFirstMouse:"),
+                    (IMP)hgfx_view_accepts_first_mouse, "B@:@");
     class_addMethod(cls, sel_registerName("keyDown:"), (IMP)hgfx_view_key_down, "v@:@");
     class_addMethod(cls, sel_registerName("insertText:"), (IMP)hgfx_view_insert_text, "v@:@");
     class_addMethod(cls, sel_registerName("insertText:replacementRange:"),
@@ -550,34 +560,38 @@ static void ensure_delegate_class(void) {
 }
 
 static void set_gcmouse_button(GCControllerButtonInput *button, HgfxInputState *input,
-                               uint32_t code) {
+                               _Atomic uint64_t *last_ns, uint32_t code) {
     if (!input) {
         button.pressedChangedHandler = nil;
         return;
     }
     button.pressedChangedHandler = ^(GCControllerButtonInput *sender, float value, BOOL pressed) {
         (void)sender; (void)value;
+        uint64_t ns = hgfx_mono_ns();
+        if (last_ns) atomic_store_explicit(last_ns, ns, memory_order_release);
         hgfx_pointer_push(input, (HgfxPointerSample){ .kind = HGFX_POINTER_BUTTON,
-            .code = code, .value = pressed ? 1u : 0u, .time_ns = hgfx_mono_ns() },
+            .code = code, .value = pressed ? 1u : 0u, .time_ns = ns },
             HGFX_POINTER_FOCUSED | HGFX_POINTER_CAPTURED | HGFX_POINTER_RAW);
     };
 }
 
-static void gcmouse_buttons(GCMouseInput *mouse, HgfxInputState *input) {
-    set_gcmouse_button(mouse.leftButton, input, 0u);
-    set_gcmouse_button(mouse.rightButton, input, 1u);
-    set_gcmouse_button(mouse.middleButton, input, 2u);
+static void gcmouse_buttons(GCMouseInput *mouse, HgfxInputState *input,
+                            _Atomic uint64_t *last_ns) {
+    set_gcmouse_button(mouse.leftButton, input, last_ns, 0u);
+    set_gcmouse_button(mouse.rightButton, input, last_ns, 1u);
+    set_gcmouse_button(mouse.middleButton, input, last_ns, 2u);
     uint32_t code = 3u;
     for (GCControllerButtonInput *button in mouse.auxiliaryButtons)
-        set_gcmouse_button(button, input, code++);
+        set_gcmouse_button(button, input, last_ns, code++);
 }
 
 static void detach_gcmouse(HgfxWindow *w) {
     if (!w->active_mouse) return;
     GCMouseInput *mouse = w->active_mouse.mouseInput;
     mouse.mouseMovedHandler = nil;
-    gcmouse_buttons(mouse, NULL);
+    gcmouse_buttons(mouse, NULL, NULL);
     if (w->mouse_queue) dispatch_sync(w->mouse_queue, ^{});
+    atomic_store_explicit(&w->gcmouse_last_ns, 0u, memory_order_release);
     [w->active_mouse release];
     w->active_mouse = nil;
     cocoa_pointer_boundary(w);
@@ -590,6 +604,7 @@ static void attach_gcmouse(HgfxWindow *w, GCMouse *mouse) {
     w->active_mouse = [mouse retain];
     mouse.handlerQueue = w->mouse_queue;
     HgfxInputState *inp = w->input;
+    _Atomic uint64_t *last_ns = &w->gcmouse_last_ns;
     /* Raw unaccelerated deltas only (never GCMouseInput.scroll per PROSPECT §6 quirk #2) */
     mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput *mi, float dx, float dy) {
         (void)mi;
@@ -599,12 +614,13 @@ static void attach_gcmouse(HgfxWindow *w, GCMouse *mouse) {
         atomic_fetch_add_explicit(&inp->dx_fp16, adx, memory_order_acq_rel);
         atomic_fetch_add_explicit(&inp->dy_fp16, ady, memory_order_acq_rel);
         uint64_t ns = hgfx_mono_ns();
+        atomic_store_explicit(last_ns, ns, memory_order_release);
         atomic_store_explicit(&inp->last_event_ns, ns, memory_order_release);
         hgfx_pointer_push(inp, (HgfxPointerSample){ .kind = HGFX_POINTER_MOTION,
             .time_ns = ns, .dx_fp16 = adx, .dy_fp16 = ady },
             HGFX_POINTER_FOCUSED | HGFX_POINTER_CAPTURED | HGFX_POINTER_RAW);
     };
-    gcmouse_buttons(mouse.mouseInput, inp);
+    gcmouse_buttons(mouse.mouseInput, inp, last_ns);
     cocoa_pointer_boundary(w);
 }
 
@@ -743,8 +759,17 @@ HgfxWindow *hgfx_win_create(
         }
         w->view = [w->window contentView];
         [w->window makeFirstResponder:w->view];
-        /* Mouse-moved events, for HGFX_EVENT_MOUSE_POS and the deltas no GCMouse sees. */
+        /* Mouse-moved events, for HGFX_EVENT_MOUSE_POS and the deltas no GCMouse sees.
+         * NSTrackingActiveAlways delivers hover even while the window is non-key (e.g. when
+         * launched from Terminal before activation completes). */
         [w->window setAcceptsMouseMovedEvents:YES];
+        NSTrackingArea *tracking = [[NSTrackingArea alloc]
+            initWithRect:NSMakeRect(0.0, 0.0, 0.0, 0.0)
+                 options:(NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect)
+                   owner:w->view
+                userInfo:nil];
+        [w->view addTrackingArea:tracking];
+        [tracking release];
         [w->view setWantsLayer:YES];
         w->layer = [[CAMetalLayer alloc] init];
         w->layer.opaque = YES;
@@ -790,8 +815,14 @@ HgfxWindow *hgfx_win_create(
             }
         }] retain];
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [[NSRunningApplication currentApplication]
+            activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
+        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+        [w->window orderFrontRegardless];
         [w->window makeKeyAndOrderFront:nil];
-        [NSApp activate];
         win_sync_backing_size(w);
         return w;
     }
@@ -898,15 +929,40 @@ static void push_pointer_position(HgfxWindow *w, NSEvent *ev, int dragging, uint
     hgfx_input_push_event(w->input, &pos);
 }
 
-/* Whether the attached GCMouse also reports this AppKit mouse event. GCMouse reads the HID
- * device, so it never sees synthesized input (CGEventPost, Screen Sharing, remote and automation
- * tools), which carries its poster's process ID; the window server's own events carry 0. Relative
- * motion and buttons that GCMouse does not see come from the AppKit event instead, so each
- * movement is counted exactly once whether or not a GCMouse is attached. */
+/* Whether the attached GCMouse also reports this AppKit mouse event. GCMouse reads an external
+ * HID mouse, so it never sees synthesized input (CGEventPost, Screen Sharing, remote and
+ * automation tools — which carries its poster's process ID), non-mouse subtypes (touch/tablet),
+ * or Apple's built-in trackpad (which carries PID 0 like an external mouse, but never fires
+ * GCMouse handlers). Requiring recent GCMouse activity keeps the built-in trackpad live even
+ * when an external GCMouse is connected, while preventing double-counting during active GCMouse
+ * use. */
 static int gcmouse_sees(HgfxWindow *w, NSEvent *ev) {
     if (!w->active_mouse) return 0;
+    if ([ev subtype] != NSEventSubtypeMouseEvent) return 0;
     CGEventRef cg = [ev CGEvent];
-    return !cg || CGEventGetIntegerValueField(cg, kCGEventSourceUnixProcessID) == 0;
+    if (cg && CGEventGetIntegerValueField(cg, kCGEventSourceUnixProcessID) != 0) return 0;
+    uint64_t last_ns = atomic_load_explicit(&w->gcmouse_last_ns, memory_order_acquire);
+    if (last_ns == 0u) return 0;
+    uint64_t now = hgfx_mono_ns();
+    if (now > last_ns && (now - last_ns) > 250000000ull) return 0;
+    return 1;
+}
+
+/* Translate NSEvent.timestamp (mach_absolute_time / CLOCK_UPTIME_RAW seconds, which pauses
+ * across sleep) into hgfx_mono_ns() (CLOCK_MONOTONIC, continuous across sleep on Darwin)
+ * while preserving sub-frame inter-event spacing. */
+static uint64_t nsevent_mono_ns(NSEvent *ev) {
+    uint64_t now_mono = hgfx_mono_ns();
+    double ts_sec = [ev timestamp];
+    if (ts_sec <= 0.0) return now_mono;
+    struct timespec up_ts;
+    if (clock_gettime(CLOCK_UPTIME_RAW, &up_ts) != 0) return now_mono;
+    uint64_t now_up = (uint64_t)up_ts.tv_sec * 1000000000ull + (uint64_t)up_ts.tv_nsec;
+    uint64_t ev_up = (uint64_t)(ts_sec * 1e9);
+    if (ev_up > now_up) return now_mono;
+    uint64_t age = now_up - ev_up;
+    if (age > 5000000000ull || age > now_mono) return now_mono;
+    return now_mono - age;
 }
 
 int32_t hgfx_win_poll(HgfxWindow *w) {
@@ -963,7 +1019,7 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                          * and disassociated); the lock holds only while the window is key. */
                         if (w->os_locked || [ev window] == w->window)
                             hgfx_pointer_push(w->input, (HgfxPointerSample){
-                                .kind = HGFX_POINTER_MOTION, .time_ns = (uint64_t)(ev.timestamp * 1e9),
+                                .kind = HGFX_POINTER_MOTION, .time_ns = nsevent_mono_ns(ev),
                                 .dx_fp16 = adx, .dy_fp16 = ady,
                             }, HGFX_POINTER_FOCUSED);
                     }
@@ -982,8 +1038,9 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                 {
                     int down = (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
                                 t == NSEventTypeOtherMouseDown);
-                    /* A press lands where it happened, even with no move since the last one. */
-                    if (down) push_pointer_position(w, ev, 0, tms);
+                    /* A press or release lands where it happened, even with no move since the
+                     * last one (e.g. right after unlock or focus return). */
+                    push_pointer_position(w, ev, 0, tms);
                     uint32_t btn = (uint32_t)[ev buttonNumber];
                     uint64_t bit = (btn < 8u) ? (1ull << btn) : 0ull;
                     if (bit) {
@@ -996,10 +1053,11 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                     ie.value = down ? 1u : 0u;
                     ie.time_ms = tms;
                     hgfx_input_push_event(w->input, &ie);
-                    if ((!w->os_locked || !gcmouse_sees(w, ev)) && [ev window] == w->window)
+                    if ((!w->os_locked || !gcmouse_sees(w, ev)) &&
+                        (w->os_locked || [ev window] == w->window))
                         hgfx_pointer_push(w->input, (HgfxPointerSample){
                             .kind = HGFX_POINTER_BUTTON, .code = btn, .value = down ? 1u : 0u,
-                            .time_ns = (uint64_t)(ev.timestamp * 1e9),
+                            .time_ns = nsevent_mono_ns(ev),
                         }, HGFX_POINTER_FOCUSED);
                 }
             }
