@@ -1,3 +1,5 @@
+//! Foreign C ABI declarations for the libhgfx native GPU and windowing symbols.
+
 // Foreign declarations for all 36 `hgfx_*` symbols (c/hgfx.h).
 // The manifest pins this interface to the process's initial thread.
 // --- 1. Lifecycle & Windowing ---

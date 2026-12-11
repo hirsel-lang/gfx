@@ -1,3 +1,5 @@
+//! In-engine empty-queue frame pacer for low-latency presentation.
+
 // In-engine empty-queue frame pacer (matches c/hgfx_pacer.h).
 // Refresh period and safety margin are caller-configured.
 pub type Pacer {

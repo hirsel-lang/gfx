@@ -1,3 +1,5 @@
+//! Direct Metal 3 and Vulkan 1.3 GPU device, windowing, display, and raw input API.
+
 // Public types, constants, resource wrappers, and buffer decoders for hirsel.ai/gfx.
 // Generic direct Metal 3 and Vulkan 1.3 GPU, windowing, and raw input library.
 pub opaque type Gfx {}

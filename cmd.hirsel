@@ -1,3 +1,5 @@
+//! Single-loan binary GPU command stream encoder and decoder.
+
 // Single-loan binary command stream encoder and decoder (matches c/hgfx_cmd.h byte-for-byte).
 //
 // Wire format:

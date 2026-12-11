@@ -1,7 +1,9 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.5.3",
+    version: "1.5.4",
     min_hirsel: "0.5.0",
+    description: Some("Direct Metal 3 and Vulkan 1.3 GPU rendering, windowing, and raw input library."),
+    topics: Some(["graphics", "vulkan", "metal", "windowing", "rendering"]),
     charge: ChargeV1,
     sources: [
         ("gfx.hirsel", "gfx"),

@@ -1,3 +1,5 @@
+//! Packed GPU voxel and instanced mesh geometry helpers.
+
 // Packed GPU geometry helpers matching shaders/common.slang (docs/layouts.md).
 pub type Quad8 {
     word0: u32,
