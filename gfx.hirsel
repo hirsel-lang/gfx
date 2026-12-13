@@ -525,6 +525,11 @@ pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] 
     ))
 }
 
+/// Reports whether the native graphics interface runs on the process's initial OS thread.
+pub fn is_initial_thread(f: Foreign[Gfx]) -> bool waits {
+    native.is_initial_thread(f) != 0
+}
+
 pub fn create(
     f: Foreign[Gfx],
     width: u32,
@@ -538,7 +543,21 @@ pub fn create(
     let mouse_words: List[i64] = [0, 0, 0, 0, 0, 0]
     let timing_words: List[u64] = [0, 0, 0, 0, 0, 0, 0]
     match native.create(f, width, height, flags, title_bytes, pso_cache) {
-        None => Error(error_for_code(ERR_UNSUPPORTED)),
+        None => {
+            let mut err_buf: Bytes = list.with_capacity(256)
+            list.fill(mut err_buf, 256, 0)
+            let n = native.last_create_error(f, mut err_buf)
+            if n > 0 {
+                let count: u64 = int.narrow(n)
+                list.truncate(mut err_buf, count)
+                match string.from_utf8(take err_buf) {
+                    Ok(take msg) => Error(GfxError(code: ERR_UNSUPPORTED, message: take msg)),
+                    Error(_) => Error(error_for_code(ERR_UNSUPPORTED)),
+                }
+            } else {
+                Error(error_for_code(ERR_UNSUPPORTED))
+            }
+        },
         Some(
             p,
         ) => match Context(

@@ -297,3 +297,28 @@ fn headless_clipboard_text(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] wait
     assert(list.compare_bytes(roomy, ok) == Equal)
     Ok(())
 }
+
+@test
+fn initial_thread_query(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    assert(gpu.is_initial_thread(f))
+    let empty: Bytes = list.new()
+    let _ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", empty)?
+    assert(gpu.is_initial_thread(f))
+    Ok(())
+}
+
+@test
+fn missing_wayland_display_error_message(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    match gpu.create(f, 32, 32, 0, "", empty) {
+        Ok(_) => Ok(()),
+        Error(err) => {
+            assert(err.code == gpu.ERR_UNSUPPORTED)
+            assert(
+                err.message
+                    == "gfx: cannot connect to Wayland display (WAYLAND_DISPLAY is unset or unreachable)",
+            )
+            Ok(())
+        },
+    }
+}

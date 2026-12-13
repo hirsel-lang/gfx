@@ -29,7 +29,7 @@ pkg_v1.Package(
                     ArchiveFile(
                         target: "aarch64-apple-darwin",
                         file: "native/aarch64-apple-darwin/libhgfx.a",
-                        sha256: "133a378bdab5a977468afeccc0af38d30ec5399223db27498e2d2b5a1bd6240d",
+                        sha256: "34df15c757e7c327ea3fcb92e08ba2e0bdd01654f54f55d85c76a3ce6523738e",
                         system: Some([
                             "AppKit",
                             "CoreFoundation",
@@ -44,7 +44,7 @@ pkg_v1.Package(
                     ArchiveFile(
                         target: "x86_64-unknown-linux-gnu",
                         file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
-                        sha256: "0e1d4ba8b6ec88e315e44bb0ebc4cde4971f2d2e748ffd91f85b4bb5359a01db",
+                        sha256: "bc9bd1780af4bc231da2eb4221096341a730fef9e66b6c9ac2c30f95f3fa3915",
                         system: Some(["vulkan", "wayland-client", "xkbcommon"]),
                     ),
                 ],

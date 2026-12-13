@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 36 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
+ * Exactly 38 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
  * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -211,6 +211,8 @@ enum {
 };
 
 /* --- 1. Lifecycle & Windowing (OS Thread 0 / L2 pinned) --- */
+uint32_t hgfx_is_initial_thread(void);
+int32_t  hgfx_last_create_error(uint8_t *out, uint64_t out_len);
 void *hgfx_create(
     uint32_t width, uint32_t height, uint32_t flags,
     const uint8_t *title_utf8, uint64_t title_len,

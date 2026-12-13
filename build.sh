@@ -62,9 +62,11 @@ if [ "$OS" = "Linux" ]; then
         objs+=("$OUT_DIR/obj/${base}.o")
     done
 
-    # Relocatable link + keep only the exact 36 public hgfx_* symbols (FFI-3)
+    # Relocatable link + keep only the exact 38 public hgfx_* symbols (FFI-3)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports_elf.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
+hgfx_is_initial_thread
+hgfx_last_create_error
 hgfx_create
 hgfx_destroy
 hgfx_set_present_mode
@@ -118,8 +120,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 36 ]; then
-        echo "FFI-3 VIOLATION: expected 36 hgfx_* exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 38 ]; then
+        echo "FFI-3 VIOLATION: expected 38 hgfx_* exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi
@@ -169,6 +171,8 @@ elif [ "$OS" = "Darwin" ]; then
     # Build export list for the Metal and Cocoa objects (Mach-O leading underscore)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
+_hgfx_is_initial_thread
+_hgfx_last_create_error
 _hgfx_create
 _hgfx_destroy
 _hgfx_set_present_mode
@@ -227,8 +231,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 36 ]; then
-        echo "FFI-3 VIOLATION: expected 36 _hgfx_ exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 38 ]; then
+        echo "FFI-3 VIOLATION: expected 38 _hgfx_ exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi

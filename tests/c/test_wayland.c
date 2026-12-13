@@ -432,7 +432,58 @@ static void test_session(int fractional) {
     close(control[1]);
 }
 
+static void *worker_thread_check(void *arg) {
+    uint32_t *out = arg;
+    *out = hgfx_is_initial_thread();
+    return NULL;
+}
+
+static void test_initial_thread_and_missing_display(void) {
+    assert(hgfx_is_initial_thread() == 1u);
+    uint32_t worker_is_initial = 1u;
+    pthread_t worker;
+    assert(pthread_create(&worker, NULL, worker_thread_check, &worker_is_initial) == 0);
+    assert(pthread_join(worker, NULL) == 0);
+    assert(worker_is_initial == 0u);
+
+    assert(unsetenv("WAYLAND_SOCKET") == 0);
+    assert(unsetenv("WAYLAND_DISPLAY") == 0);
+    hgfx_clear_create_error();
+    HgfxInputState input = {0};
+    assert(hgfx_win_create(320, 180, NULL, &input) == NULL);
+    uint8_t msg[256] = {0};
+    int32_t n = hgfx_last_create_error(msg, sizeof(msg) - 1u);
+    assert(n > 0);
+    msg[n] = '\0';
+    assert(strstr((const char *)msg, "WAYLAND_DISPLAY") != NULL);
+
+    /* Compositor without wl_compositor/xdg_wm_base reports missing globals. */
+    int wire[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, wire) == 0);
+    struct wl_display *empty_dpy = wl_display_create();
+    assert(empty_dpy && wl_client_create(empty_dpy, wire[1]));
+    pthread_t server;
+    assert(pthread_create(&server, NULL, run_compositor, empty_dpy) == 0);
+    char socket_env[24];
+    snprintf(socket_env, sizeof(socket_env), "%d", wire[0]);
+    assert(setenv("WAYLAND_SOCKET", socket_env, 1) == 0);
+    hgfx_clear_create_error();
+    assert(hgfx_win_create(320, 180, NULL, &input) == NULL);
+    memset(msg, 0, sizeof(msg));
+    n = hgfx_last_create_error(msg, sizeof(msg) - 1u);
+    assert(n > 0);
+    msg[n] = '\0';
+    assert(strstr((const char *)msg, "wl_compositor") != NULL);
+    assert(strstr((const char *)msg, "xdg_wm_base") != NULL);
+    wl_display_terminate(empty_dpy);
+    assert(pthread_join(server, NULL) == 0);
+    wl_display_destroy_clients(empty_dpy);
+    wl_display_destroy(empty_dpy);
+    assert(unsetenv("WAYLAND_SOCKET") == 0);
+}
+
 int main(void) {
+    test_initial_thread_and_missing_display();
     test_session(0);
     test_session(1);
     puts("Wayland cursor, pointer enter, and output scaling passed");

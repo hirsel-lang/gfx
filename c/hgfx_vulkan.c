@@ -624,6 +624,7 @@ void *hgfx_create(
     const uint8_t *title_utf8, uint64_t title_len,
     const uint8_t *pso_cache_ptr, uint64_t pso_cache_len)
 {
+    hgfx_clear_create_error();
     HgfxContext *ctx = (HgfxContext *)calloc(1, sizeof(HgfxContext));
     if (!ctx) return NULL;
     atomic_init(&ctx->refcount, 1u);

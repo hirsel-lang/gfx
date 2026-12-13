@@ -9,8 +9,45 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+
+static char g_last_create_error[256];
+static uint32_t g_last_create_error_len = 0u;
+
+void hgfx_clear_create_error(void) {
+    g_last_create_error[0] = '\0';
+    g_last_create_error_len = 0u;
+}
+
+void hgfx_set_create_error(const char *msg) {
+    if (!msg || !msg[0]) {
+        hgfx_clear_create_error();
+        return;
+    }
+    size_t n = strlen(msg);
+    if (n >= sizeof(g_last_create_error)) n = sizeof(g_last_create_error) - 1u;
+    memcpy(g_last_create_error, msg, n);
+    g_last_create_error[n] = '\0';
+    g_last_create_error_len = (uint32_t)n;
+}
+
+int32_t hgfx_last_create_error(uint8_t *out, uint64_t out_len) {
+    if (!out || out_len == 0u || g_last_create_error_len == 0u) return 0;
+    uint64_t n = g_last_create_error_len;
+    if (n > out_len) n = out_len;
+    memcpy(out, g_last_create_error, (size_t)n);
+    return (int32_t)n;
+}
+
+uint32_t hgfx_is_initial_thread(void) {
+#if defined(__linux__)
+    return syscall(SYS_gettid) == syscall(SYS_getpid) ? 1u : 0u;
+#else
+    return 0u;
+#endif
+}
 
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -1090,6 +1127,8 @@ HgfxWindow *hgfx_win_create(
 {
     struct wl_display *dpy = wl_display_connect(NULL);
     if (!dpy) {
+        hgfx_set_create_error(
+            "gfx: cannot connect to Wayland display (WAYLAND_DISPLAY is unset or unreachable)");
         return NULL;
     }
 
@@ -1112,6 +1151,16 @@ HgfxWindow *hgfx_win_create(
     wl_display_roundtrip(dpy); /* deliver seat capabilities */
 
     if (!w->compositor || !w->xdg_wm_base) {
+        if (!w->compositor && !w->xdg_wm_base) {
+            hgfx_set_create_error(
+                "gfx: Wayland compositor is missing required globals (wl_compositor, xdg_wm_base)");
+        } else if (!w->compositor) {
+            hgfx_set_create_error(
+                "gfx: Wayland compositor is missing required global (wl_compositor)");
+        } else {
+            hgfx_set_create_error(
+                "gfx: Wayland compositor is missing required global (xdg_wm_base)");
+        }
         hgfx_win_destroy(w);
         return NULL;
     }

@@ -1,8 +1,14 @@
 //! Foreign C ABI declarations for the libhgfx native GPU and windowing symbols.
 
-// Foreign declarations for all 36 `hgfx_*` symbols (c/hgfx.h).
+// Foreign declarations for all 38 `hgfx_*` symbols (c/hgfx.h).
 // The manifest pins this interface to the process's initial thread.
 // --- 1. Lifecycle & Windowing ---
+/// Returns 1 when called on the process's initial OS thread, 0 otherwise.
+pub fn is_initial_thread(f: Foreign[gfx.Gfx]) -> u32 waits
+
+/// Copies the last context-creation error message (UTF-8) into `out` and returns its byte length.
+pub fn last_create_error(f: Foreign[gfx.Gfx], mut out: Bytes) -> i32 waits
+
 pub fn create(
     f: Foreign[gfx.Gfx],
     width: u32,

@@ -30,6 +30,7 @@
 #import <objc/runtime.h>
 #include <dispatch/dispatch.h>
 #include <os/lock.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1377,4 +1378,40 @@ int hgfx_win_macos_is_occluded(HgfxWindow *w) {
 
 int hgfx_win_macos_in_live_resize(HgfxWindow *w) {
     return w ? w->in_live_resize : 0;
+}
+
+static char g_last_create_error[256];
+static uint32_t g_last_create_error_len = 0u;
+
+void hgfx_clear_create_error(void) {
+    g_last_create_error[0] = '\0';
+    g_last_create_error_len = 0u;
+}
+
+void hgfx_set_create_error(const char *msg) {
+    if (!msg || !msg[0]) {
+        hgfx_clear_create_error();
+        return;
+    }
+    size_t n = strlen(msg);
+    if (n >= sizeof(g_last_create_error)) n = sizeof(g_last_create_error) - 1u;
+    memcpy(g_last_create_error, msg, n);
+    g_last_create_error[n] = '\0';
+    g_last_create_error_len = (uint32_t)n;
+}
+
+int32_t hgfx_last_create_error(uint8_t *out, uint64_t out_len) {
+    if (!out || out_len == 0u || g_last_create_error_len == 0u) return 0;
+    uint64_t n = g_last_create_error_len;
+    if (n > out_len) n = out_len;
+    memcpy(out, g_last_create_error, (size_t)n);
+    return (int32_t)n;
+}
+
+uint32_t hgfx_is_initial_thread(void) {
+#if defined(__APPLE__)
+    return pthread_main_np() != 0 ? 1u : 0u;
+#else
+    return 0u;
+#endif
 }

@@ -206,6 +206,7 @@ void *hgfx_create(
     const uint8_t *pso_cache_ptr, uint64_t pso_cache_len)
 {
     (void)pso_cache_ptr; (void)pso_cache_len;
+    hgfx_clear_create_error();
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return NULL;

@@ -188,6 +188,8 @@ int32_t  hgfx_display_place(HgfxWindow *win, HgfxInputState *input, uint32_t kin
 HgfxWindow *hgfx_win_create(
     uint32_t width, uint32_t height,
     const char *title_utf8, HgfxInputState *input);
+void     hgfx_clear_create_error(void);
+void     hgfx_set_create_error(const char *msg);
 void     hgfx_win_destroy(HgfxWindow *win);
 int32_t  hgfx_win_poll(HgfxWindow *win);
 /* Lists the displays into a malloc'd array the caller frees; returns the count or an error. */
