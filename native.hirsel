@@ -83,6 +83,12 @@ pub fn get_surface_info(
     mut out_u32: List[u32],
 ) -> i32 waits
 
+pub fn present_counts(
+    f: Foreign[gfx.Gfx],
+    ctx: foreign.Ptr[gfx.ContextHandle],
+    mut counts: List[u64],
+) -> i32 waits
+
 pub fn validation_counts(
     f: Foreign[gfx.Gfx],
     ctx: foreign.Ptr[gfx.ContextHandle],

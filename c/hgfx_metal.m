@@ -77,6 +77,7 @@ struct HgfxContext {
     HgfxWindow          *window;
     CAMetalLayer        *layer;
     id<CAMetalDrawable>  current_drawable;
+    uint64_t             presents_queued;
     dispatch_queue_t    drawable_queue;
     dispatch_semaphore_t drawable_ready;
     id<CAMetalDrawable>  staged_drawable;
@@ -1361,6 +1362,7 @@ int32_t hgfx_frame_latch_and_submit(
                 [ctx->current_cmd presentDrawable:ctx->current_drawable];
                 [ctx->current_cmd commit];
             }
+            ctx->presents_queued++;
             [ctx->current_drawable release];
             ctx->current_drawable = nil;
         } else {
@@ -1373,6 +1375,14 @@ int32_t hgfx_frame_latch_and_submit(
         ctx->frame_encoded = 0;
         return HGFX_OK;
     }
+}
+
+int32_t hgfx_present_counts(void *ctx_handle, uint64_t *out, uint64_t out_len) {
+    HgfxContext *ctx = ctx_handle;
+    if (!ctx || !out || out_len < 2u) return HGFX_ERR_INVALID_ARG;
+    out[0] = ctx->presents_queued;
+    out[1] = 0;
+    return HGFX_OK;
 }
 
 int32_t hgfx_wait_idle(void *ctx_handle) {

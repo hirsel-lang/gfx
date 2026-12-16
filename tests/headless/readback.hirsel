@@ -29,6 +29,8 @@ fn headless_frame_readback(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] wait
     assert_invalid(gpu.frame_latch_and_submit(mut ctx, src, 18446744073709551615, latch))
     gpu.frame_latch_and_submit(mut ctx, src, 8, latch)?
     gpu.wait_idle(mut ctx)?
+    let counts = gpu.present_counts(ctx)?
+    assert(counts.queued == 0 && counts.rejected == 0)
     list.clear(mut readback)
     list.fill(mut readback, 24, 0)
     gpu.download_u8(mut ctx, dst, 0, mut readback)?

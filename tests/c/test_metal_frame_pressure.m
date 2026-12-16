@@ -9,6 +9,12 @@ static void metal_submit(HgfxContext *ctx) {
     assert(!ctx->frame_active && !ctx->current_drawable);
 }
 
+static void expect_presents(HgfxContext *ctx, uint64_t queued) {
+    uint64_t counts[2] = {UINT64_MAX, UINT64_MAX};
+    assert(hgfx_present_counts(ctx, counts, 2) == HGFX_OK);
+    assert(counts[0] == queued && counts[1] == 0);
+}
+
 static void expect_busy(HgfxContext *ctx) {
     uint64_t timing[7] = {UINT64_MAX};
     uint64_t frame_id = ctx->pacer.frame_id;
@@ -67,6 +73,7 @@ int main(void) {
         [gate setSignaledValue:1];
         assert(recover(headless) == HGFX_OK);
         metal_submit(headless);
+        expect_presents(headless, 0);
         hgfx_destroy(headless);
         [gate release];
         puts("Metal command completion withheld and slot recovered");
@@ -87,9 +94,11 @@ int main(void) {
         expect_busy(windowed);
         pump_key(windowed);
         expect_busy(windowed);
+        expect_presents(windowed, 1);
         dispatch_semaphore_signal(acquire_gate);
         assert(recover(windowed) == HGFX_OK);
         metal_submit(windowed);
+        expect_presents(windowed, 2);
         hgfx_destroy(windowed);
         dispatch_release(acquire_gate);
         puts("Metal acquisition queue withheld, Cocoa input pumped, and real drawable recovered");

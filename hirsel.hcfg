@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.5.6",
+    version: "1.6.0",
     min_hirsel: "0.5.0",
     description: Some("Direct Metal 3 and Vulkan 1.3 GPU rendering, windowing, and raw input library."),
     topics: Some(["graphics", "vulkan", "metal", "windowing", "rendering"]),
@@ -29,7 +29,7 @@ pkg_v1.Package(
                     ArchiveFile(
                         target: "aarch64-apple-darwin",
                         file: "native/aarch64-apple-darwin/libhgfx.a",
-                        sha256: "34df15c757e7c327ea3fcb92e08ba2e0bdd01654f54f55d85c76a3ce6523738e",
+                        sha256: "41dcc92123121f43232a3d4d51c3d6a52f15ee8c400b33e40b64ea4c29aea3ee",
                         system: Some([
                             "AppKit",
                             "CoreFoundation",
@@ -44,7 +44,7 @@ pkg_v1.Package(
                     ArchiveFile(
                         target: "x86_64-unknown-linux-gnu",
                         file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
-                        sha256: "bc9bd1780af4bc231da2eb4221096341a730fef9e66b6c9ac2c30f95f3fa3915",
+                        sha256: "85c8dcf45d4d6789e660db86ab6e1a367fbbd79765e7e9ff6542cd3c1983f700",
                         system: Some(["vulkan", "wayland-client", "xkbcommon"]),
                     ),
                 ],

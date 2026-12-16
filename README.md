@@ -3,7 +3,7 @@
 Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux `x86_64`/`aarch64`) GPU, windowing, and raw input library for Hirsel.
 
 - **Zero SDL3 / SDL_gpu**, **zero `dlopen`/`dlsym`**, **zero runtime shader compilers**, **zero callbacks into Hirsel (FFI-1)**, and **zero `CAMetalDisplayLink`**.
-- **Exact 36 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
+- **Exact 39 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
 - **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 18 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, face-aligned instanced SDF decals (`HGFX_OP_DRAW_SDF_DECALS`), timestamps, and texture readback. Every packet, vertex, instance and push-constant layout shared by Hirsel, C and the shaders is in [`docs/layouts.md`](docs/layouts.md).
 - **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, instanced face-aligned SDF decals with slope-scaled depth bias over memoryless depth (caller-supplied single-channel SDF atlas; zero shipped glyphs or icons), and buffer capacities.
 - **Pipelines**: paged voxel forward (caller `voxel_size` and RGBA8 material palette), hirsel.ai/ui_im immediate-mode UI (24-byte vertex with per-vertex mode flags), instanced SDF decals, and an instanced static-mesh pipeline (per-instance affine transform and color, flat face normals; `cmd.draw_mesh_instances`).
@@ -43,6 +43,15 @@ Use `gfx.frame_begin` to acquire a frame. A `Ready(timing)` result allows
 `gfx.frame_encode` and `gfx.frame_latch_and_submit`. After `Occluded` or
 `Resized`, wait or refresh surface information and begin again. An empty
 camera list submits without changing the view uniform.
+
+Since 1.6.0, `gfx.present_counts(ctx)` returns cumulative `queued` and
+`rejected` counts for that context. The C call `hgfx_present_counts` writes
+them in that order as two uint64_t values. Both start at zero and wrap
+modulo 2^64. Queued counts Metal drawable presents and Vulkan success or
+suboptimal results. It does not guarantee display. Rejected counts only
+Vulkan out-of-date presents. Both suboptimal and out-of-date presents
+still return a successful submit and request swapchain recreation.
+Acquisition, headless frames and submissions without an image count neither.
 
 The context allocates its scratch lists in `gfx.create`. Pass `mut ctx` to
 `gfx.get_surface_info`, `gfx.poll_input`, `gfx.drain_raw_mouse`, and

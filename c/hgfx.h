@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 38 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
+ * Exactly 39 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
  * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -242,6 +242,9 @@ int32_t  hgfx_get_clipboard_text(void *ctx, uint8_t *out, uint64_t out_len,
 int32_t  hgfx_set_cursor_locked(void *ctx, uint32_t locked);
 int32_t  hgfx_get_surface_info(void *ctx, uint32_t *out_u32, uint64_t out_len);
 /* out_u32: [pixel_w, pixel_h, scale_x120, refresh_mhz, backend_id(1=Metal,2=Vk,3=WebGPU), caps_bits] */
+
+/* Cumulative [queued, rejected] presents for this context. No writes on failure. */
+int32_t hgfx_present_counts(void *ctx, uint64_t *out, uint64_t out_len);
 
 /* Read four u64s: errors, warnings, info, info_enabled (0 or 1).
  * Counters are independent cumulative reads modulo 2^64 from messenger creation

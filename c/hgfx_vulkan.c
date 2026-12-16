@@ -235,6 +235,8 @@ struct HgfxContext {
     VkSemaphore      present_sems[HGFX_MAX_SWAPCHAIN_IMAGES]; /* per swapchain image (Niagara rule) */
     uint32_t         acquired_image_idx;
     int              has_acquired_image;
+    uint64_t         presents_queued;
+    uint64_t         presents_rejected;
     int              swapchain_needs_recreate;
     int              swapchain_pending_resize;
 
@@ -2900,6 +2902,8 @@ int32_t hgfx_frame_latch_and_submit(
         pi.pImageIndices      = &ctx->acquired_image_idx;
 
         VkResult pr = ctx->fn.vkQueuePresentKHR(ctx->queue, &pi);
+        if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) ctx->presents_queued++;
+        if (pr == VK_ERROR_OUT_OF_DATE_KHR) ctx->presents_rejected++;
         if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
             ctx->swapchain_needs_recreate = 1;
         } else if (pr != VK_SUCCESS) {
@@ -2911,6 +2915,14 @@ int32_t hgfx_frame_latch_and_submit(
     ctx->frame_active  = 0;
     ctx->frame_encoded = 0;
     return rc;
+}
+
+int32_t hgfx_present_counts(void *ctx_handle, uint64_t *out, uint64_t out_len) {
+    HgfxContext *ctx = ctx_handle;
+    if (!ctx || !out || out_len < 2u) return HGFX_ERR_INVALID_ARG;
+    out[0] = ctx->presents_queued;
+    out[1] = ctx->presents_rejected;
+    return HGFX_OK;
 }
 
 int32_t hgfx_wait_idle(void *ctx_handle) {

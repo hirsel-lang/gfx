@@ -344,6 +344,11 @@ pub type PointerSample {
     dy_fp16: i64,
 }
 
+pub type PresentCounts {
+    queued: u64,
+    rejected: u64,
+}
+
 /// Cumulative counts of messages delivered to the context's Vulkan debug messenger.
 pub type ValidationCounts {
     errors: u64,
@@ -574,6 +579,14 @@ pub fn create(
             },
         },
     }
+}
+
+/// Counts queued presents and Vulkan out-of-date rejections since context creation.
+/// A queued image may still be dropped before display.
+pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
+    let mut counts: List[u64] = [0, 0]
+    status(native.present_counts(ctx.f, ctx.p, mut counts))?
+    Ok(PresentCounts(queued: counts[0], rejected: counts[1]))
 }
 
 /// Read independent, non-resetting counters from the live context. Returns `ERR_UNSUPPORTED`

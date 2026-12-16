@@ -62,7 +62,7 @@ if [ "$OS" = "Linux" ]; then
         objs+=("$OUT_DIR/obj/${base}.o")
     done
 
-    # Relocatable link + keep only the exact 38 public hgfx_* symbols (FFI-3)
+    # Relocatable link + keep only the exact 39 public hgfx_* symbols (FFI-3)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports_elf.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 hgfx_is_initial_thread
@@ -77,6 +77,7 @@ hgfx_set_clipboard_text
 hgfx_get_clipboard_text
 hgfx_set_cursor_locked
 hgfx_get_surface_info
+hgfx_present_counts
 hgfx_validation_counts
 hgfx_poll_input
 hgfx_poll_pointer_samples
@@ -120,8 +121,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 38 ]; then
-        echo "FFI-3 VIOLATION: expected 38 hgfx_* exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 39 ]; then
+        echo "FFI-3 VIOLATION: expected 39 hgfx_* exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi
@@ -183,6 +184,7 @@ _hgfx_set_clipboard_text
 _hgfx_get_clipboard_text
 _hgfx_set_cursor_locked
 _hgfx_get_surface_info
+_hgfx_present_counts
 _hgfx_poll_input
 _hgfx_poll_pointer_samples
 _hgfx_drain_raw_mouse
@@ -231,8 +233,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 38 ]; then
-        echo "FFI-3 VIOLATION: expected 38 _hgfx_ exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 39 ]; then
+        echo "FFI-3 VIOLATION: expected 39 _hgfx_ exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi

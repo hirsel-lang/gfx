@@ -26,6 +26,75 @@ static void submit(HgfxContext *ctx) {
     assert(hgfx_wait_idle(ctx) == HGFX_OK);
 }
 
+static void expect_presents(HgfxContext *ctx, uint64_t queued, uint64_t rejected) {
+    uint64_t counts[2] = {UINT64_MAX, UINT64_MAX};
+    assert(hgfx_present_counts(ctx, counts, 2) == HGFX_OK);
+    assert(counts[0] == queued && counts[1] == rejected);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL stale_acquire(
+    VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore,
+    VkFence fence, uint32_t *index) {
+    return VK_ERROR_OUT_OF_DATE_KHR;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL stale_present(VkQueue queue, const VkPresentInfoKHR *info) {
+    return VK_ERROR_OUT_OF_DATE_KHR;
+}
+
+static PFN_vkQueuePresentKHR present;
+
+static VKAPI_ATTR VkResult VKAPI_CALL suboptimal_present(VkQueue queue, const VkPresentInfoKHR *info) {
+    assert(present(queue, info) == VK_SUCCESS);
+    return VK_SUBOPTIMAL_KHR;
+}
+
+static void check_presents(HgfxContext *ctx) {
+    uint64_t short_out = UINT64_MAX;
+    assert(hgfx_present_counts(ctx, &short_out, 1) == HGFX_ERR_INVALID_ARG);
+    assert(short_out == UINT64_MAX);
+    assert(hgfx_present_counts(ctx, NULL, 2) == HGFX_ERR_INVALID_ARG);
+    assert(hgfx_present_counts(NULL, &short_out, 2) == HGFX_ERR_INVALID_ARG);
+
+    PFN_vkAcquireNextImageKHR acquire = ctx->fn.vkAcquireNextImageKHR;
+    ctx->fn.vkAcquireNextImageKHR = stale_acquire;
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_STATUS_RESIZED);
+    assert(!ctx->frame_active && !ctx->has_acquired_image);
+    ctx->fn.vkAcquireNextImageKHR = acquire;
+    expect_presents(ctx, 0, 0);
+
+    present = ctx->fn.vkQueuePresentKHR;
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
+    expect_presents(ctx, 0, 0);
+    ctx->fn.vkQueuePresentKHR = stale_present;
+    submit(ctx);
+    expect_presents(ctx, 0, 1);
+    assert(ctx->swapchain_needs_recreate);
+    assert(hgfx_try_frame_begin(ctx, NULL, 0) == HGFX_STATUS_RECREATE);
+
+    ctx->fn.vkQueuePresentKHR = present;
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
+    assert(!ctx->swapchain_needs_recreate);
+    expect_presents(ctx, 0, 1);
+    submit(ctx);
+    expect_presents(ctx, 1, 1);
+
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
+    ctx->fn.vkQueuePresentKHR = suboptimal_present;
+    submit(ctx);
+    ctx->fn.vkQueuePresentKHR = present;
+    expect_presents(ctx, 2, 1);
+    assert(hgfx_try_frame_begin(ctx, NULL, 0) == HGFX_STATUS_RECREATE);
+
+    HgfxContext *headless = hgfx_create(32, 32, HGFX_FLAG_HEADLESS, NULL, 0, NULL, 0);
+    assert(headless && hgfx_frame_begin(headless, NULL, 0) == HGFX_OK);
+    assert(!headless->has_acquired_image);
+    submit(headless);
+    expect_presents(headless, 0, 0);
+    assert(hgfx_destroy(headless) == HGFX_OK);
+    expect_presents(ctx, 2, 1);
+}
+
 static void expect_busy(HgfxContext *ctx) {
     uint64_t timing[7] = {UINT64_MAX};
     uint64_t frame_id = ctx->pacer.frame_id;
@@ -61,8 +130,11 @@ int main(void) {
 
     HgfxContext *ctx = hgfx_create(64, 64, HGFX_FLAG_VALIDATION, NULL, 0, NULL, 0);
     assert(ctx && ctx->window && ctx->swapchain);
+    check_presents(ctx);
     assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
     submit(ctx);
+
+    expect_presents(ctx, 3, 1);
 
     /* Withhold completion of the next slot with a real queued GPU wait. */
     VkSemaphore gate;
@@ -97,6 +169,7 @@ int main(void) {
     expect_busy(ctx);
     pump_ping(ctx, &f, ctl[1]);
     expect_busy(ctx);
+    expect_presents(ctx, 3, 1);
     PFN_vkSignalSemaphore release = (PFN_vkSignalSemaphore)vkGetDeviceProcAddr(ctx->device,
         "vkSignalSemaphore");
     VkSemaphoreSignalInfo release_gate = {
