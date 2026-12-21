@@ -312,8 +312,11 @@ fn layout_define(mut out: String, line: String) {
     }
     at += 6
     let rest = string.slice(line, at, string.byte_len(line))
-    if !(string.starts_with(rest, "DISPLAY_") || string.starts_with(rest, "MODE_")
-        || string.starts_with(rest, "PLACE_")) {
+    if !(
+        string.starts_with(rest, "DISPLAY_")
+            || string.starts_with(rest, "MODE_")
+            || string.starts_with(rest, "PLACE_")
+    ) {
         return
     }
     let colon = match string.find(rest, 0, ": u") {
@@ -483,7 +486,14 @@ fn word_from(text: String, prefix: String) -> Option[String] {
 
 // Whether `head`, then optional blanks and `open`, is followed before the next `close` (or the
 // end) by `inner`, as a whole word when `whole`.
-fn bracketed(text: String, head: String, open: u8, close: String, inner: String, whole: bool) -> bool {
+fn bracketed(
+    text: String,
+    head: String,
+    open: u8,
+    close: String,
+    inner: String,
+    whole: bool,
+) -> bool {
     let b = string.as_bytes(text)
     let n = list.len(b)
     let mut at: u64 = 0
@@ -539,7 +549,11 @@ fn slang_rules(mut errors: String, path: String, text: String) {
         note(mut errors, path, "RWTexture2D emits a Metal fence(); use WTexture2D")
     }
     if has_word(text, "SV_InstanceID") {
-        note(mut errors, path, "SV_InstanceID subtracts base_instance on Metal; use SV_VulkanInstanceID")
+        note(
+            mut errors,
+            path,
+            "SV_InstanceID subtracts base_instance on Metal; use SV_VulkanInstanceID",
+        )
     }
     for prefix in ["WaveMulti", "WaveMask", "WaveShuffle"] {
         if let Some(w) = word_from(text, prefix) {
@@ -547,8 +561,15 @@ fn slang_rules(mut errors: String, path: String, text: String) {
         }
     }
     let mut wide = false
-    for w in ["InterlockedAdd64", "InterlockedMin64", "InterlockedMax64", "InterlockedAnd64",
-        "InterlockedOr64", "InterlockedXor64", "InterlockedExchange64"] {
+    for w in [
+        "InterlockedAdd64",
+        "InterlockedMin64",
+        "InterlockedMax64",
+        "InterlockedAnd64",
+        "InterlockedOr64",
+        "InterlockedXor64",
+        "InterlockedExchange64",
+    ] {
         wide = wide || has_word(text, w)
     }
     if wide {
@@ -563,7 +584,8 @@ fn slang_rules(mut errors: String, path: String, text: String) {
 }
 
 fn metal_rules(mut errors: String, path: String, text: String) {
-    if bracketed(text, "texture2d", 60, ">", "access::read_write", false) || contains(text, ".fence()") {
+    if bracketed(text, "texture2d", 60, ">", "access::read_write", false)
+        || contains(text, ".fence()") {
         note(mut errors, path, "a read_write texture or fence() in generated MSL")
     }
     if contains(text, "atomic_ulong") || contains(text, "atomic_long") {
@@ -701,7 +723,10 @@ fn law_shaders_keep_the_metal_portability_rules(work: Dir) -> Result[(), String]
             match owner {
                 Some(i) => {
                     if owners[i] != path {
-                        note(mut errors, path, "`\(name)` is also defined in \(owners[i]); give shared Slang helpers [ForceInline]")
+                        note(
+                            mut errors,
+                            path, "`\(name)` is also defined in \(owners[i]); give shared Slang helpers [ForceInline]",
+                        )
                     }
                 },
                 None => {
