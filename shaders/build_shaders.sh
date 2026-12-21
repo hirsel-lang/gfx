@@ -41,8 +41,7 @@ compile_entry sdf_decal.slang     fragment fs_sdf_decal    sdf_decal_fs
 compile_entry mesh_instanced.slang vertex  vs_mesh         mesh_vs
 compile_entry mesh_instanced.slang fragment fs_mesh        mesh_fs
 
-# Enforce the 4 Metal portability rules + A5 no-discard rule
-python3 "$DIR/check_metal_rules.py" "$DIR"
+# law_shaders_keep_the_metal_portability_rules (tests.hirsel) checks these outputs.
 
 # On macOS with Xcode Metal toolchain, compile .metal -> .air -> hgfx_shaders.metallib
 if [ "$(uname -s)" = "Darwin" ] && xcrun -sdk macosx --find metal >/dev/null 2>&1; then

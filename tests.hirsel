@@ -378,3 +378,341 @@ fn law_display_layout_header_matches_gfx(work: Dir) -> Result[(), String] waits 
     }
     Ok(())
 }
+
+fn word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn space_byte(b: u8) -> bool {
+    b == 32 || (b >= 9 && b <= 13)
+}
+
+fn ident_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+// A byte of a declaration's return type: a word byte, `<`, `>`, `,`, a space or `*`.
+fn type_byte(b: u8) -> bool {
+    word_byte(b) || b == 60 || b == 62 || b == 44 || b == 32 || b == 42
+}
+
+fn by_path(a: String, b: String) -> Order {
+    let x = string.as_bytes(a)
+    let y = string.as_bytes(b)
+    let mut i: u64 = 0
+    while i < list.len(x) && i < list.len(y) {
+        if x[i] != y[i] {
+            return if x[i] < y[i] {
+                Less
+            } else {
+                Greater
+            }
+        }
+        i += 1
+    }
+    if list.len(x) < list.len(y) {
+        Less
+    } else if list.len(x) > list.len(y) {
+        Greater
+    } else {
+        Equal
+    }
+}
+
+// `text` without its `/* */` and `//` comments.
+fn uncommented(text: String) -> String {
+    let n = string.byte_len(text)
+    let mut once = string.new()
+    let mut at: u64 = 0
+    while let Some(s) = string.find(text, at, "/*") {
+        match string.find(text, s + 2, "*/") {
+            Some(e) => {
+                string.push(mut once, string.slice(text, at, s))
+                at = e + 2
+            },
+            None => break,
+        }
+    }
+    string.push(mut once, string.slice(text, at, n))
+    let m = string.byte_len(once)
+    let mut out = string.new()
+    at = 0
+    while let Some(s) = string.find(once, at, "//") {
+        string.push(mut out, string.slice(once, at, s))
+        at = match string.find(once, s, "\n") {
+            Some(e) => e,
+            None => m,
+        }
+    }
+    string.push(mut out, string.slice(once, at, m))
+    out
+}
+
+// Whether `w` stands in `text` as a whole word.
+fn has_word(text: String, w: String) -> bool {
+    let b = string.as_bytes(text)
+    let n = list.len(b)
+    let k = string.byte_len(w)
+    let mut at: u64 = 0
+    while let Some(s) = string.find(text, at, w) {
+        if (s == 0 || !word_byte(b[s - 1])) && (s + k >= n || !word_byte(b[s + k])) {
+            return true
+        }
+        at = s + 1
+    }
+    false
+}
+
+// The first word of `text` starting with `prefix`.
+fn word_from(text: String, prefix: String) -> Option[String] {
+    let b = string.as_bytes(text)
+    let n = list.len(b)
+    let mut at: u64 = 0
+    while let Some(s) = string.find(text, at, prefix) {
+        if s == 0 || !word_byte(b[s - 1]) {
+            let mut e = s + string.byte_len(prefix)
+            while e < n && word_byte(b[e]) {
+                e += 1
+            }
+            return Some(string.from(string.slice(text, s, e)))
+        }
+        at = s + 1
+    }
+    None
+}
+
+// Whether `head`, then optional blanks and `open`, is followed before the next `close` (or the
+// end) by `inner`, as a whole word when `whole`.
+fn bracketed(text: String, head: String, open: u8, close: String, inner: String, whole: bool) -> bool {
+    let b = string.as_bytes(text)
+    let n = list.len(b)
+    let mut at: u64 = 0
+    while let Some(s) = string.find(text, at, head) {
+        at = s + 1
+        if whole && s > 0 && word_byte(b[s - 1]) {
+            continue
+        }
+        let mut j = s + string.byte_len(head)
+        while j < n && space_byte(b[j]) {
+            j += 1
+        }
+        if j < n && b[j] == open {
+            let end = match string.find(text, j + 1, close) {
+                Some(e) => e,
+                None => n,
+            }
+            let segment = string.from(string.slice(text, j + 1, end))
+            let found = if whole {
+                has_word(segment, inner)
+            } else {
+                match string.find(segment, 0, inner) {
+                    Some(_) => true,
+                    None => false,
+                }
+            }
+            if found {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn contains(text: String, part: String) -> bool {
+    match string.find(text, 0, part) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+fn opaque_voxel(path: String) -> bool {
+    let name = string.from(std.path.name(path))
+    contains(name, "voxel") || contains(name, "sdf_decal")
+}
+
+fn note(mut errors: String, path: String, message: String) {
+    string.push(mut errors, "\(path): \(message)\n")
+}
+
+fn slang_rules(mut errors: String, path: String, text: String) {
+    if has_word(text, "RWTexture2D") {
+        note(mut errors, path, "RWTexture2D emits a Metal fence(); use WTexture2D")
+    }
+    if has_word(text, "SV_InstanceID") {
+        note(mut errors, path, "SV_InstanceID subtracts base_instance on Metal; use SV_VulkanInstanceID")
+    }
+    for prefix in ["WaveMulti", "WaveMask", "WaveShuffle"] {
+        if let Some(w) = word_from(text, prefix) {
+            note(mut errors, path, "\(w) is unsupported on Metal")
+        }
+    }
+    let mut wide = false
+    for w in ["InterlockedAdd64", "InterlockedMin64", "InterlockedMax64", "InterlockedAnd64",
+        "InterlockedOr64", "InterlockedXor64", "InterlockedExchange64"] {
+        wide = wide || has_word(text, w)
+    }
+    if wide {
+        note(mut errors, path, "a 64-bit buffer atomic is unsupported on Metal")
+    }
+    if bracketed(text, "InterlockedAdd", 40, ";", "uint64_t", true) {
+        note(mut errors, path, "a 64-bit InterlockedAdd is unsupported on Metal")
+    }
+    if opaque_voxel(path) && has_word(text, "discard") {
+        note(mut errors, path, "`discard` in a voxel or decal shader; use alpha-to-coverage")
+    }
+}
+
+fn metal_rules(mut errors: String, path: String, text: String) {
+    if bracketed(text, "texture2d", 60, ">", "access::read_write", false) || contains(text, ".fence()") {
+        note(mut errors, path, "a read_write texture or fence() in generated MSL")
+    }
+    if contains(text, "atomic_ulong") || contains(text, "atomic_long") {
+        note(mut errors, path, "a 64-bit atomic in generated MSL")
+    }
+    if opaque_voxel(path) && has_word(text, "discard_fragment") {
+        note(mut errors, path, "discard_fragment in a voxel or decal shader")
+    }
+}
+
+// The name a declaration whose return type starts at q gives, and the end of its `(`.
+fn declared(text: String, q: u64) -> Option[(u64, u64, u64)] {
+    let b = string.as_bytes(text)
+    let n = list.len(b)
+    if q >= n || !ident_byte(b[q]) {
+        return None
+    }
+    let mut e = q + 1
+    while e < n && type_byte(b[e]) {
+        e += 1
+    }
+    let mut k = e
+    while k > q {
+        let mut w = k
+        while w < n && space_byte(b[w]) {
+            w += 1
+        }
+        if w > k && w < n && ident_byte(b[w]) {
+            let mut i = w + 1
+            while i < n && word_byte(b[i]) {
+                i += 1
+            }
+            let mut j = i
+            while j < n && space_byte(b[j]) {
+                j += 1
+            }
+            if j < n && b[j] == 40 {
+                return Some((w, i, j + 1))
+            }
+        }
+        k -= 1
+    }
+    None
+}
+
+fn starts_at(text: String, p: u64, w: String) -> bool {
+    let k = string.byte_len(w)
+    p + k <= string.byte_len(text) && string.slice(text, p, p + k) == w
+}
+
+// The functions declared at the start of a line, other than `static` ones, in order.
+fn top_level(text: String) -> List[String] {
+    let b = string.as_bytes(text)
+    let n = list.len(b)
+    let mut out: List[String] = list.new()
+    let mut p: u64 = 0
+    loop {
+        let fixed = starts_at(text, p, "static") && (p + 6 >= n || !word_byte(b[p + 6]))
+        if !fixed {
+            let mut hit: Option[(u64, u64, u64)] = None
+            for qualifier in ["vertex", "fragment", "kernel"] {
+                if starts_at(text, p, qualifier) {
+                    let mut q = p + string.byte_len(qualifier)
+                    if q < n && space_byte(b[q]) {
+                        while q < n && space_byte(b[q]) {
+                            q += 1
+                        }
+                        hit = declared(text, q)
+                    }
+                }
+            }
+            if let None = hit {
+                hit = declared(text, p)
+            }
+            if let Some((lo, hi, end)) = hit {
+                list.push(mut out, string.from(string.slice(text, lo, hi)))
+                p = end
+            }
+        }
+        match string.find(text, p, "\n") {
+            Some(e) => {
+                p = e + 1
+            },
+            None => break,
+        }
+    }
+    out
+}
+
+fn sorted_glob(work: Dir, pattern: String) -> Result[List[String], String] waits {
+    let mut out: List[String] = list.new()
+    if let Error(_) = std.dir.glob(work, mut out, pattern) {
+        return Error("cannot list \(pattern)")
+    }
+    list.sort(mut out, by_path)
+    Ok(take out)
+}
+
+fn read_uncommented(work: Dir, path: String) -> Result[String, String] waits {
+    let mut text = string.new()
+    if let Error(_) = std.file.read_string(work, mut text, path) {
+        return Error("cannot read \(path)")
+    }
+    Ok(uncommented(text))
+}
+
+// The Slang sources and the MSL generated from them keep to what Metal runs: no RWTexture2D
+// or fence, no SV_InstanceID, no unsupported wave intrinsics, no 64-bit atomics, no discard
+// in opaque voxel or decal shaders, and no top-level MSL function defined in two units that
+// are linked into one metallib.
+@test
+fn law_shaders_keep_the_metal_portability_rules(work: Dir) -> Result[(), String] waits {
+    let slang = sorted_glob(work, "shaders/*.slang")?
+    if list.len(slang) == 0 {
+        return Error("no Slang sources in shaders/")
+    }
+    let metal = sorted_glob(work, "shaders/out/*.metal")?
+    let mut errors = string.new()
+    for path in slang {
+        let text = read_uncommented(work, path)?
+        slang_rules(mut errors, path, text)
+    }
+    let mut names: List[String] = list.new()
+    let mut owners: List[String] = list.new()
+    for path in metal {
+        let text = read_uncommented(work, path)?
+        metal_rules(mut errors, path, text)
+        for name in top_level(text) {
+            let mut owner: Option[u64] = None
+            for i in 0 .. list.len(names) {
+                if names[i] == name {
+                    owner = Some(i)
+                }
+            }
+            match owner {
+                Some(i) => {
+                    if owners[i] != path {
+                        note(mut errors, path, "`\(name)` is also defined in \(owners[i]); give shared Slang helpers [ForceInline]")
+                    }
+                },
+                None => {
+                    list.push(mut names, string.from(name))
+                    list.push(mut owners, string.from(path))
+                },
+            }
+        }
+    }
+    if string.byte_len(errors) > 0 {
+        return Error(take errors)
+    }
+    Ok(())
+}

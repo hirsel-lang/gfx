@@ -8,7 +8,7 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 - **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, instanced face-aligned SDF decals with slope-scaled depth bias over memoryless depth (caller-supplied single-channel SDF atlas; zero shipped glyphs or icons), and buffer capacities.
 - **Pipelines**: paged voxel forward (caller `voxel_size` and RGBA8 material palette), hirsel.ai/ui_im immediate-mode UI (24-byte vertex with per-vertex mode flags), instanced SDF decals, and an instanced static-mesh pipeline (per-instance affine transform and color, flat face normals; `cmd.draw_mesh_instances`).
 - **Low-latency submission**: late-latched 64-byte view uniform (`hgfx_frame_latch_and_submit`) overwritten after encode and before submit, paired with a shared in-engine empty-queue pacer (`c/hgfx_pacer.h` / `pacer.hirsel`).
-- **Build-time Slang shader pipeline** (`shaders/`): pinned `slangc` `2026.23` emitting SPIR-V 1.6 and Metal 3.1 MSL, checked by `shaders/check_metal_rules.py` for Metal portability and opaque no-discard rules.
+- **Build-time Slang shader pipeline** (`shaders/`): pinned `slangc` `2026.23` emitting SPIR-V 1.6 and Metal 3.1 MSL, checked by a gfx law for Metal portability and opaque no-discard rules.
 
 ## Repository Layout
 
@@ -22,7 +22,7 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 | `c/hgfx_pacer.h`, `c/hgfx_internal.h` | Shared empty-queue pacer and lock-free raw mouse/event ring |
 | `c/hgfx_vulkan.c`, `c/hgfx_win_wayland.c`, `c/wayland_gen/` | Direct Vulkan 1.3 (6 bootstrap symbols) + Wayland + `xkbcommon` backend |
 | `c/hgfx_metal.m`, `c/hgfx_win_macos.m` | Direct Metal 3 (Tier-2 argument buffer, `MTLBinaryArchive`, memoryless MSAA/depth) + Cocoa + `GCMouse` backend (zero `@implementation`, dynamic `objc_allocateClassPair`) |
-| `shaders/` | Slang sources (`common.slang`, `voxel_cull.slang`, `voxel_forward.slang`, `ui_im.slang`, `sdf_decal.slang`, `mesh_instanced.slang`), `build_shaders.sh`, `check_metal_rules.py`, and precompiled `.spv`/`.metal` outputs |
+| `shaders/` | Slang sources (`common.slang`, `voxel_cull.slang`, `voxel_forward.slang`, `ui_im.slang`, `sdf_decal.slang`, `mesh_instanced.slang`), `build_shaders.sh`, and precompiled `.spv`/`.metal` outputs |
 | `docs/layouts.md` | The one binary layout table: command packets, UI vertex, Quad8, voxel and mesh push constants, mesh vertex and instance |
 | `tools/` | `cmd-stream.sh` (Hirsel command stream for `tests/c/test_cmd_stream.c`), `ui-frame.sh` (a real ui_im frame for the UI shader smoke test), `weston-law.sh` (runs `tests/c/test_wayland_weston.c` on weston's headless backend) and `sway-law.sh` (runs `tests/c/test_wayland_clipboard.c` on sway's headless backend) |
 | `tests/c/` | Headless Linux Vulkan + lavapipe + `VK_LAYER_KHRONOS_validation` + SyncVal smoke suite (with independent C99 CPU rasterizer oracle) and Darwin Metal smoke test |

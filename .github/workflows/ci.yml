@@ -222,9 +222,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify shader Metal rules and compile metallib if Xcode Metal toolchain is present
+      - name: Compile the metallib if the Xcode Metal toolchain is present
         run: |
-          python3 shaders/check_metal_rules.py shaders
           if xcrun -sdk macosx --find metal >/dev/null 2>&1; then
             airs=()
             for m in shaders/out/*.metal; do
