@@ -64,7 +64,7 @@ jobs:
             -lwayland-client -lwayland-server -lxkbcommon -pthread -o build/test_wayland
           ./build/test_wayland
 
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@92df2e6c97a36c79b483ebb8fa65a60a5d415e88
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@f62b2895726aa19c412022ad9fd373a677df5f8f
 
       - name: Run the public headless frame and readback law
         env:
