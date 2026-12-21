@@ -180,8 +180,8 @@ pub const EVENT_MOUSE_POS: u32 = 7
 pub const EVENT_FOCUS: u32 = 8
 
 // Display and mode records. These constants are the one statement of the word layout of
-// `native.get_displays` and `native.get_display_modes`; tools/display_layout.py writes them to
-// c/hgfx_display_layout.h for the C backends, and build.sh refuses a header that differs.
+// `native.get_displays` and `native.get_display_modes`; c/hgfx_display_layout.h restates them for
+// the C backends, and law_display_layout_header_matches_gfx refuses a header that differs.
 const DISPLAY_WORDS: u64 = 11
 
 const DISPLAY_ID: u64 = 0

@@ -301,3 +301,80 @@ fn law_pointer_sample_clock_crosses_packed_boundary() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn layout_define(mut out: String, line: String) {
+    let mut at: u64 = 0
+    if string.starts_with(line, "pub ") {
+        at = 4
+    }
+    if !string.starts_with(string.slice(line, at, string.byte_len(line)), "const ") {
+        return
+    }
+    at += 6
+    let rest = string.slice(line, at, string.byte_len(line))
+    if !(string.starts_with(rest, "DISPLAY_") || string.starts_with(rest, "MODE_")
+        || string.starts_with(rest, "PLACE_")) {
+        return
+    }
+    let colon = match string.find(rest, 0, ": u") {
+        Some(k) => k,
+        None => return,
+    }
+    let name = string.slice(rest, 0, colon)
+    for b in string.as_bytes(name) {
+        if !((b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95) {
+            return
+        }
+    }
+    let tail = string.slice(rest, colon, string.byte_len(rest))
+    let value = if string.starts_with(tail, ": u32 = ") || string.starts_with(tail, ": u64 = ") {
+        string.slice(tail, 8, string.byte_len(tail))
+    } else {
+        return
+    }
+    if string.byte_len(value) == 0 {
+        return
+    }
+    for b in string.as_bytes(value) {
+        if b < 48 || b > 57 {
+            return
+        }
+    }
+    string.push(mut out, "#define HGFX_")
+    string.push(mut out, name)
+    string.push(mut out, " ")
+    string.push(mut out, value)
+    string.push(mut out, "u\n")
+}
+
+// c/hgfx_display_layout.h restates the DISPLAY_, MODE_ and PLACE_ constants of gfx.hirsel, the
+// one statement of the display and mode record layout, for the C side.
+@test
+fn law_display_layout_header_matches_gfx(work: Dir) -> Result[(), String] waits {
+    let mut source = string.new()
+    if let Error(_) = std.file.read_string(work, mut source, "gfx.hirsel") {
+        return Error("cannot read gfx.hirsel")
+    }
+    let mut header = string.new()
+    if let Error(_) = std.file.read_string(work, mut header, "c/hgfx_display_layout.h") {
+        return Error("cannot read c/hgfx_display_layout.h")
+    }
+    let mut defines = string.new()
+    let mut at: u64 = 0
+    while let Some((line, next)) = string.next_split(source, at, "\n") {
+        layout_define(mut defines, line)
+        at = next
+    }
+    if string.byte_len(defines) == 0 {
+        return Error("gfx.hirsel states no DISPLAY_, MODE_ or PLACE_ constants")
+    }
+    let mut want = string.from(
+        "/* The DISPLAY_, MODE_ and PLACE_ constants of gfx.hirsel; tests.hirsel checks this copy. */\n#ifndef HGFX_DISPLAY_LAYOUT_H\n#define HGFX_DISPLAY_LAYOUT_H\n\n",
+    )
+    string.push(mut want, defines)
+    string.push(mut want, "\n#endif\n")
+    if header != want {
+        return Error("c/hgfx_display_layout.h differs from gfx.hirsel; it should read:\n\(want)")
+    }
+    Ok(())
+}

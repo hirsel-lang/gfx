@@ -13,9 +13,6 @@ export LC_ALL=C
 
 echo "Building libhgfx.a for $OS/$ARCH into $OUT_DIR"
 
-# The display record layout is stated once, in gfx.hirsel; the C header is generated from it.
-python3 "$ROOT/tools/display_layout.py" --check
-
 if [ "$OS" = "Linux" ]; then
     CC="${CC:-$(command -v clang || command -v cc)}"
     OBJCOPY="${OBJCOPY:-$(command -v llvm-objcopy || command -v objcopy)}"

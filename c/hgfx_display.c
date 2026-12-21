@@ -1,7 +1,7 @@
 /*
  * Display and mode records, placement checks, and the headless backend's fixed display, shared
  * by the Vulkan and Metal backends. The record layout is c/hgfx_display_layout.h, which
- * tools/display_layout.py generates from gfx.hirsel.
+ * restates gfx.hirsel's layout constants; a gfx law checks the two agree.
  */
 #include <stdlib.h>
 
