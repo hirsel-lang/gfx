@@ -353,13 +353,13 @@ fn layout_define(mut out: String, line: String) {
 // c/hgfx_display_layout.h restates the DISPLAY_, MODE_ and PLACE_ constants of gfx.hirsel, the
 // one statement of the display and mode record layout, for the C side.
 @test
-fn law_display_layout_header_matches_gfx(work: Dir) -> Result[(), String] waits {
+fn law_display_layout_header_matches_gfx(package: Dir) -> Result[(), String] waits {
     let mut source = string.new()
-    if let Error(_) = std.file.read_string(work, mut source, "gfx.hirsel") {
+    if let Error(_) = std.file.read_string(package, mut source, "gfx.hirsel") {
         return Error("cannot read gfx.hirsel")
     }
     let mut header = string.new()
-    if let Error(_) = std.file.read_string(work, mut header, "c/hgfx_display_layout.h") {
+    if let Error(_) = std.file.read_string(package, mut header, "c/hgfx_display_layout.h") {
         return Error("cannot read c/hgfx_display_layout.h")
     }
     let mut defines = string.new()
@@ -697,21 +697,21 @@ fn read_uncommented(work: Dir, path: String) -> Result[String, String] waits {
 // in opaque voxel or decal shaders, and no top-level MSL function defined in two units that
 // are linked into one metallib.
 @test
-fn law_shaders_keep_the_metal_portability_rules(work: Dir) -> Result[(), String] waits {
-    let slang = sorted_glob(work, "shaders/*.slang")?
+fn law_shaders_keep_the_metal_portability_rules(package: Dir) -> Result[(), String] waits {
+    let slang = sorted_glob(package, "shaders/*.slang")?
     if list.len(slang) == 0 {
         return Error("no Slang sources in shaders/")
     }
-    let metal = sorted_glob(work, "shaders/out/*.metal")?
+    let metal = sorted_glob(package, "shaders/out/*.metal")?
     let mut errors = string.new()
     for path in slang {
-        let text = read_uncommented(work, path)?
+        let text = read_uncommented(package, path)?
         slang_rules(mut errors, path, text)
     }
     let mut names: List[String] = list.new()
     let mut owners: List[String] = list.new()
     for path in metal {
-        let text = read_uncommented(work, path)?
+        let text = read_uncommented(package, path)?
         metal_rules(mut errors, path, text)
         for name in top_level(text) {
             let mut owner: Option[u64] = None

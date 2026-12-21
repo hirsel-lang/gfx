@@ -197,8 +197,8 @@ hirsel fmt --check cmd.hirsel gfx.hirsel pacer.hirsel tests.hirsel voxel.hirsel 
 hirsel fmt --check --signatures native.hirsel
 hirsel check . --frozen
 hirsel audit . --frozen
-hirsel test . --frozen --backend cranelift,llvm -j 2
-tools/headless.sh hirsel --backend cranelift,llvm -j 2
+hirsel test . --all --frozen --grant Fs --fixture package=. -j 2
+tools/headless.sh hirsel -j 2
 hirsel pack . --frozen -o build/gfx.hpack
 
 # Cross-language layout checks (docs/layouts.md)

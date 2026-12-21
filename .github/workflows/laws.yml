@@ -19,7 +19,7 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@92df2e6c97a36c79b483ebb8fa65a60a5d415e88
     with:
       allow: '{".":"Foreign"}'
-      tests: . --grant Fs --fixture work=.
+      tests: . --grant Fs --fixture package=.
       setup: sudo apt-get update && sudo apt-get install -y libvulkan-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
       # The frame loop recovers after Vulkan and Wayland pressure.
       checks: |
