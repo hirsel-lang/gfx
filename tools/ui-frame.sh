@@ -12,7 +12,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
-"$hirsel" build "$root"/tools/ui_frame --locked -o "$work"/ui_frame "$@"
+# Hirsel builds only packages below its working directory.
+(cd "$root"/tools/ui_frame && "$hirsel" build . --locked -o "$work"/ui_frame "$@")
 "$work"/ui_frame > "$work"/hex
 python3 - "$work"/hex "$out" <<'PY'
 import sys

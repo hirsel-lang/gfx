@@ -21,6 +21,7 @@ text = re.sub(r"\n    tests: Some\(Tests\(.*?\)\),\n", "\n", text, count=1, flag
 text = text.rstrip().removesuffix(")") + '    program: Some(Program(module: Some("cmd_stream"), grants: Some([Stdout]))),\n)\n'
 open(sys.argv[2], "w").write(text)
 PY
-"$hirsel" build "$work" -o "$work"/cmd_stream
+# Hirsel builds only packages below its working directory.
+(cd "$work" && "$hirsel" build . -o cmd_stream)
 "$work"/cmd_stream | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read().strip()))' > "$out"
 test -s "$out"
