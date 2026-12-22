@@ -29,7 +29,7 @@ pkg_v1.Package(
                     ArchiveFile(
                         target: "aarch64-apple-darwin",
                         file: "native/aarch64-apple-darwin/libhgfx.a",
-                        sha256: "41dcc92123121f43232a3d4d51c3d6a52f15ee8c400b33e40b64ea4c29aea3ee",
+                        sha256: "0f6a0238e49e392afe663f6ff9c478d127f982dfef74ca6ee2681b721a146233",
                         system: Some([
                             "AppKit",
                             "CoreFoundation",
