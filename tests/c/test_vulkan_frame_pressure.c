@@ -95,6 +95,108 @@ static void check_presents(HgfxContext *ctx) {
     expect_presents(ctx, 2, 1);
 }
 
+static VkResult injected;
+
+static VKAPI_ATTR VkResult VKAPI_CALL fail_submit(
+    VkQueue queue, uint32_t count, const VkSubmitInfo2 *info, VkFence fence) {
+    return injected;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fail_swapchain(
+    VkDevice device, const VkSwapchainCreateInfoKHR *info, const VkAllocationCallbacks *alloc,
+    VkSwapchainKHR *out) {
+    return injected;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fail_acquire(
+    VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore,
+    VkFence fence, uint32_t *index) {
+    return injected;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fail_wait_idle(VkDevice device) {
+    return injected;
+}
+
+static void encode_copy(HgfxContext *ctx, void *src, void *dst) {
+    uint32_t packet[10] = {
+        HGFX_OP_COPY_BUFFER | 40u << 16, hgfx_buffer_bindless_id(ctx, src), hgfx_buffer_bindless_id(ctx, dst),
+        [8] = 4,
+    };
+    assert(hgfx_frame_encode(ctx, (const uint8_t *)packet, sizeof(packet)) == HGFX_OK);
+}
+
+/* A frame refused for lack of memory keeps its uploads, and the window presents again. */
+static void check_failed_submit(HgfxContext *ctx) {
+    void *src = hgfx_create_buffer(ctx, 4, HGFX_USAGE_DEVICE_ONLY | HGFX_USAGE_STORAGE);
+    void *dst = hgfx_create_buffer(ctx, 4, HGFX_USAGE_READBACK);
+    const uint32_t word = 0x89abcdefu;
+    assert(src && dst && hgfx_upload_u32(ctx, src, 0, &word, 1) == HGFX_OK);
+    PFN_vkQueueSubmit2 real = ctx->fn.vkQueueSubmit2;
+    injected = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    for (uint32_t i = 0; i < HGFX_FRAMES_IN_FLIGHT; ++i) {
+        assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
+        encode_copy(ctx, src, dst);
+        ctx->fn.vkQueueSubmit2 = fail_submit;
+        assert(hgfx_frame_latch_and_submit(ctx, NULL, 0, NULL, 0) == HGFX_ERR_OOM);
+        ctx->fn.vkQueueSubmit2 = real;
+    }
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
+    encode_copy(ctx, src, dst);
+    assert(hgfx_frame_latch_and_submit(ctx, NULL, 0, NULL, 0) == HGFX_OK);
+    uint32_t got = 0;
+    assert(hgfx_download_u8(ctx, dst, 0, (uint8_t *)&got, 4) == HGFX_OK && got == word);
+    assert(hgfx_destroy_buffer(src) == HGFX_OK && hgfx_destroy_buffer(dst) == HGFX_OK);
+}
+
+/* A failed recreation leaves no retired swapchain behind, and the next frame retries it. */
+static void check_failed_swapchain(HgfxContext *ctx) {
+    PFN_vkCreateSwapchainKHR real = ctx->fn.vkCreateSwapchainKHR;
+    PFN_vkAcquireNextImageKHR acquire = ctx->fn.vkAcquireNextImageKHR;
+    ctx->fn.vkCreateSwapchainKHR = fail_swapchain;
+    ctx->fn.vkAcquireNextImageKHR = stale_acquire;
+    injected = VK_ERROR_OUT_OF_HOST_MEMORY;
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_ERR_OOM);
+    ctx->fn.vkAcquireNextImageKHR = acquire;
+    assert(hgfx_try_frame_begin(ctx, NULL, 0) == HGFX_STATUS_RECREATE);
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_ERR_OOM);
+    ctx->fn.vkCreateSwapchainKHR = real;
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
+    submit(ctx);
+}
+
+/* Every call that reaches a lost device says so, and the context can still be destroyed. */
+static void check_lost_device(void) {
+    HgfxContext *ctx = hgfx_create(32, 32, HGFX_FLAG_HEADLESS | HGFX_FLAG_VALIDATION, NULL, 0, NULL, 0);
+    assert(ctx);
+    void *src = hgfx_create_buffer(ctx, 4, HGFX_USAGE_DEVICE_ONLY | HGFX_USAGE_STORAGE);
+    void *dst = hgfx_create_buffer(ctx, 4, HGFX_USAGE_READBACK);
+    const uint32_t word = 1u;
+    uint8_t got[4];
+    assert(src && dst && hgfx_upload_u32(ctx, src, 0, &word, 1) == HGFX_OK);
+    injected = VK_ERROR_DEVICE_LOST;
+    ctx->fn.vkQueueSubmit2 = fail_submit;
+    ctx->fn.vkDeviceWaitIdle = fail_wait_idle;
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
+    encode_copy(ctx, src, dst);
+    assert(hgfx_destroy_buffer(src) == HGFX_OK);
+    assert(hgfx_frame_latch_and_submit(ctx, NULL, 0, NULL, 0) == HGFX_ERR_DEVICE_LOST);
+    assert(hgfx_wait_idle(ctx) == HGFX_ERR_DEVICE_LOST);
+    assert(hgfx_download_u8(ctx, dst, 0, got, 4) == HGFX_ERR_DEVICE_LOST);
+    assert(hgfx_destroy_buffer(dst) == HGFX_OK);
+    assert(hgfx_internal_validation_error_count(ctx) == 0);
+    assert(hgfx_destroy(ctx) == HGFX_OK);
+}
+
+static void check_lost_surface_device(HgfxContext *ctx) {
+    PFN_vkAcquireNextImageKHR acquire = ctx->fn.vkAcquireNextImageKHR;
+    ctx->fn.vkAcquireNextImageKHR = fail_acquire;
+    injected = VK_ERROR_DEVICE_LOST;
+    assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_ERR_DEVICE_LOST);
+    assert(!ctx->frame_active && !ctx->has_acquired_image);
+    ctx->fn.vkAcquireNextImageKHR = acquire;
+}
+
 static void expect_busy(HgfxContext *ctx) {
     uint64_t timing[7] = {UINT64_MAX};
     uint64_t frame_id = ctx->pacer.frame_id;
@@ -213,6 +315,10 @@ int main(void) {
     assert(hgfx_poll_input(ctx, NULL, 0, NULL, 0) >= 0);
     assert(hgfx_try_frame_begin(ctx, NULL, 0) == HGFX_OK);
     submit(ctx);
+    check_failed_submit(ctx);
+    check_failed_swapchain(ctx);
+    check_lost_surface_device(ctx);
+    check_lost_device();
     assert(hgfx_internal_validation_error_count(ctx) == 0);
     assert(hgfx_destroy(ctx) == HGFX_OK);
     assert(write(ctl[1], "q", 1) == 1 && pthread_join(thread, NULL) == 0);

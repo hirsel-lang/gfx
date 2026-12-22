@@ -1,0 +1,15 @@
+local/gfx_headless_law@0/readback/headless_clipboard_text
+local/gfx_headless_law@0/readback/headless_display_records
+local/gfx_headless_law@0/readback/headless_frame_loop_zero_bytes
+local/gfx_headless_law@0/readback/headless_frame_readback
+local/gfx_headless_law@0/readback/headless_nonblocking_begin_and_pointer_poll
+local/gfx_headless_law@0/readback/headless_place_window
+local/gfx_headless_law@0/readback/initial_thread_query
+local/gfx_headless_law@0/readback/missing_wayland_display_error_message
+local/gfx_headless_law@0/render/headless_uploads_larger_than_staging
+local/gfx_headless_law@0/render/headless_texture_larger_than_staging
+local/gfx_headless_law@0/render/headless_many_small_uploads
+local/gfx_headless_law@0/render/headless_uploads_survive_until_submitted
+local/gfx_headless_law@0/render/headless_resources_dropped_in_flight
+local/gfx_headless_law@0/render/headless_resources_dropped_before_submit
+local/gfx_headless_law@0/render/headless_draws_the_expected_image

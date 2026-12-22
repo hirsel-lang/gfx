@@ -63,6 +63,7 @@ struct HgfxPipeline {
     id<MTLDepthStencilState>    depth_state;
     int                       is_compute;
     uint32_t                  slot_id;
+    MTLCullMode               cull_mode;
 };
 
 struct HgfxContext {
@@ -104,6 +105,7 @@ struct HgfxContext {
     /* Active encoders while decoding command stream */
     id<MTLComputeCommandEncoder> compute_enc;
     id<MTLRenderCommandEncoder>  render_enc;
+    int                          dynamic_cull;
     id<MTLBlitCommandEncoder>    blit_enc;
     uint32_t                     active_stored_color;
     uint32_t                     last_stored_color;
@@ -607,6 +609,8 @@ void *hgfx_create_graphics_pipeline(
         }
         pso->ctx         = ctx;
         pso->render_pso  = rps;
+        pso->cull_mode   = (flags & HGFX_PSO_CULL_BACK) ? MTLCullModeBack
+            : (flags & HGFX_PSO_CULL_FRONT) ? MTLCullModeFront : MTLCullModeNone;
         pso->depth_state = dss;
         pso->is_compute  = 0;
         pso->slot_id     = slot;
@@ -1116,6 +1120,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         }
 
         ctx->render_enc = [[ctx->current_cmd renderCommandEncoderWithDescriptor:rpd] retain];
+        ctx->dynamic_cull = 0;
         if (!ctx->render_enc) return HGFX_ERR_DEVICE_LOST;
         MTLRenderPassColorAttachmentDescriptor *color = rpd.colorAttachments[0];
         if (color.texture && br->color_tex_id < HGFX_MAX_TEXTURES) {
@@ -1129,6 +1134,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         ctx->active_stored_color = stored && hgfx_color_can_publish(stored->usage_flags)
             ? id : HGFX_TEX_ID_NONE;
         mark_residency_render(ctx, ctx->render_enc);
+        [ctx->render_enc setFrontFacingWinding:MTLWindingCounterClockwise];
         [ctx->render_enc setVertexBuffer:ctx->bindless_buf offset:0 atIndex:1];
         [ctx->render_enc setFragmentBuffer:ctx->bindless_buf offset:0 atIndex:1];
         return HGFX_OK;
@@ -1154,6 +1160,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
             uint32_t cm = ds->cull_front_flags & 3u;
             MTLCullMode mcm = (cm == 1u) ? MTLCullModeFront : (cm == 2u) ? MTLCullModeBack : MTLCullModeNone;
             MTLWinding mw = (ds->cull_front_flags & 4u) ? MTLWindingClockwise : MTLWindingCounterClockwise;
+            ctx->dynamic_cull = 1;
             [ctx->render_enc setCullMode:mcm];
             [ctx->render_enc setFrontFacingWinding:mw];
         }
@@ -1168,6 +1175,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         HgfxPipeline *pso = ctx->pipelines[c->u.bind_pipeline.pso_id];
         if (!pso || pso->is_compute) return HGFX_ERR_INVALID_CMD;
         [ctx->render_enc setRenderPipelineState:pso->render_pso];
+        if (!ctx->dynamic_cull) [ctx->render_enc setCullMode:pso->cull_mode];
         if (pso->depth_state) [ctx->render_enc setDepthStencilState:pso->depth_state];
         return HGFX_OK;
     }
@@ -1262,6 +1270,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         if (d->decal_count == 0u) return HGFX_OK;
 
         [ctx->render_enc setRenderPipelineState:pso->render_pso];
+        if (!ctx->dynamic_cull) [ctx->render_enc setCullMode:pso->cull_mode];
         if (pso->depth_state) [ctx->render_enc setDepthStencilState:pso->depth_state];
         [ctx->render_enc setDepthBias:d->depth_bias_const slopeScale:d->depth_bias_slope clamp:0.0f];
 

@@ -72,6 +72,68 @@ static void test_modifier_events(void) {
     printf("[darwin] Cocoa left/right modifier transitions passed\n");
 }
 
+/* A quad that winds clockwise on screen is a back face. With no dynamic state in the stream the
+ * pipeline's own cull flag decides, over a viewport of the whole target. */
+static void test_pipeline_cull_flags(HgfxContext *ctx) {
+    enum { N = 8 };
+    const float corners[4][2] = { {0, 0}, {N, 0}, {N, N}, {0, N} };
+    uint8_t verts[4][24];
+    memset(verts, 0, sizeof(verts));
+    for (uint32_t i = 0; i < 4u; ++i) {
+        const uint32_t white = 0xffffffffu;
+        memcpy(verts[i], corners[i], 8u);
+        memcpy(verts[i] + 16, &white, 4u);
+    }
+    const uint16_t order[6] = { 0, 1, 2, 0, 2, 3 };
+    const uint8_t texel[4] = { 255, 255, 255, 255 };
+    const uint32_t sampled[7] = { 1u, 1u, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_SAMPLED, 1u };
+    const uint32_t color[7] = { N, N, 1u, 1u, HGFX_FORMAT_RGBA8_UNORM, HGFX_TEX_RT | HGFX_TEX_TRANSFER_SRC, 1u };
+    HgfxTexture *white = hgfx_create_texture(ctx, sampled, 7u);
+    HgfxTexture *target = hgfx_create_texture(ctx, color, 7u);
+    HgfxBuffer *vb = hgfx_create_buffer(ctx, sizeof(verts), HGFX_USAGE_STORAGE | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *ib = hgfx_create_buffer(ctx, sizeof(order), HGFX_USAGE_INDEX | HGFX_USAGE_HOST_RING);
+    HgfxBuffer *rb = hgfx_create_buffer(ctx, N * N * 4u, HGFX_USAGE_READBACK);
+    assert(white && target && vb && ib && rb);
+    assert(hgfx_upload_texture_u8(ctx, white, 0u, 0u, texel, 4u) == HGFX_OK);
+    assert(hgfx_upload_u8(ctx, vb, 0u, (const uint8_t *)verts, sizeof(verts)) == HGFX_OK);
+    assert(hgfx_upload_u8(ctx, ib, 0u, (const uint8_t *)order, sizeof(order)) == HGFX_OK);
+    const uint32_t flags[2] = { HGFX_PSO_CULL_FRONT, HGFX_PSO_CULL_BACK };
+    const uint8_t expected[2] = { 255u, 0u };
+    for (uint32_t k = 0; k < 2u; ++k) {
+        const uint32_t desc[8] = { 0u, HGFX_FORMAT_RGBA8_UNORM, 0u, 1u, flags[k], 20u, 5u, 5u };
+        HgfxPipeline *pso = hgfx_create_graphics_pipeline(ctx, (const uint8_t *)"vs_ui", 5u,
+            (const uint8_t *)"fs_ui", 5u, desc, 8u);
+        assert(pso);
+        struct { uint32_t vb, tex, sampler; float sx, sy; } push = {
+            hgfx_buffer_bindless_id(ctx, vb), hgfx_texture_bindless_id(ctx, white, 0u), 1u, 1.0f / N, 1.0f / N,
+        };
+        const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        assert(hgfx_frame_begin(ctx, NULL, 0u) == HGFX_OK);
+        OracleCmdBuf cb;
+        cmd_init(&cb, 1024u);
+        cmd_begin_render(&cb, hgfx_texture_bindless_id(ctx, target, 0u), HGFX_TEX_ID_NONE, HGFX_TEX_ID_NONE,
+            hgfx_pack_render_flags(HGFX_LOAD_CLEAR, HGFX_STORE_STORE, 0u, 0u, 1u), black, 0.0f, N, N);
+        cmd_bind_graphics(&cb, hgfx_pipeline_id(pso));
+        cmd_push_const(&cb, HGFX_STAGE_VERTEX | HGFX_STAGE_FRAGMENT, 0u, &push, sizeof(push));
+        cmd_bind_index(&cb, hgfx_buffer_bindless_id(ctx, ib), 0u, HGFX_INDEX_U16);
+        cmd_draw_indexed(&cb, 6u, 1u, 0u, 0, 0u);
+        cmd_end_render(&cb);
+        cmd_copy_tex_to_buf(&cb, hgfx_texture_bindless_id(ctx, target, 0u), hgfx_buffer_bindless_id(ctx, rb), 0u, N, N);
+        assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+        assert(hgfx_frame_latch_and_submit(ctx, NULL, 0u, NULL, 0u) == HGFX_OK);
+        uint8_t px[N * N * 4];
+        assert(hgfx_internal_readback_buffer(ctx, rb, 0u, px, sizeof(px)) == HGFX_OK);
+        for (uint32_t i = 0; i < N * N; ++i) {
+            assert(px[i * 4u] == expected[k] && px[i * 4u + 3u] == 255u);
+        }
+        cmd_free(&cb);
+        hgfx_destroy_pipeline(pso);
+    }
+    hgfx_destroy_texture(white); hgfx_destroy_texture(target);
+    hgfx_destroy_buffer(vb); hgfx_destroy_buffer(ib); hgfx_destroy_buffer(rb);
+    printf("[darwin] pipeline cull flags passed\n");
+}
+
 /*
  * macOS Metal 3 smoke test:
  *   1. Verifies compile & link against libhgfx.a + Apple frameworks.
@@ -247,6 +309,7 @@ int main(int argc, char **argv) {
         assert(mismatches == 0u);
 
         free(gpu_px); free(cpu_px); cmd_free(&cb);
+        test_pipeline_cull_flags(ctx);
         hgfx_destroy_texture(tex_c); hgfx_destroy_texture(tex_d);
         hgfx_destroy_buffer(buf_idx); hgfx_destroy_buffer(buf_quad); hgfx_destroy_buffer(buf_blk);
         hgfx_destroy_buffer(buf_cull); hgfx_destroy_buffer(buf_vis); hgfx_destroy_buffer(buf_ind);

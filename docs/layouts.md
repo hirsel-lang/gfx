@@ -61,6 +61,7 @@ textures with a color store or resolve are eligible.
 | store | 0 don't care, 1 store, 2 resolve |
 | `state_mask` | 1 viewport, 2 scissor, 4 cull mode, 8 depth bias |
 | `cull_front_flags` | bits 0..1 cull (0 none, 1 front, 2 back), bit 2 clockwise front face |
+| `vertex_offset` | added to each index before the vertex shader reads it. Shaders take `SV_VulkanVertexID`; `SV_VertexID` drops the offset on Vulkan |
 | `stage_mask` | 1 compute, 2 vertex, 4 fragment |
 | `index_type` | 0 u16, 1 u32 |
 

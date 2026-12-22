@@ -1,0 +1,537 @@
+fn read_word(raw: Bytes, at: u64) -> u32 {
+    list.word_le(raw, at)
+}
+
+fn begin(mut ctx: gpu.Context) -> Result[(), gpu.GfxError] waits {
+    match gpu.frame_begin(mut ctx)? {
+        Ready(_) => Ok(()),
+        _ => fail("headless frame did not begin"),
+    }
+}
+
+fn submit(
+    mut ctx: gpu.Context,
+    latch: gpu.Buffer,
+    commands: Bytes,
+) -> Result[(), gpu.GfxError] waits {
+    gpu.frame_encode(mut ctx, commands)?
+    gpu.frame_latch_and_submit(mut ctx, latch, 0, list.new())
+}
+
+// The validation layer is the oracle for GPU lifetime and hazard errors where it is installed.
+fn assert_no_validation_errors(ctx: gpu.Context) waits {
+    match gpu.validation_counts(ctx) {
+        Ok(counts) => assert(counts.errors == 0),
+        Error(err) => assert(err.code == gpu.ERR_UNSUPPORTED),
+    }
+}
+
+fn filled(len: u64, value: u8) -> Bytes {
+    let mut out: Bytes = list.with_capacity(len)
+    list.fill(mut out, len, value)
+    out
+}
+
+const MIB: u64 = 1048576
+
+// 20 MiB in 4 MiB uploads, then one 18 MiB upload, both more than the backend can stage at once.
+@test
+fn headless_uploads_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
+    let parts = gpu.create_buffer(mut ctx, 20 * MIB, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
+    let whole = gpu.create_buffer(mut ctx, 18 * MIB, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
+    let dst = gpu.create_buffer(mut ctx, 32, gpu.USAGE_READBACK)?
+    begin(mut ctx)?
+    let mut value = 1u8
+    for part in 0u64 .. 5 {
+        gpu.upload_u8(mut ctx, parts, part * 4 * MIB, filled(4 * MIB, value))?
+        value += 1
+    }
+    let mut big = filled(18 * MIB, 0x20)
+    big[18 * MIB - 1] = 0x21
+    gpu.upload_u8(mut ctx, whole, 0, big)?
+    let mut enc = gpu.cmd.new_encoder(320)
+    for part in 0u64 .. 5 {
+        gpu.cmd.copy_buffer(
+            mut enc,
+            gpu.buffer_id(parts),
+            gpu.buffer_id(dst),
+            part * 4 * MIB,
+            part * 4,
+            4,
+        )
+    }
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(whole), gpu.buffer_id(dst), 0, 20, 4)
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(whole), gpu.buffer_id(dst), 18 * MIB - 4, 24, 4)
+    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    let mut got = filled(28, 0)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    let expected: List[
+        u32,
+    ] = [0x01010101, 0x02020202, 0x03030303, 0x04040404, 0x05050505, 0x20202020, 0x21202020]
+    for i in 0u64 .. 7 {
+        assert(read_word(got, i * 4) == expected[i])
+    }
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
+// 2048 x 2112 RGBA8 is 16.5 MiB, more than the backend can stage at once.
+@test
+fn headless_texture_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
+    let tex = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 2048,
+            height: 2112,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_SAMPLED | gpu.TEX_TRANSFER_SRC,
+            sample_count: 1,
+        ),
+    )?
+    let row = 2048u64 * 4
+    let mut texels = filled(2112 * row, 0x31)
+    texels[2047 * row] = 0x32
+    texels[2048 * row] = 0x33
+    texels[2112 * row - 1] = 0x34
+    gpu.upload_texture_u8(mut ctx, tex, 0, 0, texels)?
+    let dst = gpu.create_buffer(mut ctx, 2112 * row, gpu.USAGE_READBACK)?
+    begin(mut ctx)?
+    let mut enc = gpu.cmd.new_encoder(64)
+    gpu.cmd.copy_texture_to_buffer(
+        mut enc,
+        gpu.texture_id(tex),
+        gpu.buffer_id(dst),
+        0,
+        0,
+        2048,
+        2112,
+    )
+    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    let mut got = filled(2112 * row, 0)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    assert(got == texels)
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
+// 300 uploads before one frame; upload i writes i, and a second upload to word 0 wins.
+@test
+fn headless_many_small_uploads(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
+    let src = gpu.create_buffer(mut ctx, 1200, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
+    let dst = gpu.create_buffer(mut ctx, 1200, gpu.USAGE_READBACK)?
+    let mut value = 0u32
+    for i in 0u64 .. 300 {
+        let word: List[u32] = [value]
+        gpu.upload_u32(mut ctx, src, i * 4, word)?
+        value += 1
+    }
+    let last: List[u32] = [0xabcd]
+    gpu.upload_u32(mut ctx, src, 0, last)?
+    begin(mut ctx)?
+    let mut enc = gpu.cmd.new_encoder(40)
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 1200)
+    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    let mut got = filled(1200, 0xff)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    assert(read_word(got, 0) == 0xabcd)
+    let mut expected = 1u32
+    for i in 1u64 .. 300 {
+        assert(read_word(got, i * 4) == expected)
+        expected += 1
+    }
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
+// An upload stays queued across a texture upload and a rejected command stream, and the image
+// transitions recorded before the rejection are forgotten.
+@test
+fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
+    let src = gpu.create_buffer(mut ctx, 8, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
+    let dst = gpu.create_buffer(mut ctx, 8, gpu.USAGE_READBACK)?
+    let tex = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 2,
+            height: 2,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_SAMPLED,
+            sample_count: 1,
+        ),
+    )?
+    let target = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 8,
+            height: 8,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_RT | gpu.TEX_TRANSFER_SRC,
+            sample_count: 1,
+        ),
+    )?
+    let words: List[u32] = [0x11223344, 0x55667788]
+    gpu.upload_u32(mut ctx, src, 0, words)?
+    gpu.upload_texture_u8(mut ctx, tex, 0, 0, filled(16, 0xee))?
+    begin(mut ctx)?
+    let mut enc = gpu.cmd.new_encoder(128)
+    gpu.cmd.begin_render(
+        mut enc,
+        gpu.texture_id(target),
+        gpu.TEX_ID_NONE,
+        gpu.TEX_ID_NONE,
+        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0,
+        8,
+        8,
+    )
+    gpu.cmd.end_render(mut enc)
+    let mut malformed = gpu.cmd.finish(take enc)
+    list.fill(mut malformed, 8, 0xff)
+    match gpu.frame_encode(mut ctx, malformed) {
+        Error(err) => assert(err.code == gpu.ERR_INVALID_CMD),
+        Ok(()) => fail("a malformed command stream was accepted"),
+    }
+    let mut enc = gpu.cmd.new_encoder(128)
+    gpu.cmd.begin_render(
+        mut enc,
+        gpu.texture_id(target),
+        gpu.TEX_ID_NONE,
+        gpu.TEX_ID_NONE,
+        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0,
+        8,
+        8,
+    )
+    gpu.cmd.end_render(mut enc)
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 8)
+    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    let mut got = filled(8, 0)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    assert(read_word(got, 0) == 0x11223344 && read_word(got, 4) == 0x55667788)
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
+fn submit_with_dropped_resources(
+    mut ctx: gpu.Context,
+    dst: gpu.Buffer,
+    at: u64,
+    value: u32,
+) -> Result[(), gpu.GfxError] waits {
+    let src = gpu.create_buffer(mut ctx, 4, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
+    let unused = gpu.create_buffer(mut ctx, 4, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
+    let target = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 64,
+            height: 64,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_RT | gpu.TEX_TRANSFER_SRC,
+            sample_count: 1,
+        ),
+    )?
+    let words: List[u32] = [value]
+    gpu.upload_u32(mut ctx, src, 0, words)?
+    begin(mut ctx)?
+    let mut enc = gpu.cmd.new_encoder(256)
+    gpu.cmd.begin_render(
+        mut enc,
+        gpu.texture_id(target),
+        gpu.TEX_ID_NONE,
+        gpu.TEX_ID_NONE,
+        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0,
+        64,
+        64,
+    )
+    gpu.cmd.end_render(mut enc)
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, at, 4)
+    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    gpu.upload_u32(mut ctx, unused, 0, words)
+}
+
+// Every buffer and texture is dropped while its frame may still run, and one of the two buffers
+// also with an upload still queued.
+@test
+fn headless_resources_dropped_in_flight(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
+    let dst = gpu.create_buffer(mut ctx, 32, gpu.USAGE_READBACK)?
+    let mut value = 0x100u32
+    for i in 0u64 .. 8 {
+        submit_with_dropped_resources(mut ctx, dst, i * 4, value)?
+        value += 1
+    }
+    let mut got = filled(32, 0)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    let mut expected = 0x100u32
+    for i in 0u64 .. 8 {
+        assert(read_word(got, i * 4) == expected)
+        expected += 1
+    }
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
+// The frame still reads a buffer dropped after encoding, while later uploads fill the staging
+// memory and have to be submitted before the frame is.
+@test
+fn headless_resources_dropped_before_submit(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
+    let dst = gpu.create_buffer(mut ctx, 4, gpu.USAGE_READBACK)?
+    let late = gpu.create_buffer(mut ctx, 20 * MIB, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
+    begin(mut ctx)?
+    encode_copy_of_dropped_buffer(mut ctx, dst, 0x51525354)?
+    gpu.upload_u8(mut ctx, late, 0, filled(20 * MIB, 1))?
+    gpu.frame_latch_and_submit(mut ctx, dst, 0, list.new())?
+    let mut got = filled(4, 0)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    assert(read_word(got, 0) == 0x51525354)
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
+fn encode_copy_of_dropped_buffer(
+    mut ctx: gpu.Context,
+    dst: gpu.Buffer,
+    value: u32,
+) -> Result[(), gpu.GfxError] waits {
+    let src = gpu.create_buffer(mut ctx, 4, gpu.USAGE_HOST_RING | gpu.USAGE_STORAGE)?
+    let words: List[u32] = [value]
+    gpu.upload_u32(mut ctx, src, 0, words)?
+    let mut enc = gpu.cmd.new_encoder(40)
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 4)
+    gpu.frame_encode(mut ctx, gpu.cmd.finish(take enc))
+}
+
+fn put_quad(mut out: Bytes, x0: f32, y0: f32, x1: f32, y1: f32, color: u32) {
+    let xs: List[f32] = [x0, x1, x1, x0]
+    let ys: List[f32] = [y0, y0, y1, y1]
+    let us: List[f32] = [0.0, 1.0, 1.0, 0.0]
+    let vs: List[f32] = [0.0, 0.0, 1.0, 1.0]
+    for i in 0u64 .. 4 {
+        std.codec.put_f32(mut out, xs[i])
+        std.codec.put_f32(mut out, ys[i])
+        std.codec.put_f32(mut out, us[i])
+        std.codec.put_f32(mut out, vs[i])
+        list.put_word_le(mut out, color)
+        list.put_word_le(mut out, 0u32)
+    }
+}
+
+// Colours are RGBA8 with R in the low byte. A mode 0 quad outputs vertex colour times texel
+// (docs/layouts.md#ui-vertex), and every quad edge lies on a pixel edge.
+fn expected_pixel(x: u64, y: u64) -> u32 {
+    if x >= 1 && x < 3 && y >= 5 && y < 8 {
+        // White at alpha 128 over opaque black: colour 255 * 128 / 255, alpha 128 + 255 * 127 / 255.
+        return 0xff808080
+    }
+    if x >= 4 && y < 4 {
+        // Each texel covers 2x2 pixels.
+        let top: List[u32] = [0xff0000ff, 0xff00ff00]
+        let bottom: List[u32] = [0xffff0000, 0xffffffff]
+        let column = (x - 4) / 2
+        return if y < 2 {
+            top[column]
+        } else {
+            bottom[column]
+        }
+    }
+    0xff000000
+}
+
+fn near(a: u32, b: u32) -> bool {
+    let mut ok = true
+    for shift in 0u32 .. 4 {
+        let x = (a >> (shift * 8)) & 255
+        let y = (b >> (shift * 8)) & 255
+        let d = if x > y {
+            x - y
+        } else {
+            y - x
+        }
+        ok = ok && d <= 1
+    }
+    ok
+}
+
+fn ui_pipeline(
+    mut ctx: gpu.Context,
+    vs: Bytes,
+    fs: Bytes,
+    flags: u32,
+) -> Result[gpu.Pipeline, gpu.GfxError] waits {
+    gpu.create_graphics_pipeline(
+        mut ctx,
+        vs,
+        fs,
+        gpu.GraphicsPipelineDesc(
+            slot_id: 0,
+            color_format: gpu.FORMAT_RGBA8_UNORM,
+            depth_format: 0,
+            sample_count: 1,
+            flags: gpu.PSO_BLEND_ENABLE | flags,
+            push_const_bytes: 20,
+            vs_entry_len: 0,
+            fs_entry_len: 0,
+        ),
+    )
+}
+
+// Draws an 8x8 image through the pipeline, texture, push constant and indexed draw calls and
+// compares every pixel with the image above, one 8-bit step per channel allowed for the backend's
+// UNORM rounding. Nothing sets dynamic state, so the viewport is the whole target. The quads wind
+// clockwise on screen, which makes them back faces, and the last one covers the image but culls them.
+@test
+fn headless_draws_the_expected_image(
+    f: Foreign[gpu.Gfx],
+    shaders: Dir,
+) -> Result[(), gpu.GfxError] waits {
+    let empty: Bytes = list.new()
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
+    let vs = shader(shaders, "ui_vs.spv")
+    let fs = shader(shaders, "ui_fs.spv")
+    let pipeline = ui_pipeline(mut ctx, vs, fs, gpu.PSO_CULL_FRONT)?
+    let culled = ui_pipeline(mut ctx, vs, fs, gpu.PSO_CULL_BACK)?
+    let target = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 8,
+            height: 8,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_RT | gpu.TEX_TRANSFER_SRC,
+            sample_count: 1,
+        ),
+    )?
+    let texels = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 2,
+            height: 2,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_SAMPLED,
+            sample_count: 1,
+        ),
+    )?
+    let white = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 1,
+            height: 1,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_SAMPLED,
+            sample_count: 1,
+        ),
+    )?
+    let mut texel_bytes: Bytes = list.with_capacity(16)
+    let texel_words: List[u32] = [0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff]
+    for word in texel_words {
+        list.put_word_le(mut texel_bytes, word)
+    }
+    gpu.upload_texture_u8(mut ctx, texels, 0, 0, texel_bytes)?
+    gpu.upload_texture_u8(mut ctx, white, 0, 0, filled(4, 0xff))?
+    let mut vertex_bytes: Bytes = list.with_capacity(288)
+    put_quad(mut vertex_bytes, 1.0, 5.0, 3.0, 8.0, 0x80ffffff)
+    put_quad(mut vertex_bytes, 4.0, 0.0, 8.0, 4.0, 0xffffffff)
+    put_quad(mut vertex_bytes, 0.0, 0.0, 8.0, 8.0, 0xffffffff)
+    let vertices = gpu.create_buffer(mut ctx, 288, gpu.USAGE_HOST_RING | gpu.USAGE_STORAGE)?
+    gpu.upload_u8(mut ctx, vertices, 0, vertex_bytes)?
+    let index_words: List[u32] = [0, 1, 2, 0, 2, 3]
+    let indices = gpu.create_buffer(mut ctx, 24, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_INDEX)?
+    gpu.upload_u32(mut ctx, indices, 0, index_words)?
+    let dst = gpu.create_buffer(mut ctx, 256, gpu.USAGE_READBACK)?
+    begin(mut ctx)?
+    let mut enc = gpu.cmd.new_encoder(512)
+    gpu.cmd.begin_render(
+        mut enc,
+        gpu.texture_id(target),
+        gpu.TEX_ID_NONE,
+        gpu.TEX_ID_NONE,
+        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        8,
+        8,
+    )
+    gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
+    gpu.cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.cmd.INDEX_U32)
+    let textures: List[u32] = [gpu.texture_id(white), gpu.texture_id(texels), gpu.texture_id(white)]
+    let mut base = 0i32
+    for quad in 0u64 .. 3 {
+        if quad == 2 {
+            gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(culled))
+        }
+        let mut push: Bytes = list.with_capacity(20)
+        list.put_word_le(mut push, gpu.buffer_id(vertices))
+        list.put_word_le(mut push, textures[quad])
+        list.put_word_le(mut push, 1u32)
+        std.codec.put_f32(mut push, 0.125)
+        std.codec.put_f32(mut push, 0.125)
+        gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_VERTEX | gpu.cmd.STAGE_FRAGMENT, 0, push)?
+        gpu.cmd.draw_indexed(mut enc, 6, 1, 0, base, 0)
+        base += 4
+    }
+    gpu.cmd.end_render(mut enc)
+    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
+    gpu.cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
+    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    let mut pixels = filled(256, 0)
+    gpu.download_u8(mut ctx, dst, 0, mut pixels)?
+    for y in 0u64 .. 8 {
+        for x in 0u64 .. 8 {
+            let got = read_word(pixels, (y * 8 + x) * 4)
+            let want = expected_pixel(x, y)
+            if !near(got, want) {
+                fail("pixel (\(x), \(y)) is \(got), expected \(want)")
+            }
+        }
+    }
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
+fn shader(shaders: Dir, name: String) -> Bytes waits {
+    let mut out: Bytes = list.new()
+    match std.file.read(shaders, mut out, name) {
+        Ok(_) => take out,
+        Error(_) => fail("cannot read \(name)"),
+    }
+}

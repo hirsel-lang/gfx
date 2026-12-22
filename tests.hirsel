@@ -555,6 +555,13 @@ fn slang_rules(mut errors: String, path: String, text: String) {
             "SV_InstanceID subtracts base_instance on Metal; use SV_VulkanInstanceID",
         )
     }
+    if has_word(text, "SV_VertexID") {
+        note(
+            mut errors,
+            path,
+            "SV_VertexID subtracts vertex_offset on Vulkan; use SV_VulkanVertexID",
+        )
+    }
     for prefix in ["WaveMulti", "WaveMask", "WaveShuffle"] {
         if let Some(w) = word_from(text, prefix) {
             note(mut errors, path, "\(w) is unsupported on Metal")
@@ -693,7 +700,7 @@ fn read_uncommented(work: Dir, path: String) -> Result[String, String] waits {
 }
 
 // The Slang sources and the MSL generated from them keep to what Metal runs: no RWTexture2D
-// or fence, no SV_InstanceID, no unsupported wave intrinsics, no 64-bit atomics, no discard
+// or fence, no SV_InstanceID or SV_VertexID, no unsupported wave intrinsics, no 64-bit atomics, no discard
 // in opaque voxel or decal shaders, and no top-level MSL function defined in two units that
 // are linked into one metallib.
 @test

@@ -1,7 +1,7 @@
 // Instanced static-mesh pipeline (Vulkan 1.3 + Metal 3), flat shaded.
 //
 // - One indexed draw renders `instance_count` copies of one static mesh. The bound index buffer
-//   selects vertices; SV_VertexID is the index value and SV_VulkanInstanceID picks the instance.
+//   selects vertices; SV_VulkanVertexID is the index plus the vertex offset and SV_VulkanInstanceID picks the instance.
 // - Vertex (24 B): float3 position, float3 face normal. Vertices are not shared across faces, so
 //   every triangle carries its own face normal and shading is flat.
 // - Instance (64 B): three float4 rows of a 3x4 affine transform (world = M * [p, 1]), then one
@@ -34,7 +34,7 @@ struct MeshVsOut {
 
 [shader("vertex")]
 MeshVsOut vs_mesh(
-    uint vertex_id   : SV_VertexID,
+    uint vertex_id   : SV_VulkanVertexID,
     uint instance_id : SV_VulkanInstanceID)
 {
     MeshVsOut o;

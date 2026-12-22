@@ -15,7 +15,7 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 | Path | Description |
 | --- | --- |
 | `hirsel.hdata`, `gfx.hirsel`, `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel`, `native.hirsel`, `tests.hirsel` | Hirsel 1.0.0 package, native interface, command-stream encoder/decoder, pacer, packed geometry helpers, and pure-Hirsel laws |
-| `c/hgfx.h` | Public 36-symbol C ABI |
+| `c/hgfx.h` | Public 39-symbol C ABI |
 | `c/hgfx_clipboard.c` | Clipboard entry points and the headless per-process clipboard; the windowed backends read and write the system clipboard in their window shims |
 | `c/hgfx_display.c`, `c/hgfx_display_layout.h` | Display and mode records, mode ordering, placement checks and the headless display; the layout header restates `gfx.hirsel`'s layout constants and a law checks it |
 | `c/hgfx_cmd.h`, `c/hgfx_cmd.c` | Bounds-checked 18-opcode binary command-stream decoder |
@@ -28,6 +28,16 @@ Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux
 | `tests/c/` | Headless Linux Vulkan + lavapipe + `VK_LAYER_KHRONOS_validation` + SyncVal smoke suite (with independent C99 CPU rasterizer oracle) and Darwin Metal smoke test |
 | `bench/bench_p4.c` | Linux Vulkan submission benchmark comparing paged single instanced draw vs indirect-count vs CPU draw loop |
 | `build.sh` | Reproducible static archive builder (`libhgfx.a`) with FFI-3 ELF/Mach-O symbol & section verification |
+
+## Tested platforms
+
+| Platform | Backend | What CI does |
+| --- | --- | --- |
+| Linux `x86_64`, Wayland | Vulkan 1.3 | Runs it on Mesa lavapipe, a software driver: headless rendering through Hirsel and C, and windowed frames against weston, sway and an in-process compositor. No hardware GPU |
+| macOS `aarch64` | Metal 3 | Runs the C API on the hosted runner's virtual GPU, headless and windowed. The Hirsel package is not run there |
+| Web | WebGPU | Replays the Vulkan suite's recorded C calls in Chrome on SwiftShader, a software driver, and tests resize, refused streams and device loss. Safari and Firefox are not run |
+| Linux `aarch64` | Vulkan 1.3 | Neither compiled nor run, and no archive is shipped |
+| Windows | None | No backend |
 
 ## Native package support
 
@@ -81,6 +91,19 @@ direction setting, as libinput's do on Wayland. On macOS, Quit (Command-Q, the
 app menu, the Dock) sends `EVENT_CLOSE` instead of ending the process, and the
 app and Window menus' commands are not key events. Pass an empty output buffer
 to `gfx.save_pso_cache` to query its size.
+
+Uploads to `gfx.USAGE_DEVICE_ONLY` buffers and to textures may be as large as
+the resource. A buffer upload takes effect before the next submitted frame, also
+when a command stream is rejected first. On Vulkan it stays queued through a
+failed submit too. Vulkan uploads share 16 MiB of staging memory. When it
+fills, the upload call waits for earlier frames or submits the queue early.
+Uploads made between `frame_encode` and submit cannot do that while the encoded
+frame carries uploads of its own, so they return `ERR_OOM` when the staging
+memory is full. Buffers, textures and pipelines may be dropped while a frame
+still uses them. The backend frees them when the frame finishes.
+
+After `ERR_DEVICE_LOST`,
+drop the context and create a new one.
 
 For CPU readback, create a buffer with `gfx.USAGE_READBACK` and encode a GPU
 copy into it. After submission, `gfx.download_u8` waits for queued GPU work
@@ -144,6 +167,11 @@ client sets the selection or the context is destroyed.
 
 ### Render targets and viewport depth
 
+Until a command stream sets them, the viewport and scissor cover the whole render
+target, a counter-clockwise triangle faces front, depth bias is zero, and each
+pipeline's `PSO_CULL_BACK` or `PSO_CULL_FRONT` flag chooses the culled faces. Set
+dynamic state again in each render pass that needs it.
+
 Emit `cmd.BARRIER_RENDER_TO_SAMPLED` after `cmd.end_render` to make the just-written
 color image available to fragment shaders in later passes. Create the stored
 color or MSAA resolve target with `gfx.TEX_SAMPLED`.
@@ -193,7 +221,7 @@ hirsel inspect . --foreign-header hirsel.ai/gfx@1/native > c/hgfx_abi.h
 ./build.sh
 
 # Run Hirsel verification gates
-hirsel fmt --check cmd.hirsel gfx.hirsel pacer.hirsel tests.hirsel voxel.hirsel tests/headless/readback.hirsel
+hirsel fmt --check cmd.hirsel gfx.hirsel pacer.hirsel tests.hirsel voxel.hirsel tests/headless/readback.hirsel tests/headless/render.hirsel
 hirsel fmt --check --signatures native.hirsel
 hirsel check . --frozen
 hirsel audit . --frozen
@@ -221,7 +249,7 @@ cc -std=c11 -Wall -Wextra -Werror -Ic -Ic/wayland_gen -Itests/c/wayland_gen \
 tools/sway-law.sh build/test_wayland_clipboard
 ```
 
-## P4 Linux Benchmark (Mesa lavapipe, 2,048 blocks / 65,536 quads, 256×256)
+## P4 Linux Benchmark (software driver: Mesa lavapipe, 2,048 blocks / 65,536 quads, 256×256)
 
 | Variant | Draws | Cmd Stream | CPU Encode (µs) | Frame (ms, SW lavapipe) |
 | --- | ---: | ---: | ---: | ---: |
@@ -229,7 +257,7 @@ tools/sway-law.sh build/test_wayland_clipboard
 | Indirect-count (`bench/` only) | 1 | 216 B | 18.7 µs | 53.16 ms |
 | CPU draw loop (`bench/` only) | 2,048 | 49,328 B | 125.6 µs | 53.71 ms |
 
-Hardware GPU numbers (including Apple Silicon Metal 3) are recorded on target hardware; the paged single instanced draw is the sole shipped voxel render path so Metal 3 and Vulkan 1.3 share one uniform command stream.
+These frame times are CPU rasterization and say nothing about GPU speed. No hardware GPU result is recorded. The paged single instanced draw is the sole shipped voxel render path so Metal 3 and Vulkan 1.3 share one uniform command stream.
 
 ### Ordered pointer samples
 

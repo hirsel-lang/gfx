@@ -40,7 +40,7 @@ struct UiVsOut {
 };
 
 [shader("vertex")]
-UiVsOut vs_ui(uint vertex_id : SV_VertexID) {
+UiVsOut vs_ui(uint vertex_id : SV_VulkanVertexID) {
     UiVertex v = g_heap.buffers[NonUniformResourceIndex(g_pc.vertex_buf_id)].Load<UiVertex>(vertex_id * 24u);
     UiVsOut o;
     float ndc_x = v.pos.x * g_pc.inv_screen_w * 2.0 - 1.0;

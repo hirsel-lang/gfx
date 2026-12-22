@@ -34,7 +34,7 @@ struct SdfDecalVsOut {
 
 [shader("vertex")]
 SdfDecalVsOut vs_sdf_decal(
-    uint vertex_id   : SV_VertexID,
+    uint vertex_id   : SV_VulkanVertexID,
     uint instance_id : SV_VulkanInstanceID)
 {
     SdfDecalVsOut o;
