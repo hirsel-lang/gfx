@@ -102,6 +102,11 @@ jobs:
           git diff --exit-code -- shaders/out
           test -z "$(git status --porcelain -- shaders/out)"
 
+      - name: Test the WGSL builder and the WebGPU backend's limit fallbacks
+        run: |
+          python3 tests/web/test_build_wgsl.py
+          node tests/web/test_webgpu_fallbacks.mjs
+
       - name: Build libhgfx.a and audit FFI-3 ELF rules
         run: ./build.sh
 
@@ -305,3 +310,13 @@ jobs:
             -framework CoreGraphics -framework Foundation -framework ApplicationServices -framework Carbon \
             -lobjc -lm -o build/test_macos_input
           ./build/test_macos_input
+
+      - name: Withhold Metal completion and drawables, then recover the frame loop
+        run: |
+          clang -std=c11 -O2 -fno-objc-arc -fno-objc-msgsend-selector-stubs \
+            -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -Itests/c tests/c/test_metal_frame_pressure.m \
+            build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o build/obj/hgfx_win_macos.o \
+            -framework Metal -framework QuartzCore -framework Cocoa -framework GameController \
+            -framework CoreGraphics -framework Foundation -lobjc -lm -o build/test_metal_frame_pressure
+          ./build/test_metal_frame_pressure

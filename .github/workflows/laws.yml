@@ -20,6 +20,15 @@ jobs:
     with:
       allow: '{".":"Foreign"}'
       tests: . --grant Fs --fixture package=.
+      required: |
+        hirsel.ai/gfx@1/tests/law_command_stream_rejects_malformed
+        hirsel.ai/gfx@1/tests/law_display_layout_header_matches_gfx
+        hirsel.ai/gfx@1/tests/law_empty_queue_pacer
+        hirsel.ai/gfx@1/tests/law_pointer_sample_clock_crosses_packed_boundary
+        hirsel.ai/gfx@1/tests/law_quad8_round_trip_and_ao_flip
+        hirsel.ai/gfx@1/tests/law_sdf_decal_80_byte_pack
+        hirsel.ai/gfx@1/tests/law_shaders_keep_the_metal_portability_rules
+        hirsel.ai/gfx@1/tests/law_viewport_depth_packet_validation
       setup: sudo apt-get update && sudo apt-get install -y libvulkan-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
       # The frame loop recovers after Vulkan and Wayland pressure.
       checks: |
