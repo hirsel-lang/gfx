@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "local/gfx_ui_frame",
     version: "0.1.0",
-    min_hirsel: "0.5.0",
+    min_hirsel: "0.5.1",
     charge: ChargeV1,
     sources: [("ui_frame.hirsel", "ui_frame")],
     dependencies: [
