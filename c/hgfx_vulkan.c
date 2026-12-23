@@ -23,9 +23,9 @@ HIRSEL_ABI_TEXT
 #include <string.h>
 
 /*
- * Direct Vulkan 1.3 backend for hirsel.ai/gfx (Linux x86_64 / ARM64).
+ * Direct Vulkan 1.3 backend for hirsel.ai/gfx (Linux x86_64).
  *
- * Imports ONLY the 6 bootstrap symbols from libvulkan.so.1 (PROSPECT §7.2);
+ * Imports ONLY the 6 bootstrap symbols from libvulkan.so.1;
  * every Vulkan 1.3 core & extension entrypoint is loaded via
  * vkGetInstanceProcAddr / vkGetDeviceProcAddr (zero dlopen).
  *
@@ -35,9 +35,9 @@ HIRSEL_ABI_TEXT
  *   - Persistent mapped ReBAR/UMA host ring + batched staging copies
  *   - Persistent VkPipelineCache
  *   - Opportunistic VK_EXT_present_timing (Spec v3) & VK_EXT_graphics_pipeline_library
- *   - A5: 4x MSAA forward rendering + alpha-to-coverage (zero depth prepass, zero TAA)
- *   - A6: Late-latched 64-byte view uniform + in-engine empty-queue pacer
- *   - P4: Single paged instanced draw (`vkCmdDrawIndexedIndirect` + indirect-count for bench)
+ *   - 4x MSAA forward rendering + alpha-to-coverage (zero depth prepass, zero TAA)
+ *   - Late-latched 64-byte view uniform + in-engine empty-queue pacer
+ *   - Single paged instanced draw (`vkCmdDrawIndexedIndirect` + indirect-count for bench)
  */
 
 /* Exactly the 6 bootstrap symbols allowed in libvulkan.so.1 L1 list */
@@ -312,7 +312,7 @@ struct HgfxContext {
     int              encode_unsubmitted;
     VkImageLayout    submitted_image_layout;
 
-    /* Shared input + A6 pacer */
+    /* Shared input and pacer */
     HgfxInputState   input;
     HgfxPacer        pacer;
     _Atomic uint64_t refcount;
@@ -644,7 +644,7 @@ static int32_t create_swapchain(HgfxContext *ctx, uint32_t req_w, uint32_t req_h
     }
 
     uint32_t min_images = caps.minImageCount;
-    /* PROSPECT §4.4 / SDL quirk: MAILBOX needs >= 3 images */
+    /* MAILBOX needs >= 3 images */
     if (pm == VK_PRESENT_MODE_MAILBOX_KHR && min_images < 3u) min_images = 3u;
     if (caps.maxImageCount > 0 && min_images > caps.maxImageCount) min_images = caps.maxImageCount;
     if (min_images > HGFX_MAX_SWAPCHAIN_IMAGES) min_images = HGFX_MAX_SWAPCHAIN_IMAGES;
@@ -1548,7 +1548,7 @@ int32_t hgfx_load_shader_library(void *ctx_handle, const uint8_t *blob_ptr, uint
     HgfxContext *ctx = ctx_handle;
     (void)blob_ptr; (void)blob_len;
     if (!ctx) return HGFX_ERR_INVALID_ARG;
-    /* Vulkan takes SPIR-V per stage in create_*_pipeline; no-op here per PROSPECT §2 */
+    /* Vulkan takes SPIR-V per stage in create_*_pipeline; no-op here */
     return HGFX_OK;
 }
 
@@ -2425,7 +2425,7 @@ static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timi
         }
     }
 
-    /* A6 Empty-Queue Pacer: delay before sampling input so GPU queue drains */
+    /* Delay before sampling input so GPU queue drains */
     uint64_t now = hgfx_mono_ns();
     uint64_t delay_ns = hgfx_pacer_compute_delay_ns(&ctx->pacer, now, ctx->present_mode, ctx->headless);
     if (!try_only && delay_ns > 0) {
@@ -2495,7 +2495,7 @@ static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timi
             return HGFX_STATUS_RESIZED;
         }
         if (ar == VK_SUBOPTIMAL_KHR) {
-            /* PROSPECT §4.4: render this image, then recreate next frame */
+            /* Render this image, then recreate next frame */
             ctx->swapchain_needs_recreate = 1;
         } else if (ar != VK_SUCCESS) {
             return vk_error(ar);
@@ -2779,7 +2779,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
             color_att.clearValue.color.float32[2] = br->clear_rgba[2];
             color_att.clearValue.color.float32[3] = br->clear_rgba[3];
 
-            /* A5: 4x MSAA resolve target */
+            /* 4x MSAA resolve target */
             if (cs == HGFX_STORE_RESOLVE && br->resolve_tex_id != HGFX_TEX_ID_NONE) {
                 color_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
                 color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
@@ -3103,7 +3103,7 @@ int32_t hgfx_frame_latch_and_submit(
     HgfxBuffer *camera_ubo = camera_ubo_handle;
     if (!ctx || !ctx->frame_active || !ctx->frame_encoded) return HGFX_ERR_INVALID_ARG;
 
-    /* A6 Late Latch: overwrite 64-byte view uniform AFTER all draws are encoded, BEFORE submit! */
+    /* Late latch: overwrite the 64-byte view uniform after all draws are encoded and before submit. */
     if (camera_ubo && camera_f32 && camera_len > 0) {
         if (camera_len > UINT64_MAX / sizeof(float)) return HGFX_ERR_INVALID_ARG;
         uint64_t bytes = camera_len * sizeof(float);
@@ -3246,7 +3246,7 @@ int32_t hgfx_validation_counts(void *ctx_handle, uint64_t *out, uint64_t out_len
     return HGFX_OK;
 }
 
-/* Internal test helpers (localized out of shipped FFI-3 archive) */
+/* Internal test helpers (localized out of shipped archive) */
 int32_t hgfx_download_u8(void *ctx_handle, void *src_handle, uint64_t src_off, uint8_t *dst, uint64_t len) {
     HgfxBuffer *src = src_handle;
     if (!src || !(src->usage_flags & HGFX_USAGE_READBACK)) return HGFX_ERR_INVALID_ARG;

@@ -563,7 +563,7 @@ static NSSize content_size(NSWindow *win) {
     return [win contentRectForFrameRect:[win frame]].size;
 }
 
-/* Ramshoot's report: sized by accessibility, entering and leaving full screen by the green
+/* A window sized by accessibility, entering and leaving full screen by the green
  * button gave back a different content size (AppKit's own saved frame, from before the
  * accessibility resize). */
 static void law_frame_after_fullscreen(NSWindow *win) {

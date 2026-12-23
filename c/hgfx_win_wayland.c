@@ -63,7 +63,7 @@ uint32_t hgfx_is_initial_thread(void) {
 /*
  * Direct Wayland client shim (zero SDL3, zero libdecor, zero dlopen).
  *
- * Implements PROSPECT-DIRECT-METAL-VULKAN §6 quirks:
+ * Implements:
  *   - zwp_relative_pointer_v1 unaccelerated deltas -> atomic fixed-point
  *   - zwp_pointer_constraints_v1 lock_pointer with NULL region + PERSISTENT
  *   - wp_fractional_scale_v1 + wp_viewporter, with wl_output integer scaling
@@ -210,7 +210,6 @@ static void window_resized(HgfxWindow *w) {
     }
 }
 
-/* --- xdg_wm_base --- */
 static void xdg_wm_base_ping(void *data, struct xdg_wm_base *base, uint32_t serial) {
     (void)data;
     xdg_wm_base_pong(base, serial);
@@ -220,7 +219,6 @@ static const struct xdg_wm_base_listener g_wm_base_listener = {
     .ping = xdg_wm_base_ping,
 };
 
-/* --- xdg_surface --- */
 static void xdg_surface_configure(void *data, struct xdg_surface *surf, uint32_t serial) {
     HgfxWindow *w = (HgfxWindow *)data;
     xdg_surface_ack_configure(surf, serial);
@@ -239,7 +237,6 @@ static const struct xdg_surface_listener g_xdg_surface_listener = {
     .configure = xdg_surface_configure,
 };
 
-/* --- xdg_toplevel --- */
 static void xdg_toplevel_configure(
     void *data, struct xdg_toplevel *tl, int32_t width, int32_t height, struct wl_array *states)
 {
@@ -300,7 +297,6 @@ static const struct xdg_toplevel_listener g_xdg_toplevel_listener = {
     .wm_capabilities = xdg_toplevel_wm_capabilities,
 };
 
-/* --- Surface scaling --- */
 static void set_scale(HgfxWindow *w, uint32_t scale_x120, int32_t buffer_scale) {
     if (w->buffer_scale != buffer_scale) {
         w->buffer_scale = buffer_scale;
@@ -452,7 +448,6 @@ static const struct zwp_locked_pointer_v1_listener locked_listener = {
     .unlocked = pointer_unlocked,
 };
 
-/* --- zwp_relative_pointer_v1 --- */
 static void rel_ptr_motion(
     void *data, struct zwp_relative_pointer_v1 *rp,
     uint32_t utime_hi, uint32_t utime_lo,
@@ -480,7 +475,6 @@ static const struct zwp_relative_pointer_v1_listener g_rel_ptr_listener = {
     .relative_motion = rel_ptr_motion,
 };
 
-/* --- Cursor and pointer constraint --- */
 static void create_cursor_surface(HgfxWindow *w) {
     if (!w->shm) return;
     static const char arrow[][13] = {
@@ -559,7 +553,6 @@ static void update_pointer_constraint(HgfxWindow *w) {
     }
 }
 
-/* --- wl_pointer --- */
 static void pointer_position(HgfxWindow *w, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
     if (!w->input) return;
     HgfxInputEvent ev = {0};
@@ -655,7 +648,6 @@ static const struct wl_pointer_listener g_pointer_listener = {
     .axis_discrete = ptr_axis_discrete,
 };
 
-/* --- wl_keyboard --- */
 static void kbd_keymap(void *data, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size) {
     (void)k;
     HgfxWindow *w = (HgfxWindow *)data;
@@ -773,7 +765,6 @@ static const struct wl_keyboard_listener g_keyboard_listener = {
     .repeat_info = kbd_repeat_info,
 };
 
-/* --- Clipboard: wl_data_device, wl_data_offer, wl_data_source --- */
 static void destroy_offer(struct wl_data_offer *offer) {
     if (!offer) return;
     free(wl_data_offer_get_user_data(offer));
@@ -985,7 +976,6 @@ static void destroy_clipboard(HgfxWindow *w) {
     w->data_mgr = NULL;
 }
 
-/* --- wl_seat --- */
 static void add_cursor_shape(HgfxWindow *w) {
     if (w->pointer && w->cursor_shape_mgr && !w->cursor_shape) {
         w->cursor_shape = wp_cursor_shape_manager_v1_get_pointer(w->cursor_shape_mgr, w->pointer);
@@ -1052,7 +1042,6 @@ static const struct wl_seat_listener g_seat_listener = {
     .name = seat_name,
 };
 
-/* --- wl_registry --- */
 static void registry_global(
     void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver)
 {

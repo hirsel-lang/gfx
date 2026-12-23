@@ -1,11 +1,11 @@
-// A5 + A6 + P4 Forward Voxel Shader (4x MSAA, memoryless depth/color on Metal).
+// Forward voxel shader (4x MSAA, memoryless depth/color on Metal).
 //
-// - P4: One paged instanced draw: `block = visible[SV_VulkanInstanceID >> 6]`.
-//       Slots past `block.quad_count` emit a degenerate triangle.
-// - A5: Forward shading, zero `discard` in opaque fragment shader; cutout
-//       variant uses alpha-to-coverage without `discard`.
-// - A6: Reads the 64-byte late-latched CameraUbo view_proj matrix.
-// - Metal guardrail #2: Uses SV_VulkanInstanceID, never SV_InstanceID.
+// - One paged instanced draw: `block = visible[SV_VulkanInstanceID >> 6]`.
+//   Slots past `block.quad_count` emit a degenerate triangle.
+// - Zero `discard` in opaque fragment shader; cutout
+//   variant uses alpha-to-coverage without `discard`.
+// - Reads the 64-byte late-latched CameraUbo view_proj matrix.
+// - Uses SV_VulkanInstanceID, never SV_InstanceID.
 // - Quad8 corners are in voxels; `voxel_size` scales them to world units, and the caller's
 //   palette buffer holds one RGBA8 word per 12-bit material id (docs/layouts.md#voxel-push).
 
@@ -46,7 +46,7 @@ VsOut vs_voxel(
 
     VisibleBlock vb = g_heap.buffers[NonUniformResourceIndex(g_pc.visible_buf_id)].Load<VisibleBlock>(block_idx * 32u);
     if (local_quad >= vb.quad_count) {
-        // P4 degenerate triangle for unused slots in the 64-quad page
+        // Degenerate triangle for unused slots in the 64-quad page
         o.clip_pos = float4(0.0, 0.0, 0.0, 1.0);
         o.color    = float3(0.0, 0.0, 0.0);
         o.alpha    = 0.0;
@@ -76,13 +76,13 @@ VsOut vs_voxel(
     return o;
 }
 
-// A5 opaque forward fragment shader: ZERO `discard` so TBDR HSR stays exact!
+// No `discard`: it would disable hidden surface removal on tile-based GPUs.
 [shader("fragment")]
 float4 fs_voxel_opaque(VsOut i) : SV_Target0 {
     return float4(i.color, i.alpha);
 }
 
-// A5 cutout forward fragment shader: relies on hardware alpha-to-coverage with 4x MSAA, ZERO `discard`.
+// Cutouts use alpha-to-coverage with 4x MSAA instead of `discard`.
 [shader("fragment")]
 float4 fs_voxel_cutout(VsOut i) : SV_Target0 {
     return float4(i.color, saturate(i.alpha));

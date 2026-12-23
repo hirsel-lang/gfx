@@ -5,7 +5,7 @@
 #include <time.h>
 
 /*
- * A6 In-Engine Empty-Queue Pacer (shared identically between Vulkan 1.3 and Metal 3).
+ * Empty-queue pacer, shared by the Vulkan and Metal backends.
  *
  * Delays input sampling / frame begin until the GPU queue is expected to be
  * empty based on smoothed frame-completion times, minimizing click-to-photon

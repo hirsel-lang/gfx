@@ -5,7 +5,7 @@
 // - Slope-scaled depth bias + caller normal offset prevent z-fighting on coplanar faces.
 // - Samples a caller-supplied single-channel SDF atlas; coverage via hardware
 //   alpha-to-coverage under MSAA with ZERO `discard`.
-// - Metal guardrail #2: Uses SV_VulkanInstanceID, never SV_InstanceID.
+// - Uses SV_VulkanInstanceID, never SV_InstanceID.
 
 import common;
 

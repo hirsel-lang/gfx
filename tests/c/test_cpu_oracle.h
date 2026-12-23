@@ -11,7 +11,7 @@
 
 /*
  * Independent C99 CPU software rasterizer and wire-encoder oracle for Quad8
- * voxel scenes and the 17-opcode command stream. Used by both Linux Vulkan and
+ * voxel scenes and the 18-opcode command stream. Used by both Linux Vulkan and
  * macOS Metal tests.
  */
 

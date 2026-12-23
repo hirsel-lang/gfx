@@ -11,12 +11,7 @@
 #include "test_cpu_oracle.h"
 
 /*
- * Linux Vulkan 1.3 headless smoke tests (Mesa lavapipe + VK_LAYER_KHRONOS_validation + SyncVal):
- *   1. Lifecycle + surface info + zero validation/SyncVal errors.
- *   2. P4 compute cull + Quad8 forward rasterization vs independent C99 CPU rasterizer oracle.
- *   3. 4x MSAA forward render + resolve + alpha-to-coverage cutout pass with zero validation errors.
- *   4. A6 late-latch proof: view_proj overwritten at latch time shifts the rendered quad.
- *   5. Command-stream decoder round-trip (all 17 opcodes + malformed rejection + optional Hirsel binary check).
+ * Linux Vulkan 1.3 headless smoke tests (Mesa lavapipe + VK_LAYER_KHRONOS_validation + SyncVal).
  */
 
 static int g_cmd_count = 0;
@@ -245,7 +240,7 @@ int main(int argc, char **argv) {
     uint32_t id_c4x  = hgfx_texture_bindless_id(ctx, tex_c4x, 0u);
     uint32_t id_d4x  = hgfx_texture_bindless_id(ctx, tex_d4x, 0u);
 
-    /* Test 2: P4 compute cull + Quad8 render vs CPU software rasterizer oracle */
+    /* Test 2: compute cull + Quad8 render vs CPU software rasterizer oracle */
     printf("[test 2] P4 Quad8 scene vs independent C99 CPU rasterizer oracle...\n");
     float vp_a[16];
     oracle_mat4_ortho(0.0f, 8.0f, 0.0f, 8.0f, 0.0f, 10.0f, vp_a);
@@ -311,7 +306,7 @@ int main(int argc, char **argv) {
     printf("  PASS\n");
 
     /* Test 3: 4x MSAA forward render + resolve + alpha-to-coverage cutout */
-    printf("[test 3] A5 4x MSAA forward resolve + alpha-to-coverage cutout...\n");
+    printf("[test 3] 4x MSAA forward resolve + alpha-to-coverage cutout...\n");
     assert(hgfx_frame_begin(ctx, timing, 7u) == HGFX_OK);
     cmd_reset(&cb);
     cmd_begin_render(&cb, id_c4x, id_c1x, id_d4x,
@@ -339,8 +334,8 @@ int main(int argc, char **argv) {
     assert(msaa_lit > 500u);
     printf("  PASS\n");
 
-    /* Test 4: A6 Late-Latch Proof (write Matrix A before encode, Matrix B at latch) */
-    printf("[test 4] A6 late-latch view_proj proof...\n");
+    /* Test 4: late latch (write Matrix A before encode, Matrix B at latch) */
+    printf("[test 4] late-latch view_proj proof...\n");
     float vp_left[16], vp_right[16];
     /* Left-shifted camera places [1..5] on right; Right-shifted camera places [1..5] on left */
     oracle_mat4_ortho(0.0f, 16.0f, 0.0f, 8.0f, 0.0f, 10.0f, vp_left);   /* quad lands in x in [0..32) */

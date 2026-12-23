@@ -32,7 +32,7 @@ enum {
     HGFX_LOAD_CLEAR      = 2u,
     HGFX_STORE_DONT_CARE = 0u,
     HGFX_STORE_STORE     = 1u,
-    HGFX_STORE_RESOLVE   = 2u, /* A5: resolve MSAA attachment into resolve_tex_id */
+    HGFX_STORE_RESOLVE   = 2u, /* resolve MSAA attachment into resolve_tex_id */
 };
 
 /* Pack load/store/sample flags for HGFX_OP_BEGIN_RENDER */

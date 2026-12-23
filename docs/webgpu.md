@@ -109,9 +109,8 @@ WGSL entry function.
 Command bytes are decoded by `web/hgfx_cmd.wasm`, which is
 `c/hgfx_cmd.c` built for wasm32 by `web/build_wasm.sh`. Packet framing and
 argument checks are therefore the native code. CI rebuilds the module with
-LLVM 21 and checks that it matches the committed bytes. The released
-Hirsel compute clang has no WebAssembly backend, so the build uses a
-system LLVM.
+LLVM 21 and checks that it matches the committed bytes. Another LLVM
+release can emit other bytes.
 
 The adapter must expose `indirect-first-instance`; without it `create`
 fails with `HGFX_ERR_UNSUPPORTED`. When `maxImmediateSize` is 0 or

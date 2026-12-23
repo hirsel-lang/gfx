@@ -1,6 +1,6 @@
-// P4 Voxel Block Culling Compute Shader (MOONSHOT-ALGOS §P4 + §A6).
+// Voxel block culling compute shader.
 //
-// Tests each 64-quad BlockDesc against the A6 widened frustum + face normal
+// Tests each 64-quad BlockDesc against the widened frustum + face normal
 // backface test, compacts surviving VisibleBlock records, and writes the single
 // DrawIndexedIndirectArgs (`indexCount = 6, instanceCount = visibleBlocks * 64`).
 //

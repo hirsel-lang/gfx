@@ -1,5 +1,5 @@
 // Common GPU structures for hirsel.ai/gfx (Vulkan 1.3 SPIR-V 1.6 + Metal 3.1).
-// Strictly adheres to PROSPECT-DIRECT-METAL-VULKAN §5 Metal guardrails:
+// Metal portability rules (law_shaders_keep_the_metal_portability_rules):
 //   - No RWTexture2D (use WTexture2D)
 //   - No SV_InstanceID (use SV_VulkanInstanceID)
 //   - Portable wave/threadgroup ops only
@@ -21,7 +21,7 @@ public struct BindlessHeap {
 };
 #endif
 
-// 8-byte packed voxel quad (PROSPECT-VOXEL-GFX §3)
+// 8-byte packed voxel quad
 public struct Quad8 {
     public uint word0; // [0..4]x [5..9]y [10..14]z [15..19]w_m1 [20..24]h_m1 [25..27]dir [28..29]dmg [30]emissive
     public uint word1; // [0..1]ao0 [2..3]ao1 [4..5]ao2 [6..7]ao3 [8..19]mat_id [20..23]sky_vis [24..27]tint_id
@@ -37,7 +37,7 @@ public struct BlockDesc {
     public uint   flags;
 };
 
-// 32-byte compacted visible block emitted by P4 compute cull
+// 32-byte compacted visible block emitted by the compute cull
 public struct VisibleBlock {
     public uint quad_offset;
     public uint quad_count;
@@ -49,12 +49,12 @@ public struct VisibleBlock {
     public uint pad1;
 };
 
-// 64-byte late-latched camera uniform (A6: overwritten right before submit)
+// 64-byte late-latched camera uniform (overwritten right before submit)
 public struct CameraUbo {
     public float4x4 view_proj;
 };
 
-// 128-byte widened frustum cull uniform (A6: widened by max turn in encode window)
+// 128-byte widened frustum cull uniform (widened by max turn in encode window)
 public struct CullUniforms {
     public float4 planes[6]; // inward-facing plane equations: dot(p.xyz, pos) + p.w >= 0
     public float4 cam_pos;
@@ -116,7 +116,7 @@ public float3 unpack_quad8_corner(
     uint sky_u = (q.word1 >> 20) & 15u;
     out_sky    = float(sky_u) / 15.0;
 
-    // Anisotropy-free AO diagonal flip (PROSPECT-VOXEL-GFX §3)
+    // Anisotropy-free AO diagonal flip
     uint flip = ((ao0 + ao2) < (ao1 + ao3)) ? 1u : 0u;
     uint c = (local_corner + flip) & 3u;
 

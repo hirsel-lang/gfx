@@ -526,7 +526,6 @@ class Context {
   _null(why) { this.lastError = why; return null; }
   _gone() { return this.destroyed || this.lost !== null; }
 
-  // --- lifecycle -----------------------------------------------------------
 
   destroy() {
     if (this.destroyed) return OK;
@@ -568,7 +567,6 @@ class Context {
 
   validationErrorCount() { return this.validationErrors.length; }
 
-  // --- input (docs/webgpu.md#input) ----------------------------------------
 
   /** hgfx_poll_input: drains whole 16-byte events into `out`; fills raw mouse words when given. */
   pollInput(out, rawMouse = null) {
@@ -662,7 +660,6 @@ class Context {
     return OK;
   }
 
-  // --- shaders and pipelines ----------------------------------------------
 
   /**
    * hgfx_load_shader_library. `library` is { manifest, sources }: the
@@ -788,7 +785,6 @@ class Context {
 
   savePsoCache() { return 0; }
 
-  // --- buffers -------------------------------------------------------------
 
   createBuffer(size, usage) {
     if (this._gone()) return this._null('device lost');
@@ -816,7 +812,7 @@ class Context {
     off = Number(off);
     if (!(off >= 0) || off > b.size || bytes.length > b.size - off) return this._refuse(ERR_INVALID_ARG, 'upload range outside the buffer');
     if (bytes.length === 0) return OK;
-    // Hirsel gap: WebGPU writes whole 4-byte words. A tail that ends at the
+    // WebGPU writes whole 4-byte words. A tail that ends at the
     // buffer end pads into allocation slack; any other unaligned write would
     // clobber neighbouring bytes and is refused.
     let payload = bytes;
@@ -878,7 +874,6 @@ class Context {
     return OK;
   }
 
-  // --- textures ------------------------------------------------------------
 
   _allocSampledSlot(fmt) {
     if (!this.f32Filterable && fmt === FORMAT_R32_FLOAT) {
@@ -959,7 +954,6 @@ class Context {
     return OK;
   }
 
-  // --- frames --------------------------------------------------------------
 
   _timing(out, now) {
     if (!out || out.length < 7) return;
@@ -1113,7 +1107,6 @@ class Context {
     return this._gone() ? this._refuse(ERR_DEVICE_LOST, this.lost || 'context destroyed') : OK;
   }
 
-  // --- bind groups ---------------------------------------------------------
 
   _gfxGroup(excluded) {
     let g = this.gfxGroups.get(excluded);

@@ -40,7 +40,7 @@ public struct HgfxBuf {
         if (atomic_region()) { hgfx_arena_atomic[word(off)].store(v); return; }
         hgfx_arena.Store(base + off, v);
     }
-    // Hirsel gap: Slang 2026.23 has no WGSL lowering for
+    // Slang 2026.23 has no WGSL lowering for
     // RWByteAddressBuffer.InterlockedAdd. Atomics require INDIRECT usage.
     public void InterlockedAdd(uint off, uint v, out uint orig) {
         orig = hgfx_arena_atomic[word(off)].add(v);

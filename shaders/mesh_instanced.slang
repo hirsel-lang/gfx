@@ -7,7 +7,7 @@
 // - Instance (64 B): three float4 rows of a 3x4 affine transform (world = M * [p, 1]), then one
 //   RGBA8 color word and 12 pad bytes. Normals go through the cofactor of M's 3x3 part, signed by
 //   det(M), so non-uniform scale and mirroring keep them outward (docs/layouts.md#mesh).
-// - Metal guardrail #2: Uses SV_VulkanInstanceID, never SV_InstanceID.
+// - Uses SV_VulkanInstanceID, never SV_InstanceID.
 
 import common;
 

@@ -1,5 +1,5 @@
 /* Freestanding string.h for the wasm32 command decoder (web/build_wasm.sh).
- * Hirsel gap: the released compute sysroot ships only stddef.h and stdint.h.
+ * Clang's own headers have no string.h, and this build uses no libc.
  * With -mbulk-memory these builtins lower to memory.copy and memory.fill, so the
  * module imports no libc symbols. */
 #ifndef HGFX_WEB_STRING_H

@@ -2,19 +2,19 @@
  * Direct Metal 3 backend for hirsel.ai/gfx (macOS Apple Silicon / aarch64-apple-darwin).
  *
  * Compiled with `-fno-objc-arc -fno-objc-msgsend-selector-stubs`.
- * Zero `@interface` / `@implementation` definitions (6379 FFI-3 compliant).
+ * Zero `@interface` / `@implementation` definitions.
  *
  * Implements:
  *   - Unified-memory zero-copy shared ring (`MTLResourceStorageModeShared | WriteCombined`)
  *   - Tier-2 Argument Buffer bindless table at `[[buffer(1)]]` + `useResource:` residency
  *   - Precompiled `.metallib` loading via `dispatch_data_create` + `newLibraryWithData:error:`
  *   - `MTLBinaryArchive` + `MTLPipelineOptionFailOnBinaryArchiveMiss`
- *   - A5: Forward 4x MSAA with `MTLStorageModeMemoryless` depth & MSAA color attachments,
+ *   - Forward 4x MSAA with `MTLStorageModeMemoryless` depth & MSAA color attachments,
  *         zero depth prepass, zero TAA, alpha-to-coverage for cutouts
- *   - A6: Late-latched 64-byte view uniform overwritten before `[cmdBuf commit]`,
+ *   - Late-latched 64-byte view uniform overwritten before `[cmdBuf commit]`,
  *         in-engine empty-queue pacer from `[cmdBuf addCompletedHandler:]`,
  *         direct `[layer nextDrawable]` — ZERO `CAMetalDisplayLink` and ZERO runloop thread
- *   - P4: Single paged instanced indirect draw (`drawIndexedPrimitives:... indirectBuffer:`)
+ *   - Single paged instanced indirect draw (`drawIndexedPrimitives:... indirectBuffer:`)
  */
 
 #import <Foundation/Foundation.h>
@@ -344,7 +344,7 @@ int32_t hgfx_set_present_mode(void *ctx_handle, uint32_t mode) {
     if (!ctx || mode > HGFX_PRESENT_FIFO_VSYNC) return HGFX_ERR_INVALID_ARG;
     ctx->present_mode = mode;
     if (ctx->layer) {
-        /* A6: no CAMetalDisplayLink; control sync directly on CAMetalLayer */
+        /* No CAMetalDisplayLink; control sync directly on CAMetalLayer */
         ctx->layer.displaySyncEnabled = (mode == HGFX_PRESENT_IMMEDIATE_TEAR) ? NO : YES;
         ctx->layer.maximumDrawableCount = (mode == HGFX_PRESENT_FIFO_VSYNC) ? 3 : 2;
     }
@@ -440,7 +440,7 @@ int32_t hgfx_load_shader_library(void *ctx_handle, const uint8_t *blob_ptr, uint
     HgfxContext *ctx = ctx_handle;
     if (!ctx || !blob_ptr || blob_len == 0) return HGFX_ERR_INVALID_ARG;
     @autoreleasepool {
-        /* Precompiled .metallib via dispatch_data_create — ZERO runtime MSL compiler! */
+        /* Precompiled .metallib via dispatch_data_create — no runtime MSL compiler. */
         dispatch_data_t data = dispatch_data_create(blob_ptr, (size_t)blob_len, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
         NSError *err = nil;
         id<MTLLibrary> lib = [ctx->device newLibraryWithData:data error:&err];
@@ -770,7 +770,7 @@ void *hgfx_create_texture(void *ctx_handle, const uint32_t *desc_u32, uint64_t d
         td.arrayLength = layers;
         td.sampleCount = samples;
 
-        /* A5: memoryless TBDR attachments on Metal for 4x MSAA color and depth */
+        /* Memoryless TBDR attachments on Metal for 4x MSAA color and depth */
         if (uflags & HGFX_TEX_MEMORYLESS) {
             td.storageMode = MTLStorageModeMemoryless;
         } else {
@@ -894,7 +894,7 @@ static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timi
             }
         }
 
-        /* Sync completion telemetry from completed handler into A6 empty-queue pacer */
+        /* Sync completion telemetry from completed handler into the empty-queue pacer */
         uint64_t done_ns = atomic_load_explicit(&ctx->last_gpu_complete_ns, memory_order_acquire);
         uint64_t sub_ns  = atomic_load_explicit(&ctx->last_gpu_submit_ns, memory_order_acquire);
         if (done_ns > ctx->pacer.last_complete_ns && sub_ns > 0) {
@@ -1206,7 +1206,6 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
     }
 
     case HGFX_OP_DRAW_INDEXED_INDIRECT: {
-        /* P4 shipped path: single paged instanced indirect draw on Metal 3 */
         if (!ctx->render_enc || !ctx->bound_index_buf ||
             c->u.draw_indexed_indirect.buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
         HgfxBuffer *ib = ctx->buffers[c->u.draw_indexed_indirect.buf_id];
@@ -1224,7 +1223,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
     }
 
     case HGFX_OP_DRAW_INDEXED_INDIRECT_COUNT:
-        /* Metal has no native drawIndexedIndirectCount; P4 paged instanced draw is the shipped path */
+        /* Metal has no native drawIndexedIndirectCount */
         return HGFX_ERR_UNSUPPORTED;
 
     case HGFX_OP_END_RENDER:
@@ -1329,7 +1328,7 @@ int32_t hgfx_frame_latch_and_submit(
         return HGFX_ERR_INVALID_ARG;
     }
     @autoreleasepool {
-        /* A6 Late Latch: overwrite 64-byte StorageModeShared view uniform AFTER encode, BEFORE commit! */
+        /* Late latch: overwrite the 64-byte StorageModeShared view uniform after encode and before commit. */
         if (camera_ubo && camera_f32 && camera_len > 0) {
             if (camera_len > UINT64_MAX / sizeof(float)) return HGFX_ERR_INVALID_ARG;
             uint64_t bytes = camera_len * sizeof(float);

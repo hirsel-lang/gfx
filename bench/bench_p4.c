@@ -12,13 +12,13 @@
 #include "../tests/c/test_cpu_oracle.h"
 
 /*
- * P4 Voxel Submission Benchmark (Linux Vulkan 1.3):
+ * Voxel submission benchmark (Linux Vulkan 1.3):
  * Compares the three Linux submission variants on the same multi-chunk Quad8 scene:
- *   1. P4 paged single instanced draw (`vkCmdDrawIndexedIndirect`, 1 draw call)
+ *   1. Paged single instanced draw (`vkCmdDrawIndexedIndirect`, 1 draw call)
  *   2. Indirect-count (`vkCmdDrawIndexedIndirectCount`, 1 count-indirect call)
  *   3. CPU draw loop (N individual `vkCmdDrawIndexedIndirect` calls)
  *
- * Only variant 1 (P4 paged single instanced draw) is the shipped voxel render path;
+ * Only variant 1 (paged single instanced draw) is the shipped voxel render path;
  * variants 2 and 3 live exclusively in this benchmark for comparative measurement.
  */
 

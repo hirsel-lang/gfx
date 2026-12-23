@@ -3,12 +3,12 @@
  *
  * Compiled with `-fno-objc-arc -fno-objc-msgsend-selector-stubs`.
  *
- * 6379 FFI-3 compliance:
+ * Link and thread rules:
  *   - ZERO `@interface` / `@implementation` Objective-C class definitions
  *     (no `__objc_classlist`, no `+load` at image load).
  *   - Window delegate class is allocated dynamically via `objc_allocateClassPair`
  *     inside `hgfx_win_create` (only after a granted call enters native code).
- *   - ZERO `CAMetalDisplayLink` and ZERO runloop thread (MOONSHOT-ALGOS §A6).
+ *   - ZERO `CAMetalDisplayLink` and ZERO runloop thread.
  *   - `GCMouse` raw unaccelerated deltas on a high-priority serial GCD queue ->
  *     `_Atomic int64_t` fixed-point accumulators (scroll read via NSEvent, avoiding
  *     macOS 26.3.1 GCMouse scroll bug).
@@ -159,7 +159,7 @@ static void os_cursor_lock(HgfxWindow *w, int on) {
         CGPoint center = CGPointMake(
             f.origin.x + f.size.width * 0.5,
             main_b.size.height - (f.origin.y + f.size.height * 0.5));
-        /* PROSPECT §6 quirk #3: warp immediately paired with disassociate to avoid 250ms stall */
+        /* Warp immediately paired with disassociate to avoid 250ms stall */
         CGWarpMouseCursorPosition(center);
         CGAssociateMouseAndMouseCursorPosition(false);
         [NSCursor hide];
@@ -331,7 +331,7 @@ static BOOL hgfx_window_can_become_key(id self, SEL _cmd) {
 }
 
 
-/* --- Content view: keyboard text through the text input system (NSTextInputClient) ---
+/* Content view: keyboard text through the text input system (NSTextInputClient).
  * KeyDown reaches the view through [NSApp sendEvent:] after hgfx_win_poll has pushed its
  * HGFX_EVENT_KEY_DOWN, and interpretKeyEvents: turns it into committed text (insertText:), marked
  * text (dead keys, IME composition) or a command. Committed text arrives as one
@@ -606,7 +606,7 @@ static void attach_gcmouse(HgfxWindow *w, GCMouse *mouse) {
     mouse.handlerQueue = w->mouse_queue;
     HgfxInputState *inp = w->input;
     _Atomic uint64_t *last_ns = &w->gcmouse_last_ns;
-    /* Raw unaccelerated deltas only (never GCMouseInput.scroll per PROSPECT §6 quirk #2) */
+    /* Raw unaccelerated deltas only (never GCMouseInput.scroll) */
     mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput *mi, float dx, float dy) {
         (void)mi;
         if (!inp) return;
@@ -625,7 +625,6 @@ static void attach_gcmouse(HgfxWindow *w, GCMouse *mouse) {
     cocoa_pointer_boundary(w);
 }
 
-/* --- The application: Quit as a close request, and the standard menus --- */
 
 /* Quit (cmd-q, the app menu, the Dock) asks every window to close with HGFX_EVENT_CLOSE, as the
  * close button does, and leaves the exit to the program. */
@@ -1007,7 +1006,7 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                     push_pointer_position(w, ev, t != NSEventTypeMouseMoved, tms);
                     int gc = gcmouse_sees(w, ev);
                     if (w->just_enabled_relative) {
-                        w->just_enabled_relative = 0; /* PROSPECT §6 quirk #3 */
+                        w->just_enabled_relative = 0;
                     } else if (!w->os_locked || !gc) {
                         int64_t adx = (int64_t)([ev deltaX] * 65536.0);
                         int64_t ady = (int64_t)([ev deltaY] * 65536.0);
@@ -1025,7 +1024,7 @@ int32_t hgfx_win_poll(HgfxWindow *w) {
                             }, HGFX_POINTER_FOCUSED);
                     }
                 } else if (t == NSEventTypeScrollWheel) {
-                    /* Always read scroll from NSEvent (PROSPECT §6 quirk #2). Wayland's sign:
+                    /* Always read scroll from NSEvent. Wayland's sign:
                      * positive is down and right, the opposite of AppKit's scrollingDelta. The
                      * deltas already carry the user's natural-scrolling setting, as libinput's
                      * do on Wayland, so isDirectionInvertedFromDevice is not consulted. */

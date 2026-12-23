@@ -1,10 +1,9 @@
 #!/bin/sh
 # Builds web/hgfx_cmd.wasm, the shared command decoder for the browser host.
 #   web/build_wasm.sh CLANG [OUT]
-# CLANG must have the WebAssembly target and wasm-ld. Hirsel gap: the released
-# compute clang (23.1.5) ships wasm-ld but no WebAssembly backend, so a system
-# LLVM builds the decoder. The module must import only the "hgfx" opcode
-# functions; the build checks this.
+# CLANG must have the WebAssembly target and wasm-ld. CI pins
+# LLVM 21, because another release can emit other bytes than the committed module.
+# The module must import only the "hgfx" opcode functions; the build checks this.
 set -eu
 clang=$1
 root=$(cd "$(dirname "$0")/.." && pwd)

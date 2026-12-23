@@ -10,8 +10,8 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 39 exported symbols, all carrying the `hgfx_` prefix (FFI-3).
- * Zero callbacks into Hirsel (FFI-1). Zero SDL3 / SDL_gpu. Zero runtime
+ * Exactly 39 exported symbols, all carrying the `hgfx_` prefix.
+ * Zero callbacks into Hirsel. Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
  * Architecture highlights:
@@ -25,7 +25,7 @@ extern "C" {
  *   - No mesh shaders.
  */
 
-/* Opaque handles (Hirsel foreign.Ptr[K], validated by FFI-6 handle table) */
+/* Opaque handles (Hirsel foreign.Ptr[K], validated by the handle table) */
 typedef struct HgfxContext   HgfxContext;   /* window + device + queue + swapchain + input */
 typedef struct HgfxBuffer    HgfxBuffer;    /* GPU buffer (or ring slice owner) */
 typedef struct HgfxTexture   HgfxTexture;   /* GPU texture + bindless index */
@@ -58,7 +58,7 @@ enum {
     HGFX_FLAG_VALIDATION_INFO = 1u << 5, /* Vulkan validation, including INFO */
 };
 
-/* Present modes (mapped cleanly to Metal + Vulkan; no CAMetalDisplayLink per A6) */
+/* Present modes (mapped cleanly to Metal + Vulkan; no CAMetalDisplayLink) */
 enum {
     HGFX_PRESENT_LOW_LATENCY_PACED = 0, /* Metal: nextDrawable + empty-queue pacer | Vk: MAILBOX / present_timing */
     HGFX_PRESENT_IMMEDIATE_TEAR    = 1, /* Metal: displaySyncEnabled=NO            | Vk: IMMEDIATE */
@@ -114,7 +114,7 @@ enum {
     HGFX_TEX_DEPTH      = 1u << 3,
     HGFX_TEX_MEMORYLESS = 1u << 4, /* A5: TBDR tile-only attachment on Metal */
     HGFX_TEX_TRANSFER_SRC = 1u << 5,
-    HGFX_TEX_MSAA_4X    = 1u << 6, /* A5: 4x MSAA forward color / depth */
+    HGFX_TEX_MSAA_4X    = 1u << 6, /* 4x MSAA forward color / depth */
 };
 
 /* Graphics pipeline descriptor layout (desc_u32[0..11])
@@ -123,7 +123,7 @@ enum {
  *   [2] depth_format (HgfxFormat, 0 = none)
  *   [3] sample_count (1 or 4)
  *   [4] flags: bit0=blend_enable, bit1=depth_test, bit2=depth_write,
- *              bit3=alpha_to_coverage (A5 cutouts), bit4=reverse_z (GEQ else LEQ),
+ *              bit3=alpha_to_coverage (cutouts), bit4=reverse_z (GEQ else LEQ),
  *              bit5=cull_back, bit6=cull_front, bit8=depth_bias (bit7 unused)
  *   [5] push_const_bytes (<= 128)
  *   [6] vs_entry_len (Metal: length in bytes of VS entry name; Vulkan: 0 -> "main")
@@ -210,14 +210,14 @@ enum {
     HGFX_OP_DRAW_SDF_DECALS             = 18u,
 };
 
-/* --- 1. Lifecycle & Windowing (OS Thread 0 / L2 pinned) --- */
+/* Lifecycle and windowing run on the process's initial OS thread. */
 uint32_t hgfx_is_initial_thread(void);
 int32_t  hgfx_last_create_error(uint8_t *out, uint64_t out_len);
 void *hgfx_create(
     uint32_t width, uint32_t height, uint32_t flags,
     const uint8_t *title_utf8, uint64_t title_len,
     const uint8_t *pso_cache_ptr, uint64_t pso_cache_len);
-int32_t  hgfx_destroy(void *ctx); /* FFI-5 release */
+int32_t  hgfx_destroy(void *ctx);
 
 int32_t  hgfx_set_present_mode(void *ctx, uint32_t mode);
 /* Displays and window placement. Record layouts: c/hgfx_display_layout.h (from gfx.hirsel).
@@ -252,7 +252,6 @@ int32_t hgfx_present_counts(void *ctx, uint64_t *out, uint64_t out_len);
  * On failure no output is written. See README.md for capture and lifetime details. */
 int32_t hgfx_validation_counts(void *ctx, uint64_t *out, uint64_t out_len);
 
-/* --- 2. Raw Input & Events (Zero Callbacks, Lock-Free Atomic Accumulation) --- */
 int32_t  hgfx_poll_input(
     void *ctx,
     uint8_t *events_out, uint64_t events_cap,
@@ -262,7 +261,6 @@ int32_t  hgfx_poll_pointer_samples(void *ctx, uint8_t *samples, uint64_t sample_
                                    uint64_t *meta, uint64_t meta_words);
 int32_t  hgfx_drain_raw_mouse(void *ctx, int64_t *raw_mouse_out, uint64_t raw_mouse_len);
 
-/* --- 3. Pipeline Cache & Precompiled Shaders (Build-Time Blobs Only) --- */
 int32_t  hgfx_load_shader_library(void *ctx, const uint8_t *blob_ptr, uint64_t blob_len);
 
 void *hgfx_create_compute_pipeline(
@@ -277,13 +275,12 @@ void *hgfx_create_graphics_pipeline(
     const uint8_t *fs_ptr, uint64_t fs_len,
     const uint32_t *desc_u32, uint64_t desc_len);
 
-int32_t  hgfx_destroy_pipeline(void *pso); /* FFI-5 release */
+int32_t  hgfx_destroy_pipeline(void *pso);
 uint32_t hgfx_pipeline_id(void *pso);
 int64_t  hgfx_save_pso_cache(void *ctx, uint8_t *out_ptr, uint64_t out_cap);
 
-/* --- 4. Zero-Copy / ReBAR Buffers & Bindless Textures --- */
 void *hgfx_create_buffer(void *ctx, uint64_t size_bytes, uint32_t usage_flags);
-int32_t     hgfx_destroy_buffer(void *buf); /* FFI-5 release */
+int32_t     hgfx_destroy_buffer(void *buf);
 uint32_t    hgfx_buffer_bindless_id(void *ctx, void *buf);
 
 int32_t  hgfx_upload_u8 (void *ctx, void *dst, uint64_t dst_off, const uint8_t  *src, uint64_t len);
@@ -294,12 +291,11 @@ int32_t  hgfx_upload_f32(void *ctx, void *dst, uint64_t dst_off, const float    
 int32_t  hgfx_download_u8(void *ctx, void *src, uint64_t src_off, uint8_t *dst, uint64_t len);
 
 void *hgfx_create_texture(void *ctx, const uint32_t *desc_u32, uint64_t desc_len);
-int32_t      hgfx_destroy_texture(void *tex); /* FFI-5 release */
+int32_t      hgfx_destroy_texture(void *tex);
 uint32_t     hgfx_texture_bindless_id(void *ctx, void *tex, uint32_t mip_or_all);
 int32_t      hgfx_upload_texture_u8(void *ctx, void *dst, uint32_t mip, uint32_t layer,
                                     const uint8_t *src, uint64_t len);
 
-/* --- 5. Frame Loop, Single-Loan Command Stream & Late-Latching --- */
 int32_t  hgfx_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len);
 int32_t  hgfx_try_frame_begin(void *ctx, uint64_t *timing_out, uint64_t timing_len);
 /* timing_out: [frame_id, now_ns, target_present_ns, last_on_glass_ns, last_gpu_ns, refresh_period_ns, flags] */

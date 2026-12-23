@@ -138,7 +138,7 @@ static void test_pipeline_cull_flags(HgfxContext *ctx) {
  * macOS Metal 3 smoke test:
  *   1. Verifies compile & link against libhgfx.a + Apple frameworks.
  *   2. If a Metal device exists on the runner (MTLCreateSystemDefaultDevice != nil),
- *      runs headless Metal offscreen Quad8 vs CPU rasterizer + A6 late-latch proof.
+ *      runs headless Metal offscreen Quad8 vs CPU rasterizer + late-latch proof.
  *      If the CI runner has no Metal GPU, the test fails: a run without a device proves nothing.
  */
 

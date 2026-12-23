@@ -2,7 +2,6 @@
 
 // Foreign declarations for all 39 `hgfx_*` symbols (c/hgfx.h).
 // The manifest pins this interface to the process's initial thread.
-// --- 1. Lifecycle & Windowing ---
 /// Returns 1 when called on the process's initial OS thread, 0 otherwise.
 pub fn is_initial_thread(f: Foreign[gfx.Gfx]) -> u32 waits
 
@@ -95,7 +94,6 @@ pub fn validation_counts(
     mut counts: List[u64],
 ) -> i32 waits
 
-// --- 2. Raw Input & Events ---
 pub fn poll_input(
     f: Foreign[gfx.Gfx],
     ctx: foreign.Ptr[gfx.ContextHandle],
@@ -116,7 +114,6 @@ pub fn drain_raw_mouse(
     mut raw_mouse_out: List[i64],
 ) -> i32 waits
 
-// --- 3. Pipeline Cache & Precompiled Shaders ---
 pub fn load_shader_library(
     f: Foreign[gfx.Gfx],
     ctx: foreign.Ptr[gfx.ContextHandle],
@@ -149,7 +146,6 @@ pub fn save_pso_cache(
     mut out: Bytes,
 ) -> i64 waits
 
-// --- 4. Zero-Copy / ReBAR Buffers & Bindless Textures ---
 pub fn create_buffer(
     f: Foreign[gfx.Gfx],
     ctx: foreign.Ptr[gfx.ContextHandle],
@@ -221,7 +217,6 @@ pub fn upload_texture_u8(
     src: Bytes,
 ) -> i32 waits
 
-// --- 5. Frame Loop, Single-Loan Command Stream & Late-Latching ---
 pub fn frame_begin(
     f: Foreign[gfx.Gfx],
     ctx: foreign.Ptr[gfx.ContextHandle],
