@@ -266,7 +266,13 @@ order. It writes up to 512 retained 48-byte records. A short buffer drains a
 prefix. Compare the returned cumulative drop count with the last poll to
 detect overflow. A focus, capture or input-source transition starts a new epoch.
 Each record carries its epoch and flags, even when overflow drops the boundary
-record. The legacy input and accumulated delta calls retain their behavior.
+record.
+
+Use `poll_input` or `drain_raw_mouse` for scroll: the wheel sums in `RawMouse`
+are the only source of it. On macOS, while the pointer isn't locked, their
+motion sums also carry a GCMouse's raw deltas, where pointer samples carry
+AppKit's accelerated ones. Each call returns the sums since the last one and
+resets them.
 
 On Wayland, `pointer_clock(sample)` identifies `WaylandRelativeClock` for
 relative motion and `WaylandButtonClock` for button edges. The former converts
