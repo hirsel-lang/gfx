@@ -1,0 +1,52 @@
+//! All Vulkan and Wayland operations borrow a single service. Virtual
+//! callbacks never need to capture a foreign grant or an owned session.
+
+pub type Wayland {
+    symbol: own fn(String) -> Result[u64, Failure] waits,
+    dispatcher: u64,
+    queue: u64,
+    next: own fn(u64) -> Result[Option[Event], Failure] waits
+}
+
+pub type Service =
+    Virtual(
+        own fn(String, List[u64], u64, mut Packet) -> Result[u64, Failure] waits,
+        Option[Wayland],
+    )
+
+fn dispatch(
+    os: Service,
+    plan: Plan,
+    name: String,
+    args: List[u64],
+    mask: u64,
+    mut p: Packet,
+) -> Result[u64, Failure] waits {
+    match os {
+        Virtual(invoke, _) => invoke(name, args, mask, mut p),
+    }
+}
+
+fn lookup_interface(os: Service, name: String) -> Result[u64, Failure] waits {
+    match os {
+        Virtual(_, Some(wl)) => (wl.symbol)(name),
+        Virtual(_, None) => Error(Unavailable(clone(name))),
+    }
+}
+
+fn listener_tokens(os: Service) -> Result[(u64, u64), Failure] waits {
+    match os {
+        Virtual(
+            _,
+            Some(wl),
+        ) => Ok((nonnull("dispatcher", wl.dispatcher)?, nonnull("queue", wl.queue)?)),
+        Virtual(_, None) => Error(Unavailable("wl_proxy_add_dispatcher")),
+    }
+}
+
+fn next_event(os: Service) -> Result[Option[Event], Failure] waits {
+    match os {
+        Virtual(_, Some(wl)) => (wl.next)(nonnull("queue", wl.queue)?),
+        Virtual(_, None) => Error(Unavailable("wayland-client.next")),
+    }
+}

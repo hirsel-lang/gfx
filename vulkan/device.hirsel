@@ -123,13 +123,22 @@ fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] waits {
     issue(os, "vkEnumeratePhysicalDevices", [c.instance, 0, 8], 6, mut devices)?
     for i in 0u64 .. arg(devices.data, 0) {
         let gpu = u64_at(devices.data, 8 + i * 8)
-        let mut props = block(1024)
+        let mut props = block(824)
         issue(os, "vkGetPhysicalDeviceProperties", [gpu, 0], 2, mut props)?
         if u32_at(props.data, 0) < 0x00403000 {
             continue
         }
-        let mut families = block(8 + 64 * 24)
-        word(mut families, 0, 64)
+        let mut count = block(4)
+        issue(os, "vkGetPhysicalDeviceQueueFamilyProperties", [gpu, 0, 0], 2, mut count)?
+        let total = arg(count.data, 0)
+        if total == 0 {
+            continue
+        }
+        if total > 65536 {
+            return Error(Invalid)
+        }
+        let mut families = block(8 + total * 24)
+        word(mut families, 0, int.narrow(total))
         issue(os, "vkGetPhysicalDeviceQueueFamilyProperties", [gpu, 0, 8], 6, mut families)?
         for j in 0u64 .. arg(families.data, 0) {
             if (u32_at(families.data, 8 + j * 24) & 3) != 3 {

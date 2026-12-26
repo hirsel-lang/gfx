@@ -6,6 +6,9 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("abi.hirsel", "vulkan"),
+        ("dispatch.hirsel", "vulkan"),
+        ("projection.hirsel", "vulkan"),
+        ("layout.hirsel", "vulkan"),
         ("device.hirsel", "vulkan"),
         ("frame.hirsel", "vulkan"),
         ("timing.hirsel", "vulkan"),

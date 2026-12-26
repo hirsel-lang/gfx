@@ -17,9 +17,9 @@ pub type Failure =
     | Busy
     | Recreate
 
-pub type Service {
-    invoke: own fn(String, List[u64], u64, mut Packet) -> Result[u64, Failure] waits
-}
+pub opaque type VulkanService {}
+
+pub opaque type SessionKind {}
 
 fn block(size: u64) -> Packet {
     let mut b: Bytes = list.with_capacity_aligned(size, 8)
@@ -72,7 +72,28 @@ fn call(
     mask: u64,
     mut p: Packet,
 ) -> Result[u64, Failure] waits {
-    (os.invoke)(name, args, mask, mut p)
+    let plan = project(name, args, mask, p)?
+    let capacity = list.len(p.data)
+    let mut saved: List[(u64, u64)] = list.with_capacity(list.len(p.pointers))
+    for at in p.pointers {
+        list.push(mut saved, (at, u64_at(p.data, at)))
+    }
+    let outcome = dispatch(os, plan, name, args, mask, mut p)
+    if list.len(p.data) != capacity {
+        return Error(Invalid)
+    }
+    for (at, offset) in saved {
+        wide(mut p, at, offset)
+    }
+    let result = outcome?
+    if !output_fits(name, mask, p) {
+        return Error(Invalid)
+    }
+    match plan.returns {
+        NoResult => Ok(0),
+        LowWord => Ok(result & 0xffffffff),
+        Token => Ok(result),
+    }
 }
 
 fn check(name: String, result: u64) -> Result[(), Failure] {

@@ -11,13 +11,6 @@ pub type Event {
     now_ns: u64
 }
 
-pub type Wayland {
-    symbol: own fn(String) -> Result[u64, Failure] waits,
-    dispatcher: u64,
-    queue: u64,
-    next: own fn(u64) -> Result[Option[Event], Failure] waits
-}
-
 pub opaque type Window {
     display: u64,
     registry: u64,
@@ -193,12 +186,10 @@ fn protocol_tables() -> Packet {
 fn retain_protocol(os: Service, mut w: Window) -> Result[(), Failure] waits {
     let mut p = protocol_tables()
     w.protocol = nonnull("malloc", raw(os, "malloc", [list.len(p.data)])?)?
-    for i in 0u64 .. list.len(p.pointers) {
-        let at = p.pointers[i]
-        let address = w.protocol + u64_at(p.data, at)
-        wide(mut p, at, address)
-    }
-    write_mapped(os, w.protocol, p.data)
+    let length = list.len(p.data)
+    let _ = checked_range(w.protocol, length, 0, length)?
+    let _ = call(os, "memcpy", [w.protocol, 0, length], 2, mut p)?
+    Ok(())
 }
 
 fn request(
@@ -241,20 +232,20 @@ fn send_request(
     Ok(())
 }
 
-fn listen(os: Service, wl: Wayland, proxy: u64) -> Result[(), Failure] waits {
-    simple(os, "wl_proxy_add_dispatcher", [proxy, wl.dispatcher, wl.queue, 0])
+fn listen(os: Service, proxy: u64) -> Result[(), Failure] waits {
+    let (dispatcher, queue) = listener_tokens(os)?
+    simple(os, "wl_proxy_add_dispatcher", [proxy, dispatcher, queue, 0])
 }
 
 fn child_proxy(
     os: Service,
-    wl: Wayland,
     proxy: u64,
     opcode: u64,
     iface: u64,
     args: List[u64],
 ) -> Result[u64, Failure] waits {
     let result = request(os, proxy, opcode, iface, args, list.len(args), "")?
-    match listen(os, wl, result) {
+    match listen(os, result) {
         Ok(()) => Ok(result),
         Error(e) => {
             let _ = raw(os, "wl_proxy_destroy", [result])
@@ -263,12 +254,12 @@ fn child_proxy(
     }
 }
 
-fn global(os: Service, wl: Wayland, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     let name: View[String] = e.text
     let iface = if name == "wl_compositor" && w.compositor == 0 {
-        (wl.symbol)("wl_compositor_interface")?
+        interface_token(os, "wl_compositor_interface")?
     } else if name == "wl_seat" && w.seat == 0 {
-        (wl.symbol)("wl_seat_interface")?
+        interface_token(os, "wl_seat_interface")?
     } else if name == "xdg_wm_base" && w.shell == 0 {
         w.protocol
     } else if name == "zwp_relative_pointer_manager_v1" && w.manager == 0 {
@@ -290,7 +281,7 @@ fn global(os: Service, wl: Wayland, mut w: Window, e: Event) -> Result[(), Failu
     } else {
         w.constraints = handle
     }
-    listen(os, wl, handle)
+    listen(os, handle)
 }
 
 fn drop_proxy(os: Service, proxy: u64) waits {
@@ -299,15 +290,15 @@ fn drop_proxy(os: Service, proxy: u64) waits {
     }
 }
 
-fn capabilities(os: Service, wl: Wayland, mut w: Window, bits: u64) -> Result[(), Failure] waits {
+fn capabilities(os: Service, mut w: Window, bits: u64) -> Result[(), Failure] waits {
     if bits & 1 != 0 && w.pointer == 0 {
-        w.pointer = child_proxy(os, wl, w.seat, 0, (wl.symbol)("wl_pointer_interface")?, [0])?
+        w.pointer = child_proxy(os, w.seat, 0, interface_token(os, "wl_pointer_interface")?, [0])?
         if w.manager != 0 {
-            w.relative = child_proxy(os, wl, w.manager, 1, w.protocol + 160, [0, w.pointer])?
+            w.relative = child_proxy(os, w.manager, 1, w.protocol + 160, [0, w.pointer])?
         }
     }
     if bits & 1 == 0 && w.pointer != 0 {
-        set_cursor_locked(os, wl, mut w, false)?
+        set_cursor_locked(os, mut w, false)?
         drop_proxy(os, w.relative)
         drop_proxy(os, w.pointer)
         w.relative = 0
@@ -315,7 +306,7 @@ fn capabilities(os: Service, wl: Wayland, mut w: Window, bits: u64) -> Result[()
         boundary(mut w.input, false, false)
     }
     if bits & 2 != 0 && w.keyboard == 0 {
-        w.keyboard = child_proxy(os, wl, w.seat, 1, (wl.symbol)("wl_keyboard_interface")?, [0])?
+        w.keyboard = child_proxy(os, w.seat, 1, interface_token(os, "wl_keyboard_interface")?, [0])?
     }
     if bits & 2 == 0 && w.keyboard != 0 {
         drop_proxy(os, w.keyboard)
@@ -324,12 +315,7 @@ fn capabilities(os: Service, wl: Wayland, mut w: Window, bits: u64) -> Result[()
     Ok(())
 }
 
-pub fn set_cursor_locked(
-    os: Service,
-    wl: Wayland,
-    mut w: Window,
-    locked: bool,
-) -> Result[(), Failure] waits {
+pub fn set_cursor_locked(os: Service, mut w: Window, locked: bool) -> Result[(), Failure] waits {
     if locked && w.lock == 0 {
         if w.constraints == 0 || w.pointer == 0 || w.relative == 0 {
             return Error(Unsupported)
@@ -337,7 +323,6 @@ pub fn set_cursor_locked(
         w
             .lock = child_proxy(
             os,
-            wl,
             w.constraints,
             1,
             w.protocol + 240,
@@ -364,17 +349,59 @@ pub fn fullscreen(os: Service, w: Window, enabled: bool) -> Result[(), Failure] 
     }
 }
 
-fn event(os: Service, wl: Wayland, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+    if e.proxy == 0 {
+        return Error(Invalid)
+    }
+    let expected: u64 = if e.proxy == w.registry {
+        if e.opcode == 0 {
+            3
+        } else {
+            1
+        }
+    } else if e.proxy == w.seat || e.proxy == w.shell || e.proxy == w.xdg {
+        1
+    } else if e.proxy == w.top {
+        if e.opcode == 0 {
+            3
+        } else {
+            0
+        }
+    } else if e.proxy == w.pointer {
+        match e.opcode {
+            0 | 3 => 4,
+            1 => 2,
+            2 | 4 => 3,
+            _ => return Error(Invalid)
+        }
+    } else if e.proxy == w.keyboard {
+        match e.opcode {
+            0 | 1 => 3,
+            2 => 2,
+            3 => 4,
+            4 => 5,
+            _ => return Error(Invalid)
+        }
+    } else if e.proxy == w.relative {
+        6
+    } else if e.proxy == w.lock {
+        0
+    } else {
+        return Ok(())
+    }
+    if list.len(e.args) != expected {
+        return Error(Invalid)
+    }
     let op = e.opcode
     let time: u32 = int.truncate(e.now_ns / 1000000)
     if e.proxy == w.registry && op == 0 {
-        return global(os, wl, mut w, e)
+        return global(os, mut w, e)
     }
     if e.proxy == w.shell && op == 0 {
         return send_request(os, w.shell, 3, [e.args[0]])
     }
     if e.proxy == w.seat && op == 0 {
-        return capabilities(os, wl, mut w, e.args[0])
+        return capabilities(os, mut w, e.args[0])
     }
     if e.proxy == w.top && op == 0 {
         if e.args[0] > 0 && e.args[1] > 0 && e.args[0] <= 0x7fffffff && e.args[1] <= 0x7fffffff {
@@ -407,10 +434,10 @@ fn event(os: Service, wl: Wayland, mut w: Window, e: Event) -> Result[(), Failur
     Ok(())
 }
 
-fn drain(os: Service, wl: Wayland, mut w: Window) -> Result[(), Failure] waits {
+fn drain(os: Service, mut w: Window) -> Result[(), Failure] waits {
     loop {
-        match (wl.next)(wl.queue)? {
-            Some(e) => event(os, wl, mut w, e)?,
+        match next_event(os)? {
+            Some(e) => event(os, mut w, e)?,
             None => return Ok(()),
         }
     }
@@ -424,36 +451,35 @@ fn display_call(os: Service, name: String, display: u64) -> Result[(), Failure] 
     Ok(())
 }
 
-fn connect(os: Service, wl: Wayland, mut w: Window, title: String) -> Result[(), Failure] waits {
+fn connect(os: Service, mut w: Window, title: String) -> Result[(), Failure] waits {
     w.display = nonnull("wl_display_connect", raw(os, "wl_display_connect", [0])?)?
     retain_protocol(os, mut w)?
-    w.registry = child_proxy(os, wl, w.display, 1, (wl.symbol)("wl_registry_interface")?, [0])?
+    w.registry = child_proxy(os, w.display, 1, interface_token(os, "wl_registry_interface")?, [0])?
     display_call(os, "wl_display_roundtrip", w.display)?
-    drain(os, wl, mut w)?
+    drain(os, mut w)?
     if w.compositor == 0 || w.shell == 0 {
         return Error(Unsupported)
     }
-    w.surface = child_proxy(os, wl, w.compositor, 0, (wl.symbol)("wl_surface_interface")?, [0])?
-    w.xdg = child_proxy(os, wl, w.shell, 2, w.protocol + 40, [0, w.surface])?
-    w.top = child_proxy(os, wl, w.xdg, 1, w.protocol + 80, [0])?
+    w.surface = child_proxy(os, w.compositor, 0, interface_token(os, "wl_surface_interface")?, [0])?
+    w.xdg = child_proxy(os, w.shell, 2, w.protocol + 40, [0, w.surface])?
+    w.top = child_proxy(os, w.xdg, 1, w.protocol + 80, [0])?
     let _ = request(os, w.top, 2, 0, [0], 0, title)?
     send_request(os, w.surface, 6, [])?
     while !w.configured {
         display_call(os, "wl_display_dispatch", w.display)?
-        drain(os, wl, mut w)?
+        drain(os, mut w)?
     }
     Ok(())
 }
 
 pub fn open_window(
     os: Service,
-    wl: Wayland,
     width: u32,
     height: u32,
     title: String,
 ) -> Result[Window, Failure] waits {
     let mut w = blank_window(width, height)
-    match connect(os, wl, mut w, title) {
+    match connect(os, mut w, title) {
         Ok(()) => Ok(take w),
         Error(e) => {
             close_window(os, take w)
@@ -466,10 +492,10 @@ pub fn create_windowed(os: Service, w: Window) -> Result[Context, Failure] waits
     create(os, w.width, w.height, w.display, w.surface)
 }
 
-pub fn pump(os: Service, wl: Wayland, mut w: Window) -> Result[(), Failure] waits {
+pub fn pump(os: Service, mut w: Window) -> Result[(), Failure] waits {
     let d = w.display
     display_call(os, "wl_display_dispatch_pending", d)?
-    drain(os, wl, mut w)?
+    drain(os, mut w)?
     let fd = raw(os, "wl_display_get_fd", [d])?
     if raw(os, "wl_display_prepare_read", [d])? != 0 {
         return Ok(())
@@ -482,7 +508,7 @@ pub fn pump(os: Service, wl: Wayland, mut w: Window) -> Result[(), Failure] wait
         Ok(1) => {
             display_call(os, "wl_display_read_events", d)?
             display_call(os, "wl_display_dispatch_pending", d)?
-            drain(os, wl, mut w)
+            drain(os, mut w)
         },
         _ => {
             let _ = raw(os, "wl_display_cancel_read", [d])

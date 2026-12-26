@@ -7,14 +7,18 @@ native archive. No application switches backend by pinning this commit alone.
 
 ## First use
 
-The rolling toolchain needs a Linux service binding to construct
-`vulkan.Service` and, for windows, `vulkan.Wayland`. No binding is included.
+The current package exposes `vulkan.Virtual(invoke, optional_wayland)` for
+laws. A live service requires the toolchain's System provider and case
+catalog. The grant marker is `hirsel.ai/gfx/vulkan@0/vulkan/VulkanService`.
+One session must own the GPU, window, event queue and all dependent
+tokens on the Initial thread. Release that session after closing the window.
+The virtual callbacks cannot capture a foreign grant or session resource.
 Start with `vulkan.probe(os)`. It creates an offscreen Vulkan device, clears
 a 13 by 7 RGBA8 target, submits a copy, checks every pixel for opaque magenta,
 and returns adapter information and the elapsed GPU time between marks 0
 and 63. It requires a working Vulkan driver and no shaders or compositor.
 
-For a window, call `open_window(os, wl, width, height, title)` and
+For a window, call `open_window(os, width, height, title)` and
 `create_windowed(os, window)`. Keep both objects on the service thread.
 Use `create(os, width, height, 0, 0)` for offscreen use. Resource creation
 returns the u32 ids encoded directly into the gfx stream. Texture and
@@ -24,7 +28,7 @@ SPIR-V. Bindless set zero has 4096 storage buffers, 4096 sampled images and
 32 samplers, with linear and nearest at indices 0 and 1. Push constants
 cover 128 bytes.
 
-1. Call `pump` and drain `poll_input` and `poll_pointer_samples`. Input
+1. Call `pump(os, mut window)` and drain `poll_input` and `poll_pointer_samples`. Input
    records are 16 bytes, pointer samples are 48 bytes and raw deltas use
    16.16 fixed point. Pass resize events to `resize` between frames.
 2. Call `frame_begin(os, mut ctx, nonblocking)`. A successful frame id
@@ -53,8 +57,10 @@ cover 128 bytes.
 
 ## Required OS service ABI
 
-Linux little-endian LP64, synchronous calls. Implement the function in
-`Service.invoke` with the named OS symbol's real signature. The argument
+The package checks Linux little-endian LP64 calls in `projection.hirsel`
+and `layout.hirsel` before dispatch. The literal names below describe the
+finite inventory for typed runtime cases. Only the toolchain assigns case
+numbers and resolves the matching Vulkan procedures. The argument
 list holds up to eight words. A set bit i in the mask changes argument i
 from an offset to a pointer into the same mutable 8-byte-aligned packet.
 Relocate each nested pointer field listed in `Packet.pointers` the same
@@ -65,8 +71,18 @@ All handles are opaque 64-bit values. Use the low 32 bits for 32-bit
 arguments. The last three arguments to vkCmdSetDepthBias are f32 bit
 patterns passed in floating-point registers. Return zero for void, the
 zero-extended low 32 bits for a 32-bit result (including VkResult), or
-the full pointer word. Report missing symbols as Unavailable. The binding
-must support copying bytes to and from mapped Vulkan memory.
+a full-width session token. The transport returns i32 separately from the
+single u64 native result. Status 0 delivers the native result, −1 reports
+Unavailable and −2 reports Invalid. Native errors keep their own bit patterns.
+
+For mapped copies, mask 1 selects the packet destination and mask 2 the
+packet source. The other argument is a logical address within the session's
+mapped range. Check the full span, owner and generation in the runtime and
+invalidate on unmap. The special Wayland protocol upload uses mask 2 with
+a nonempty offset table and a separate typed arena. Its fields contain the
+original relative offsets. Relocate them against the persistent allocation,
+keep it stable until proxies are destroyed and invalidate on free. No raw
+address, callback pointer or general libc access crosses this interface.
 
 **libvulkan.so.1**
 
@@ -113,28 +129,33 @@ wl_proxy_marshal_array_flags xkb_context_new xkb_context_unref xkb_keymap_new_fr
 xkb_keymap_unref xkb_state_key_get_utf32 xkb_state_new xkb_state_unref xkb_state_update_mask
 ```
 
-`Wayland.symbol` resolves the data addresses of wl_registry_interface,
+The same service supplies opaque interface tokens for wl_registry_interface,
 wl_compositor_interface, wl_surface_interface, wl_seat_interface,
 wl_keyboard_interface and wl_pointer_interface. The package builds and
 retains its own xdg-shell, relative-pointer and pointer-constraints tables.
-The service supplies a wl_dispatcher_func_t trampoline and a queue token.
+The runtime owns the wl_dispatcher_func_t trampoline and queue.
 The trampoline receives implementation (the queue token), target, opcode,
 wl_message and wl_argument array. Copy the target, opcode and arguments
 according to the signature before returning 0. Supply the registry global
 interface string as Event.text, low 32 bits for scalars, handles for objects
 and a monotonic receive timestamp in ns. Preserve argument positions for
 strings and arrays. Transfer keymap fd ownership to the queue. The consumer
-maps it, constructs the xkb state and closes it. `Wayland.next(queue)`
-drains events in order and returns None immediately when empty. Release
-undrained fds when disposing of the queue.
+maps it, constructs the xkb state and closes it. The event header contains
+five u64 values (proxy, opcode, receive time in ns, argument count, text
+length). Bounded loans supply the argument words and UTF-8 bytes. Status
+1 delivers an event, 0 indicates an empty queue and negative values signal
+failure. Keep the event on a short read and close undrained fds on teardown.
 
 ## Scope of verification
 
 The focused law `hirsel.ai/gfx/vulkan@0/vulkan/native_frame` checks
 independent layout offsets and wire bytes, malformed streams, lowering to
 an observed indexed draw, rollback, event packing, clock wrap, present
-accounting and delayed timestamp availability across slot reuse. It does
-not exercise a driver. A real device result requires the service binding.
+accounting and delayed timestamp availability across slot reuse. It also
+checks malformed calls before dispatch, logical ranges, persistent protocol
+relocation, negative zero in depth bias, event loans and native error words.
+Its virtual probe stops at the 364-byte mapped readback request. Only the
+live probe can verify the returned pixels.
 
 The backend currently uses coherent host-visible buffers even for
 device-only requests, conservative idle waits for shared uploads, one mip

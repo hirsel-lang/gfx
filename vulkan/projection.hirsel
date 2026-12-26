@@ -1,0 +1,232 @@
+//! Operand checks for the package's finite call inventory. These shapes
+//! constrain the emitted packets. Runtime owns binding ids, native prototypes,
+//! token provenance and generation checks.
+
+type Family = Vulkan | WaylandClient | Xkb | ProtocolUpload
+
+type Returns = NoResult | LowWord | Token
+
+type Plan {
+    family: Family,
+    returns: Returns
+}
+
+/// h is a non-null token, q a full word, u a 32-bit word and f an f32
+/// bit pattern. p selects packet byte zero, o an aligned interior offset.
+/// Digits constrain constant arguments, including unmarked nulls.
+fn operands(shape: String, args: List[u64], mask: u64, size: u64) -> bool {
+    let pattern = string.as_bytes(shape)
+    if list.len(args) != list.len(pattern) || list.len(args) > 8 {
+        return false
+    }
+    let mut pointers = 0u64
+    for i in 0u64 .. list.len(args) {
+        let v = args[i]
+        let ok = match pattern[i] {
+            b'h' => v != 0,
+            b'q' => true,
+            b'u' | b'f' => v <= 0xffffffff,
+            b'p' | b'o' => {
+                pointers |= 1u64 << i
+                v < size && v % 8 == 0 && (pattern[i] == b'o' || v == 0)
+            },
+            b'0' => v == 0,
+            b'1' => v == 1,
+            b'2' => v == 2,
+            _ => false,
+        }
+        if !ok {
+            return false
+        }
+    }
+    mask == pointers
+}
+
+fn project(name: String, a: List[u64], mask: u64, p: Packet) -> Result[Plan, Failure] {
+    let (family, returns, shape) = match name {
+        "vkCreateInstance" => (Vulkan, LowWord, "p0o"),
+        "vkEnumeratePhysicalDevices" => (Vulkan, LowWord, "hpo"),
+        "vkGetPhysicalDeviceQueueFamilyProperties" => if mask == 2 {
+            (Vulkan, NoResult, "hp0")
+        } else {
+            (Vulkan, NoResult, "hpo")
+        },
+        "vkGetPhysicalDeviceProperties"
+            | "vkGetPhysicalDeviceMemoryProperties" => (Vulkan, NoResult, "hp"),
+        "vkGetPhysicalDeviceSurfaceSupportKHR" => (Vulkan, LowWord, "huhp"),
+        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => (Vulkan, LowWord, "hhp"),
+        "vkGetPhysicalDeviceSurfaceFormatsKHR"
+            | "vkGetPhysicalDeviceSurfacePresentModesKHR"
+            | "vkGetSwapchainImagesKHR" => (Vulkan, LowWord, "hhpo"),
+        "vkCreateWaylandSurfaceKHR"
+            | "vkCreateDevice"
+            | "vkCreateCommandPool"
+            | "vkCreateQueryPool"
+            | "vkCreateSemaphore"
+            | "vkCreateFence"
+            | "vkCreateBuffer"
+            | "vkCreateImage"
+            | "vkCreateImageView"
+            | "vkAllocateMemory"
+            | "vkCreateSampler"
+            | "vkCreateDescriptorSetLayout"
+            | "vkCreateDescriptorPool"
+            | "vkCreatePipelineLayout"
+            | "vkCreateShaderModule"
+            | "vkCreateSwapchainKHR" => (Vulkan, LowWord, "hp0o"),
+        "vkCreateComputePipelines" | "vkCreateGraphicsPipelines" => (Vulkan, LowWord, "h01p0o"),
+        "vkDestroyInstance" | "vkDestroyDevice" => (Vulkan, NoResult, "h0"),
+        "vkDestroySurfaceKHR"
+            | "vkDestroyCommandPool"
+            | "vkDestroyQueryPool"
+            | "vkDestroySemaphore"
+            | "vkDestroyFence"
+            | "vkDestroyBuffer"
+            | "vkDestroyImage"
+            | "vkDestroyImageView"
+            | "vkFreeMemory"
+            | "vkDestroySampler"
+            | "vkDestroyDescriptorSetLayout"
+            | "vkDestroyDescriptorPool"
+            | "vkDestroyPipelineLayout"
+            | "vkDestroyShaderModule"
+            | "vkDestroyPipeline"
+            | "vkDestroySwapchainKHR" => (Vulkan, NoResult, "hh0"),
+        "vkGetDeviceQueue" => (Vulkan, NoResult, "hu0p"),
+        "vkAllocateCommandBuffers" | "vkAllocateDescriptorSets" => (Vulkan, LowWord, "hpo"),
+        "vkFreeCommandBuffers" => (Vulkan, NoResult, "hh1p"),
+        "vkUpdateDescriptorSets" => (Vulkan, NoResult, "h1p00"),
+        "vkGetBufferMemoryRequirements"
+            | "vkGetImageMemoryRequirements" => (Vulkan, NoResult, "hhp"),
+        "vkBindBufferMemory" | "vkBindImageMemory" => (Vulkan, LowWord, "hhh0"),
+        "vkMapMemory" => (Vulkan, LowWord, "hh0q0p"),
+        "vkUnmapMemory" => (Vulkan, NoResult, "hh"),
+        "vkDeviceWaitIdle" | "vkEndCommandBuffer" => (Vulkan, LowWord, "h"),
+        "vkBeginCommandBuffer" | "vkQueuePresentKHR" => (Vulkan, LowWord, "hp"),
+        "vkQueueSubmit" => (Vulkan, LowWord, "h1pq"),
+        "vkGetFenceStatus" => (Vulkan, LowWord, "hh"),
+        "vkWaitForFences" => (Vulkan, LowWord, "h1p1q"),
+        "vkResetFences" => (Vulkan, LowWord, "h1p"),
+        "vkAcquireNextImageKHR" => (Vulkan, LowWord, "hhqh0p"),
+        "vkGetQueryPoolResults" => (Vulkan, LowWord, "hhuuqpqu"),
+        "vkResetCommandBuffer" => (Vulkan, LowWord, "h0"),
+        "vkCmdResetQueryPool" => (Vulkan, NoResult, "hhuu"),
+        "vkCmdWriteTimestamp2" => (Vulkan, NoResult, "hqhu"),
+        "vkCmdSetDepthBias" => (Vulkan, NoResult, "hfff"),
+        "vkCmdSetFrontFace" | "vkCmdSetCullMode" => (Vulkan, NoResult, "hu"),
+        "vkCmdSetViewport" | "vkCmdSetScissor" => (Vulkan, NoResult, "h01p"),
+        "vkCmdBeginRendering" | "vkCmdPipelineBarrier2" => (Vulkan, NoResult, "hp"),
+        "vkCmdEndRendering" => (Vulkan, NoResult, "h"),
+        "vkCmdCopyBuffer" => (Vulkan, NoResult, "hhh1p"),
+        "vkCmdCopyBufferToImage" => (Vulkan, NoResult, "hhhu1p"),
+        "vkCmdCopyImageToBuffer" => (Vulkan, NoResult, "hhuh1p"),
+        "vkCmdFillBuffer" => (Vulkan, NoResult, "hhqq0"),
+        "vkCmdBindPipeline" => (Vulkan, NoResult, "huh"),
+        "vkCmdBindDescriptorSets" => (Vulkan, NoResult, "huh01p00"),
+        "vkCmdPushConstants" => (Vulkan, NoResult, "hhuuup"),
+        "vkCmdDispatch" => (Vulkan, NoResult, "huuu"),
+        "vkCmdDispatchIndirect" => (Vulkan, NoResult, "hhq"),
+        "vkCmdBindIndexBuffer" => (Vulkan, NoResult, "hhqu"),
+        "vkCmdDrawIndexed" => (Vulkan, NoResult, "huuuuu"),
+        "vkCmdDrawIndexedIndirect" => (Vulkan, NoResult, "hhquu"),
+        "vkCmdDrawIndexedIndirectCount" => (Vulkan, NoResult, "hhqhquu"),
+        "memcpy" => if !list.is_empty(p.pointers) {
+            (ProtocolUpload, NoResult, "hpq")
+        } else if mask == 1 {
+            (Vulkan, NoResult, "phq")
+        } else {
+            (Vulkan, NoResult, "hpq")
+        },
+        "wl_display_connect" => (WaylandClient, Token, "0"),
+        "wl_display_disconnect"
+            | "wl_display_cancel_read"
+            | "wl_proxy_destroy"
+            | "free" => (WaylandClient, NoResult, "h"),
+        "wl_display_get_fd"
+            | "wl_display_roundtrip"
+            | "wl_display_dispatch"
+            | "wl_display_dispatch_pending"
+            | "wl_display_prepare_read"
+            | "wl_display_flush"
+            | "wl_display_read_events" => (WaylandClient, LowWord, "h"),
+        "wl_proxy_add_dispatcher" => (WaylandClient, LowWord, "hhh0"),
+        "wl_proxy_marshal_array_flags" => (WaylandClient, Token, "huq10p"),
+        "poll" => (WaylandClient, LowWord, "p10"),
+        "malloc" => (WaylandClient, Token, "q"),
+        "mmap" => (WaylandClient, Token, "0q12u0"),
+        "munmap" => (WaylandClient, LowWord, "hq"),
+        "close" => (WaylandClient, LowWord, "u"),
+        "xkb_context_new" => (Xkb, Token, "0"),
+        "xkb_keymap_new_from_buffer" => (Xkb, Token, "hhq10"),
+        "xkb_state_new" => (Xkb, Token, "h"),
+        "xkb_keymap_unref" | "xkb_state_unref" | "xkb_context_unref" => (Xkb, NoResult, "h"),
+        "xkb_state_update_mask" => (Xkb, LowWord, "huuu00u"),
+        "xkb_state_key_get_utf32" => (Xkb, LowWord, "hu"),
+        _ => return Error(Unavailable(clone(name))),
+    }
+    if !operands(shape, a, mask, list.len(p.data)) || !layout_ok(name, a, mask, p) {
+        return Error(Invalid)
+    }
+    Ok(Plan(family: family, returns: returns))
+}
+
+fn transport(name: String, status: i32, result: List[u64]) -> Result[u64, Failure] {
+    if status == -1 {
+        return Error(Unavailable(clone(name)))
+    }
+    if status != 0 || list.len(result) != 1 {
+        return Error(Invalid)
+    }
+    Ok(result[0])
+}
+
+fn checked_range(base: u64, size: u64, offset: u64, length: u64) -> Result[u64, Failure] {
+    if base == 0 || size > 0xffffffffffffffff - base || offset > size || length > size - offset {
+        return Error(Invalid)
+    }
+    Ok(base + offset)
+}
+
+fn interface_token(os: Service, name: String) -> Result[u64, Failure] waits {
+    match name {
+        "wl_compositor_interface"
+            | "wl_registry_interface"
+            | "wl_seat_interface"
+            | "wl_surface_interface"
+            | "wl_pointer_interface"
+            | "wl_keyboard_interface" => nonnull(name, lookup_interface(os, name)?),
+        _ => Error(Unavailable(clone(name))),
+    }
+}
+
+fn event_from_loans(
+    status: i32,
+    meta: List[u64],
+    args: List[u64],
+    text: Bytes,
+) -> Result[Option[Event], Failure] {
+    if status == 0 {
+        return Ok(None)
+    }
+    if status == -1 {
+        return Error(Unavailable("wayland-client.next"))
+    }
+    if status != 1
+        || list.len(meta) != 5
+        || meta[0] == 0
+        || meta[1] > 0xffffffff
+        || meta[3] > list.len(args)
+        || meta[4] > list.len(text) {
+        return Error(Invalid)
+    }
+    let Some(s) = string.view_utf8(list.slice(text, 0, meta[4])) else {
+        return Error(Invalid)
+    }
+    Ok(Some(Event(
+        proxy: meta[0],
+        opcode: int.narrow(meta[1]),
+        now_ns: meta[2],
+        args: clone(list.slice(args, 0, meta[3])),
+        text: clone(s),
+    )))
+}

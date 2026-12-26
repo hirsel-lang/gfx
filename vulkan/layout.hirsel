@@ -1,0 +1,396 @@
+//! Only the layouts emitted by this package are accepted. Nested pointer
+//! slots are exact and ordered. Unused native pointers must be null.
+
+fn plain_data(p: Packet, size: u64) -> bool {
+    list.len(p.data) == size && list.is_empty(p.pointers)
+}
+
+fn links(p: Packet, fields: List[(u64, u64)]) -> bool {
+    if list.len(p.pointers) != list.len(fields) {
+        return false
+    }
+    for i in 0u64 .. list.len(fields) {
+        let (source, target) = fields[i]
+        if p.pointers[i] != source
+            || source % 8 != 0
+            || source + 8 > list.len(p.data)
+            || target >= list.len(p.data)
+            || u64_at(p.data, source) != target {
+            return false
+        }
+    }
+    true
+}
+
+fn canonical(p: Packet, expected: Packet, extra: u64) -> bool {
+    let n = list.len(expected.data)
+    if list.len(p.data)
+        != (
+            if extra == 0 {
+                n
+            } else {
+                (n + 7) / 8 * 8 + extra
+            }
+        )
+        || list.len(p.pointers) != list.len(expected.pointers)
+        || list.compare_bytes(list.slice(p.data, 0, n), expected.data) != Equal {
+        return false
+    }
+    for i in 0u64 .. list.len(p.pointers) {
+        if p.pointers[i] != expected.pointers[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn header(b: Bytes, at: u64, tag: u32) -> bool {
+    u32_at(b, at) == tag && u64_at(b, at + 8) == 0
+}
+
+fn fixed_create(p: Packet, out: u64, size: u64, tag: u32) -> bool {
+    out == size && plain_data(p, size + 8) && header(p.data, 0, tag)
+}
+
+fn counted(p: Packet, start: u64, stride: u64) -> bool {
+    start == 8
+        && list.len(p.data) >= 8
+        && list.is_empty(p.pointers)
+        && arg(p.data, 0) <= (list.len(p.data) - 8) / stride
+}
+
+fn terminated(data: Bytes, start: u64, end: u64) -> bool {
+    if start >= end || end > list.len(data) || data[end - 1] != 0 {
+        return false
+    }
+    for i in start .. end - 1 {
+        if data[i] == 0 {
+            return false
+        }
+    }
+    true
+}
+
+fn marshal_ok(a: List[u64], p: Packet) -> bool {
+    let n = list.len(p.data)
+    let op = a[1]
+    if !list.is_empty(p.pointers) {
+        if op == 0 && a[2] != 0 {
+            return n > 41
+                && links(p, [(8, 40)])
+                && terminated(p.data, 40, n)
+                && u64_at(p.data, 16) == 1
+                && u64_at(p.data, 24) == 0
+        }
+        return op == 2 && a[2] == 0 && links(p, [(0, 16)]) && terminated(p.data, 16, n)
+    }
+    if a[2] != 0 {
+        if n < 16 || u64_at(p.data, 0) != 0 {
+            return false
+        }
+        return (n == 16 && op <= 1)
+            || (n == 24 && (op == 1 || op == 2))
+            || (n == 48 && op == 1 && u64_at(p.data, 24) == 0 && u64_at(p.data, 32) == 2)
+    }
+    if op == 0 && n == 40 {
+        return u64_at(p.data, 8) == 0 && u64_at(p.data, 16) == 0 && u64_at(p.data, 24) == 0
+    }
+    return (n == 8 && (op == 0 || op == 6 || op == 12))
+        || (n == 16 && (op == 3 || op == 4 || (op == 11 && u64_at(p.data, 0) == 0)))
+}
+
+fn shader_name_end(b: Bytes, start: u64, end: u64) -> u64 {
+    for i in start .. end {
+        if b[i] == 0 {
+            return if i == start {
+                0
+            } else {
+                i + 1
+            }
+        }
+    }
+    0
+}
+
+fn pipeline_packet(p: Packet, out: u64, compute: bool) -> bool {
+    let b: View[Bytes] = p.data
+    if list.len(b) - out != 8 {
+        return false
+    }
+    if compute {
+        return out > 96
+            && header(b, 0, 29)
+            && header(b, 24, 18)
+            && u32_at(b, 44) == 32
+            && u64_at(b, 64) == 0
+            && links(p, [(56, 96)])
+            && shader_name_end(b, 96, out) != 0
+    }
+    if out <= 792
+        || u32_at(b, 0) != 28
+        || u32_at(b, 20) != 2
+        || u64_at(b, 48) != 0
+        || !header(b, 144, 1000044002)
+        || !header(b, 184, 18)
+        || !header(b, 232, 18)
+        || u32_at(b, 204) != 1
+        || u32_at(b, 252) != 16
+        || u64_at(b, 224) != 0
+        || u64_at(b, 272) != 0
+        || !header(b, 280, 19)
+        || u32_at(b, 300) != 0
+        || u64_at(b, 304) != 0
+        || u32_at(b, 312) != 0
+        || u64_at(b, 320) != 0
+        || !header(b, 328, 20)
+        || !header(b, 360, 22)
+        || u32_at(b, 380) != 1
+        || u64_at(b, 384) != 0
+        || u32_at(b, 392) != 1
+        || u64_at(b, 400) != 0
+        || !header(b, 408, 23)
+        || !header(b, 472, 24)
+        || u64_at(b, 504) != 0
+        || !header(b, 520, 25)
+        || !header(b, 624, 26)
+        || !header(b, 736, 27)
+        || u32_at(b, 756) != 5 {
+        return false
+    }
+    let second = shader_name_end(b, 792, out)
+    if second == 0 || shader_name_end(b, second, out) == 0 {
+        return false
+    }
+    if u32_at(b, 164) == 1 && u32_at(b, 652) == 1 {
+        return links(
+            p,
+            [
+                (8, 144),
+                (24, 184),
+                (168, 732),
+                (32, 280),
+                (40, 328),
+                (56, 360),
+                (64, 408),
+                (72, 472),
+                (80, 520),
+                (88, 624),
+                (656, 680),
+                (96, 736),
+                (760, 768),
+                (216, 792),
+                (264, second),
+            ],
+        )
+    }
+    u32_at(b, 164) == 0
+        && u32_at(b, 652) == 0
+        && u64_at(b, 168) == 0
+        && u64_at(b, 656) == 0
+        && links(
+            p,
+            [
+                (8, 144),
+                (24, 184),
+                (32, 280),
+                (40, 328),
+                (56, 360),
+                (64, 408),
+                (72, 472),
+                (80, 520),
+                (88, 624),
+                (96, 736),
+                (760, 768),
+                (216, 792),
+                (264, second),
+            ],
+        )
+}
+
+fn rendering_packet(p: Packet) -> bool {
+    let b: View[Bytes] = p.data
+    if list.len(b) != 216 || !header(b, 0, 1000044000) || u64_at(b, 64) != 0 {
+        return false
+    }
+    let color = u32_at(b, 44)
+    let depth = u64_at(b, 56)
+    if color > 1
+        || (color == 1 && !header(b, 72, 1000044001))
+        || (depth != 0 && !header(b, 144, 1000044001)) {
+        return false
+    }
+    if color == 0 {
+        return u64_at(b, 48) == 0 && links(p, [(56, 144)])
+    }
+    if depth == 0 {
+        return links(p, [(48, 72)])
+    }
+    links(p, [(48, 72), (56, 144)])
+}
+
+fn dependency(p: Packet) -> bool {
+    let b: View[Bytes] = p.data
+    if list.len(b) < 112 || !header(b, 0, 1000314003) || u32_at(b, 32) != 0 || u64_at(b, 40) != 0 {
+        return false
+    }
+    if list.len(b) == 112 {
+        return u32_at(b, 20) == 1
+            && u32_at(b, 48) == 0
+            && u64_at(b, 56) == 0
+            && header(b, 64, 1000314000)
+            && links(p, [(24, 64)])
+    }
+    list.len(b) == 160
+        && u32_at(b, 20) == 0
+        && u64_at(b, 24) == 0
+        && u32_at(b, 48) == 1
+        && header(b, 64, 1000314002)
+        && links(p, [(56, 64)])
+}
+
+fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
+    let b: View[Bytes] = p.data
+    let n = list.len(b)
+    match name {
+        "vkCreateInstance" => a[2] == 112
+            && n >= 136
+            && canonical(p, instance_info(u32_at(b, 48) != 0), 0),
+        "vkCreateDevice" => n >= 728
+            && n - a[3] == 8
+            && canonical(p, device_info(u32_at(b, 92), u32_at(b, 48) != 0), 8),
+        "vkCreateWaylandSurfaceKHR" => fixed_create(p, a[3], 40, 1000006000)
+            && u64_at(b, 24) != 0
+            && u64_at(b, 32) != 0,
+        "vkCreateCommandPool" => fixed_create(p, a[3], 24, 39),
+        "vkCreateQueryPool" => fixed_create(p, a[3], 32, 11),
+        "vkCreateSemaphore" => fixed_create(p, a[3], 24, 9),
+        "vkCreateFence" => fixed_create(p, a[3], 24, 8),
+        "vkCreateBuffer" => fixed_create(p, a[3], 56, 12)
+            && u32_at(b, 40) == 0
+            && u64_at(b, 48) == 0,
+        "vkCreateImage" => fixed_create(p, a[3], 88, 14)
+            && u32_at(b, 64) == 0
+            && u64_at(b, 72) == 0,
+        "vkCreateImageView" => fixed_create(p, a[3], 80, 15),
+        "vkAllocateMemory" => fixed_create(p, a[3], 32, 5),
+        "vkCreateSampler" => fixed_create(p, a[3], 80, 31),
+        "vkCreateSwapchainKHR" => fixed_create(p, a[3], 104, 1000001000)
+            && u32_at(b, 64) == 0
+            && u64_at(b, 72) == 0,
+        "vkCreateShaderModule" => a[3] >= 60
+            && n - a[3] == 8
+            && header(b, 0, 16)
+            && links(p, [(32, 40)])
+            && u64_at(b, 24) % 4 == 0
+            && u64_at(b, 24) >= 20
+            && u64_at(b, 24) <= a[3] - 40
+            && u32_at(b, 40) == 0x07230203,
+        "vkCreateDescriptorSetLayout" => a[3] == 152 && canonical(p, descriptor_layout(), 8),
+        "vkCreateDescriptorPool" => n == 72
+            && a[3] == 64
+            && header(b, 0, 33)
+            && u32_at(b, 24) == 3
+            && links(p, [(32, 40)]),
+        "vkCreatePipelineLayout" => n == 80
+            && a[3] == 72
+            && header(b, 0, 30)
+            && u32_at(b, 20) == 1
+            && u32_at(b, 32) == 1
+            && links(p, [(24, 48), (40, 56)]),
+        "vkCreateGraphicsPipelines"
+            | "vkCreateComputePipelines" => pipeline_packet(
+            p,
+            a[5],
+            name == "vkCreateComputePipelines",
+        ),
+        "vkEnumeratePhysicalDevices" => counted(p, a[2], 8),
+        "vkGetPhysicalDeviceQueueFamilyProperties" => if mask == 2 {
+            plain_data(p, 4)
+        } else {
+            counted(p, a[2], 24)
+        },
+        "vkGetPhysicalDeviceProperties" => plain_data(p, 824),
+        "vkGetPhysicalDeviceMemoryProperties" => plain_data(p, 520),
+        "vkGetPhysicalDeviceSurfaceSupportKHR" | "vkAcquireNextImageKHR" => plain_data(p, 4),
+        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => plain_data(p, 52),
+        "vkGetPhysicalDeviceSurfaceFormatsKHR" | "vkGetSwapchainImagesKHR" => counted(p, a[3], 8),
+        "vkGetPhysicalDeviceSurfacePresentModesKHR" => counted(p, a[3], 4),
+        "vkGetDeviceQueue"
+            | "vkFreeCommandBuffers"
+            | "vkWaitForFences"
+            | "vkResetFences"
+            | "vkCmdBindDescriptorSets" => plain_data(p, 8),
+        "vkMapMemory" => plain_data(p, 8) && a[3] != 0,
+        "vkGetBufferMemoryRequirements" | "vkGetImageMemoryRequirements" => plain_data(p, 24),
+        "vkGetQueryPoolResults" => plain_data(p, 1024)
+            && (a[2] == 0 || a[2] == 64)
+            && a[3] == 64
+            && a[4] == 1024
+            && a[6] == 16
+            && a[7] == 5,
+        "vkAllocateCommandBuffers" => plain_data(p, 40)
+            && a[2] == 32
+            && header(b, 0, 40)
+            && u32_at(b, 28) == 1,
+        "vkAllocateDescriptorSets" => n == 56
+            && a[2] == 48
+            && header(b, 0, 34)
+            && u32_at(b, 24) == 1
+            && links(p, [(32, 40)]),
+        "vkUpdateDescriptorSets" => n == 88
+            && header(b, 0, 35)
+            && u32_at(b, 32) == 1
+            && u64_at(b, 56) == 0
+            && if u32_at(b, 36) == 7 {
+                u64_at(b, 40) == 0 && links(p, [(48, 64)])
+            } else {
+                (u32_at(b, 36) == 2 || u32_at(b, 36) == 0)
+                    && u64_at(b, 48) == 0
+                    && links(p, [(40, 64)])
+            },
+        "vkBeginCommandBuffer" => plain_data(p, 32) && header(b, 0, 42) && u64_at(b, 24) == 0,
+        "vkCmdBeginRendering" => rendering_packet(p),
+        "vkCmdPipelineBarrier2" => dependency(p),
+        "vkCmdSetViewport" | "vkCmdCopyBuffer" => plain_data(p, 24),
+        "vkCmdSetScissor" => plain_data(p, 16),
+        "vkCmdCopyBufferToImage" | "vkCmdCopyImageToBuffer" => plain_data(p, 56),
+        "vkCmdPushConstants" => plain_data(p, a[4])
+            && a[4] != 0
+            && a[3] % 4 == 0
+            && a[4] % 4 == 0
+            && a[3] + a[4] <= 128,
+        "vkQueueSubmit" => n == 104
+            && canonical(p, submit_info(u64_at(b, 72), u64_at(b, 80), u64_at(b, 96)), 0),
+        "vkQueuePresentKHR" => n == 88
+            && canonical(p, present_info(u64_at(b, 72), arg(b, 80), u64_at(b, 64)), 0),
+        "memcpy" => a[2] == n
+            && n != 0
+            && (list.is_empty(p.pointers) || canonical(p, protocol_tables(), 0))
+            && (
+                if mask == 1 {
+                    a[1]
+                } else {
+                    a[0]
+                }
+            )
+                <= 0xffffffffffffffff - n,
+        "malloc" => plain_data(p, 0) && a[0] == list.len(protocol_tables().data),
+        "mmap" | "munmap" => plain_data(p, 0) && a[1] >= 2 && a[1] <= 0xffffffff,
+        "xkb_keymap_new_from_buffer" => plain_data(p, 0) && a[2] >= 1 && a[2] < 0xffffffff,
+        "poll" => plain_data(p, 8) && u32_at(b, 4) == 1,
+        "wl_proxy_marshal_array_flags" => marshal_ok(a, p),
+        _ => mask == 0 && plain_data(p, 0),
+    }
+}
+
+fn output_fits(name: String, mask: u64, p: Packet) -> bool {
+    match name {
+        "vkGetPhysicalDeviceQueueFamilyProperties" => mask == 2 || counted(p, 8, 24),
+        "vkEnumeratePhysicalDevices"
+            | "vkGetPhysicalDeviceSurfaceFormatsKHR"
+            | "vkGetSwapchainImagesKHR" => counted(p, 8, 8),
+        "vkGetPhysicalDeviceSurfacePresentModesKHR" => counted(p, 8, 4),
+        "vkGetPhysicalDeviceMemoryProperties" => u32_at(p.data, 0) <= 32,
+        _ => true,
+    }
+}

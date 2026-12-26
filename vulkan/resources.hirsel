@@ -158,6 +158,7 @@ fn init_buffer(os: Service, c: Context, mut b: Buffer, slot: u32) -> Result[(), 
     let mut mapped = block(8)
     issue(os, "vkMapMemory", [c.device, b.memory, 0, b.size, 0, 0], 32, mut mapped)?
     b.mapped = u64_at(mapped.data, 0)
+    let _ = checked_range(b.mapped, b.size, 0, b.size)?
     if slot != 0 {
         descriptor(os, c, 0, slot, b.handle, b.size)?
     }
@@ -253,7 +254,7 @@ pub fn upload_u8(
 ) -> Result[(), Failure] waits {
     let b = buffer(c, int.widen(id), 0, offset, list.len(src))?
     synchronize(os, mut c)?
-    write_mapped(os, b.mapped + offset, src)
+    write_mapped(os, checked_range(b.mapped, b.size, offset, list.len(src))?, src)
 }
 
 pub fn upload_u32(
@@ -295,7 +296,8 @@ pub fn download_u8(
     synchronize(os, mut c)?
     if !list.is_empty(dst) {
         let mut p = block(list.len(dst))
-        let _ = call(os, "memcpy", [0, b.mapped + offset, list.len(dst)], 1, mut p)?
+        let src = checked_range(b.mapped, b.size, offset, list.len(dst))?
+        let _ = call(os, "memcpy", [0, src, list.len(dst)], 1, mut p)?
         list.copy_from_slice(mut dst, 0, p.data)
     }
     Ok(())
