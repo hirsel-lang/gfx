@@ -264,17 +264,24 @@ fn next_event(os: Service) -> Result[Option[Event], Failure] waits {
     if status != -3 {
         return event_from_loans(status, meta, args, text)
     }
-    if !valid_header(meta) || meta[4] == 0 {
+    if !valid_header(meta) {
         return Error(Invalid)
     }
     let head = clone(meta)
     if head[3] > 8 || head[4] > 65535 {
         return Error(Invalid)
     }
-    if head[3] > list.len(args) {
+    let args_short = head[3] > list.len(args)
+    let text_short = head[4] > list.len(text)
+    if !args_short && !text_short {
+        return Error(Invalid)
+    }
+    if args_short {
         list.fill(mut args, head[3] - list.len(args), 0)
     }
-    list.fill(mut text, head[4], 0)
+    if text_short {
+        list.fill(mut text, head[4] - list.len(text), 0)
+    }
     let retry = read_event(os, queue, mut meta, mut args, mut text)?
     if retry == -1 {
         return Error(EventOverflow)

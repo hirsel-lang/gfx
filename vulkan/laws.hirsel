@@ -738,24 +738,28 @@ fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Byte
     meta[2] = 3009
     meta[3] = if queue == 75 {
         7
-    } else if queue == 84 {
+    } else if queue == 84 || queue == 85 || queue == 87 {
         8
     } else {
         3
     }
     meta[4] = if queue == 76 {
         65536
+    } else if queue == 85 || queue == 88 {
+        0
     } else {
         7
     }
-    if list.is_empty(text) {
+    if meta[3] > list.len(args) || meta[4] > list.len(text) {
         return -3
     }
-    assert(list.len(text) == 7)
+    if meta[4] != 0 {
+        assert(list.len(text) == 7)
+    }
     if queue == 77 {
         return -3
     }
-    if queue == 84 && list.len(args) == 6 {
+    if queue == 88 {
         return -3
     }
     if queue == 78 {
@@ -766,7 +770,9 @@ fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Byte
     }
     args[0] = 19
     args[2] = 1
-    list.copy_from_slice(mut text, 0, b"wl_seat")
+    if meta[4] != 0 {
+        list.copy_from_slice(mut text, 0, b"wl_seat")
+    }
     1
 }
 
@@ -787,14 +793,26 @@ fn loan_law() -> Result[(), Failure] waits {
 }
 
 fn wide_loan_law() -> Result[(), Failure] waits {
-    let os = Virtual(
-        refuse_call,
-        Some(Wayland(symbol: law_symbol, dispatcher: 71, queue: 84, next: law_next)),
-    )
-    let Some(e) = next_event(os)? else {
-        fail("missing short-loan retry event")
+    for queue in 84u64 .. 89u64 {
+        let os = Virtual(
+            refuse_call,
+            Some(Wayland(symbol: law_symbol, dispatcher: 71, queue: queue, next: law_next)),
+        )
+        match next_event(os) {
+            Error(Invalid) => assert(queue == 88),
+            Ok(Some(e)) => {
+                assert(queue != 88 && e.proxy == 81 && e.opcode == 0 && e.args[2] == 1)
+                if queue == 85 {
+                    assert(list.len(e.args) == 8 && e.text == "")
+                } else if queue == 86 {
+                    assert(list.len(e.args) == 3 && e.text == "wl_seat")
+                } else {
+                    assert(list.len(e.args) == 8 && e.text == "wl_seat")
+                }
+            },
+            _ => fail("short-loan retry did not preserve the event"),
+        }
     }
-    assert(e.proxy == 81 && e.opcode == 0 && list.len(e.args) == 8 && e.args[2] == 1)
     Ok(())
 }
 
