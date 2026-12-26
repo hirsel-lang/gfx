@@ -1,0 +1,135 @@
+//! In-memory window input and display histories with caller-supplied nanoseconds.
+
+pub type Screen {
+    info: gfx.DisplayInfo,
+    modes: List[gfx.DisplayMode]
+}
+
+type Snapshot {
+    at_ns: u64,
+    screens: List[Screen]
+}
+
+pub opaque type Fixture {
+    focused: bool,
+    clipboard: Option[String],
+    input: List[gfx.TimedInputEvent],
+    history: List[Snapshot]
+}
+
+pub fn new() -> Fixture {
+    Fixture(focused: true, clipboard: None, input: [], history: [])
+}
+
+/// Seed the selection independently of keyboard focus. None and Some("") are distinct.
+pub fn set_clipboard(mut f: Fixture, text: Option[String]) {
+    f.clipboard = clone(text)
+}
+
+pub fn get_clipboard_text(f: Fixture, mut out: Bytes) -> Result[bool, gfx.GfxError] {
+    list.clear(mut out)
+    if !f.focused {
+        return Error(gfx.error_for_code(gfx.ERR_NO_FOCUS))
+    }
+    let Some(text) = f.clipboard else {
+        return Ok(false)
+    }
+    list.append(mut out, string.as_bytes(text))
+    Ok(true)
+}
+
+fn emit(mut f: Fixture, at_ns: u64, kind: u32, code: u32, value: u32) {
+    let event = gfx.InputEvent(
+        kind: int.narrow(kind),
+        flags: 0,
+        code: code,
+        value: value,
+        time_ms: int.truncate(at_ns / 1000000),
+    )
+    list.push(mut f.input, gfx.TimedInputEvent(event: event, recv_mono_ns: at_ns))
+}
+
+pub fn set_focus(mut f: Fixture, at_ns: u64, focused: bool) {
+    if f.focused != focused {
+        f.focused = focused
+        emit(
+            mut f,
+            at_ns,
+            gfx.EVENT_FOCUS,
+            0,
+            if focused {
+                1
+            } else {
+                0
+            },
+        )
+    }
+}
+
+pub fn key(mut f: Fixture, at_ns: u64, code: u32, down: bool) {
+    if f.focused {
+        if down {
+            emit(mut f, at_ns, gfx.EVENT_KEY_DOWN, code, 1)
+        } else {
+            emit(mut f, at_ns, gfx.EVENT_KEY_UP, code, 0)
+        }
+    }
+}
+
+fn chord(mut f: Fixture, at_ns: u64, modifier: u32, v: u32) {
+    key(mut f, at_ns, modifier, true)
+    key(mut f, at_ns, v, true)
+    key(mut f, at_ns, v, false)
+    key(mut f, at_ns, modifier, false)
+}
+
+pub fn ctrl_v(mut f: Fixture, at_ns: u64) {
+    chord(mut f, at_ns, 29, 47)
+}
+
+pub fn cmd_v(mut f: Fixture, at_ns: u64) {
+    chord(mut f, at_ns, 55, 9)
+}
+
+pub fn poll_input(mut f: Fixture) -> List[gfx.TimedInputEvent] {
+    replace(mut f.input, [])
+}
+
+/// Replace the entire display set at at_ns. The last registration wins ties.
+pub fn set_displays(mut f: Fixture, at_ns: u64, screens: List[Screen]) {
+    list.push(mut f.history, Snapshot(at_ns: at_ns, screens: clone(screens)))
+}
+
+fn snapshot(f: Fixture, now_ns: u64) -> Option[u64] {
+    let mut latest = 0u64
+    let mut index: Option[u64] = None
+    for i in 0u64 .. list.len(f.history) {
+        let at = f.history[i].at_ns
+        if at <= now_ns && at >= latest {
+            latest = at
+            index = Some(i)
+        }
+    }
+    index
+}
+
+pub fn displays_at(f: Fixture, now_ns: u64) -> List[gfx.DisplayInfo] {
+    let mut out: List[gfx.DisplayInfo] = []
+    if let Some(i) = snapshot(f, now_ns) {
+        for screen in f.history[i].screens {
+            list.push(mut out, clone(screen.info))
+        }
+    }
+    out
+}
+
+pub fn display_modes_at(f: Fixture, now_ns: u64, id: u32) -> List[gfx.DisplayMode] {
+    if let Some(i) = snapshot(f, now_ns) {
+        for screen in f.history[i].screens {
+            if screen.info.id == id {
+                return clone(screen.modes)
+            }
+        }
+    }
+    []
+}

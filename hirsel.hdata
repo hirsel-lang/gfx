@@ -7,6 +7,7 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("gfx.hirsel", "gfx"),
+        ("fixture.hirsel", "fixture"),
         ("cmd.hirsel", "cmd"),
         ("pacer.hirsel", "pacer"),
         ("voxel.hirsel", "voxel"),

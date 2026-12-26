@@ -1,0 +1,88 @@
+fn screen(id: u32, rate: u32) -> gfx.fixture.Screen {
+    let info = gfx.DisplayInfo(
+        id: id,
+        x: -800,
+        y: 0,
+        logical_w: 800,
+        logical_h: 600,
+        pixel_w: 1600,
+        pixel_h: 1200,
+        scale_x120: 240,
+        refresh_mhz: rate,
+        primary: true,
+        current: true,
+    )
+    let mode = gfx.DisplayMode(pixel_w: 1600, pixel_h: 1200, refresh_mhz: rate)
+    gfx.fixture.Screen(info: info, modes: [mode])
+}
+
+fn check_chord(events: List[gfx.TimedInputEvent], modifier: u32, v: u32, ns: u64) {
+    let codes = [modifier, v, v, modifier]
+    assert(list.len(events) == 4)
+    for i in 0u64 .. 4 {
+        let e = events[i].event
+        let kind: u32 = int.widen(e.kind)
+        assert(events[i].recv_mono_ns == ns && e.time_ms == 5)
+        assert(e.flags == 0 && e.code == codes[i])
+        if i < 2 {
+            assert(kind == gfx.EVENT_KEY_DOWN && e.value == 1)
+        } else {
+            assert(kind == gfx.EVENT_KEY_UP && e.value == 0)
+        }
+    }
+}
+
+@test
+fn external_fixture_consumer() -> Result[(), gfx.GfxError] {
+    let mut f = gfx.fixture.new()
+    let mut out: Bytes = [99]
+    assert(!gfx.fixture.get_clipboard_text(f, mut out)? && list.is_empty(out))
+    gfx.fixture.set_clipboard(mut f, Some(""))
+    assert(gfx.fixture.get_clipboard_text(f, mut out)? && list.is_empty(out))
+    gfx.fixture.set_clipboard(mut f, Some("café"))
+    let ns = 4294967301000123u64
+    gfx.fixture.ctrl_v(mut f, ns)
+    check_chord(gfx.fixture.poll_input(mut f), 29, 47, ns)
+    gfx.fixture.cmd_v(mut f, ns + 1)
+    check_chord(gfx.fixture.poll_input(mut f), 55, 9, ns + 1)
+    assert(gfx.fixture.get_clipboard_text(f, mut out)? && out == string.as_bytes("café"))
+
+    gfx.fixture.key(mut f, ns + 2, 29, true)
+    gfx.fixture.set_focus(mut f, ns + 3, false)
+    gfx.fixture.set_focus(mut f, ns + 4, false)
+    gfx.fixture.ctrl_v(mut f, ns + 5)
+    match gfx.fixture.get_clipboard_text(f, mut out) {
+        Error(e) => assert(e.code == gfx.ERR_NO_FOCUS && list.is_empty(out)),
+        Ok(_) => fail("unfocused clipboard read succeeded"),
+    }
+    gfx.fixture.set_focus(mut f, ns + 6, true)
+    let events = gfx.fixture.poll_input(mut f)
+    assert(list.len(events) == 3 && events[0].event.code == 29)
+    assert((int.widen(events[1].event.kind) : u32) == gfx.EVENT_FOCUS)
+    assert(events[1].recv_mono_ns == ns + 3 && events[1].event.value == 0)
+    assert((int.widen(events[2].event.kind) : u32) == gfx.EVENT_FOCUS)
+    assert(events[2].recv_mono_ns == ns + 6 && events[2].event.value == 1)
+    assert(list.is_empty(gfx.fixture.poll_input(mut f)))
+    assert(gfx.fixture.get_clipboard_text(f, mut out)? && out == string.as_bytes("café"))
+
+    gfx.fixture.set_displays(mut f, 30, [])
+    gfx.fixture.set_displays(mut f, 20, [screen(7, 60000)])
+    gfx.fixture.set_displays(mut f, 10, [screen(5, 59940)])
+    gfx.fixture.set_displays(mut f, 20, [screen(7, 144000)])
+    for t in [9u64, 10u64, 19u64, 20u64, 29u64, 30u64, 11u64] {
+        let screens = gfx.fixture.displays_at(f, t)
+        let modes = gfx.fixture.display_modes_at(f, t, 7)
+        if t < 10 || t >= 30 {
+            assert(list.is_empty(screens) && list.is_empty(modes))
+        } else if t < 20 {
+            assert(screens[0].id == 5 && screens[0].refresh_mhz == 59940)
+            assert(list.is_empty(modes))
+        } else {
+            assert(screens[0].id == 7 && screens[0].refresh_mhz == 144000)
+            assert(screens[0].x == -800 && screens[0].scale_x120 == 240)
+            assert(modes[0].pixel_w == 1600 && modes[0].refresh_mhz == 144000)
+            assert(list.is_empty(gfx.fixture.display_modes_at(f, t, 5)))
+        }
+    }
+    Ok(())
+}

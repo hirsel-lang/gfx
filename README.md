@@ -102,6 +102,37 @@ Window creation requires a System runtime that accepts the extended Wayland
 protocol table and geometry events. Runtimes that only accept the original
 seven interfaces reject setup before output discovery.
 
+## Deterministic UI fixture
+
+With the gfx dependency named `gfx`, use `gfx.fixture` in a native test.
+The dependency still declares `authority: [Foreign]` for gfx's native bindings.
+The fixture needs no runtime grants, window, GPU or clock.
+
+```hirsel
+let mut f = gfx.fixture.new()
+gfx.fixture.set_clipboard(mut f, Some("café"))
+gfx.fixture.ctrl_v(mut f, 5000000)
+let events = gfx.fixture.poll_input(mut f)
+let mut text: Bytes = []
+let present = gfx.fixture.get_clipboard_text(f, mut text)?
+gfx.fixture.set_focus(mut f, 6000000, false)
+```
+
+Polling drains `gfx.TimedInputEvent` records in call order. Timestamps are
+nanoseconds. Use `ctrl_v` for Linux or `cmd_v` for macOS. Each presses the
+modifier and V, then releases both in reverse order. Use `key` for individual
+transitions. Focus loss emits `EVENT_FOCUS` without key releases, suppresses
+key input and makes clipboard reads clear the output and return `ERR_NO_FOCUS`.
+
+Call `set_displays(mut f, at_ns, screens)` with `gfx.fixture.Screen` values
+pairing each `gfx.DisplayInfo` with its `gfx.DisplayMode` list. Queries
+`displays_at(f, now_ns)` and `display_modes_at(f, now_ns, id)` use the latest
+snapshot at or before that time. The last registration wins ties.
+
+For the [consumer law](tests/fixture/laws.hirsel), put the gfx package and
+`tests/fixture` in a scratch workspace as sibling members `gfx` and `consumer`.
+Run `hirsel test consumer --all --exact local/gfx_fixture_law@0/laws/external_fixture_consumer`.
+
 ## Checks
 
 Use the shared Hirsel kit and cache. The package law is
