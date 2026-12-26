@@ -111,6 +111,69 @@ and fills the initialized bytes of the caller's destination from the given
 offset. A buffer from another context, a buffer without readback usage, or
 an out-of-range byte span returns `ERR_INVALID_ARG`.
 
+### Batch sparse buffer writes
+
+Use one `gfx.UploadBatch` per context for a group of frame updates. For
+2,645 FX slots, reserve 201,276 payload bytes (256 for lights and 76 per
+slot) and six writes (lights, up to three record spans, indices and
+contacts). At setup, call
+`let mut batch = gfx.create_upload_batch(mut ctx, 201276, 6)?`.
+Leave **264 spare bytes** in the frame command buffer for six 40-byte
+copies and a 24-byte barrier. The batch owns a reusable CPU pack, command
+prefix and a host-ring buffer with two 201,276-byte slots.
+
+After `Ready` from either begin API, build the normal commands for this
+frame. Use the current frame's destination buffers. With a prepared FX
+stream, replace the individual uploads as follows.
+
+```hirsel
+gfx.begin_uploads(ctx, mut batch)?
+let light_bytes = (int.widen(fx.light_count) : u64) * 32
+gfx.batch_u8(mut batch, lights, 0, list.slice(fx.lights, 0, light_bytes))?
+let count: u64 = int.widen(fx.solid_count + fx.alpha_count)
+if count > 0 {
+    for i in 0u64 .. fx.record_span_count {
+        let span = fx.record_spans[i]
+        let off = span.start * 64
+        gfx.batch_u8(mut batch, records, off, list.slice(fx.records, off, span.end * 64))?
+    }
+    gfx.batch_u32(mut batch, indices, 0, list.slice(fx.indices, 0, count))?
+    if fx.contact_span.end > 0 {
+        let off = fx.contact_span.start * 8
+        let end = fx.contact_span.end * 8
+        gfx.batch_u8(mut batch, contacts, off, list.slice(fx.contacts, off, end))?
+    }
+}
+gfx.prepend_uploads(mut ctx, mut batch, mut commands)?
+gfx.frame_encode(mut ctx, commands)?
+```
+
+Each write snapshots its source immediately. Offsets are bytes, including
+for little-endian `u32` words. Writes run in order, so later writes win on
+overlap and gaps keep their previous contents. Empty slices at valid offsets
+consume no capacity. A bad range, foreign destination or capacity overrun
+cancels the pending batch. Restart with `begin_uploads`. If the command buffer
+lacks space, `prepend_uploads` returns `ERR_OOM` before uploading or changing
+the stream. Retry with enough room or restart the batch.
+
+An empty batch does nothing. A nonempty prepend makes **one waiting upload**
+to staging and moves the existing commands behind the copies and full
+barrier. Destinations change when the GPU executes those copies after
+`frame_latch_and_submit`. Subsequent shader, index and copy reads in that
+stream see the writes. For CPU inspection use `download_u8` after submission.
+
+Keep the batch and destinations alive through encoding and submission.
+Prepend once per batch per acquired frame. Retry a rejected encode with
+the same prefix intact. Clear the command stream before the next frame and
+never replay a prefix in a later frame. The batch selects the staging slot by
+acquired frame ID. The next `Ready` for that slot protects its reuse, including
+when some frames skipped FX. Avoid concurrent direct writes to the same ranges.
+
+For 12- and 64-shot comparisons, keep `upload_u8` and `upload_u32` as the
+direct path. Replay the same spans and frame slots on both paths. Include
+packing, prepending, encoding, submission and GPU completion in the comparison.
+Timing staging alone omits the GPU copies and barrier.
+
 ### Displays and window placement
 
 `gfx.displays` lists the displays as `DisplayInfo` records: an id, the

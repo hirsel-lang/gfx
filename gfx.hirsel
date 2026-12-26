@@ -388,6 +388,8 @@ pub type GraphicsPipelineDesc {
 pub opaque resource type Context {
     f: Foreign[Gfx],
     p: foreign.Ptr[ContextHandle],
+    identity: Unique,
+    upload_frame: Option[u64],
     surface_words: List[u32],
     mouse_words: List[i64],
     timing_words: List[u64]
@@ -398,6 +400,8 @@ pub opaque resource type Context {
 pub opaque resource type Buffer {
     f: Foreign[Gfx],
     p: foreign.Ptr[BufferHandle],
+    owner: Unique,
+    size_bytes: u64,
     bindless_id: u32
 } drop(b) {
     let _ = native.destroy_buffer(b.f, b.p)
@@ -568,12 +572,14 @@ pub fn create(
         ) => match Context(
             f: f,
             p: p,
+            identity: unique.new(),
+            upload_frame: None,
             surface_words: take surface_words,
             mouse_words: take mouse_words,
             timing_words: take timing_words,
         ) {
             Ok(take ctx) => Ok(take ctx),
-            Error((_, (grant, handle, _, _, _))) => {
+            Error((_, (grant, handle, _, _, _, _, _))) => {
                 let _ = native.destroy(grant, handle)
                 Error(error_for_code(ERR_OOM))
             },
@@ -957,9 +963,9 @@ pub fn create_buffer(
         None => Error(error_for_code(ERR_OOM)),
         Some(p) => {
             let bid = native.buffer_bindless_id(ctx.f, ctx.p, p)
-            match Buffer(f: ctx.f, p: p, bindless_id: bid) {
+            match Buffer(f: ctx.f, p: p, owner: ctx.identity, size_bytes, bindless_id: bid) {
                 Ok(take buf) => Ok(take buf),
-                Error((_, (grant, handle, _))) => {
+                Error((_, (grant, handle, _, _, _))) => {
                     let _ = native.destroy_buffer(grant, handle)
                     Error(error_for_code(ERR_OOM))
                 },
@@ -990,6 +996,168 @@ pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, Gf
             }
         },
     }
+}
+
+type UploadState = Closed | Packing(u64) | Uploaded(u64)
+
+pub opaque type UploadBatch {
+    staging: Buffer,
+    slot_bytes: u64,
+    copy_bytes: u64,
+    payload: Bytes,
+    prefix: cmd.Encoder,
+    state: UploadState
+}
+
+/// One reusable CPU pack and two GPU slots, matching the native frames in flight.
+pub fn create_upload_batch(
+    mut ctx: Context,
+    max_bytes: u64,
+    max_writes: u64,
+) -> Result[UploadBatch, GfxError] waits {
+    if max_bytes == 0
+        || max_bytes > int.U64_MAX / 2
+        || max_writes == 0
+        || max_writes > (int.U64_MAX - cmd.BARRIER_BYTES) / cmd.COPY_BUFFER_BYTES {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let copy_bytes = max_writes * cmd.COPY_BUFFER_BYTES
+    let mut payload: Bytes = list.new()
+    let mut packets: Bytes = list.new()
+    if let Error(_) = list.try_reserve(mut payload, max_bytes) {
+        return Error(error_for_code(ERR_OOM))
+    }
+    if let Error(_) = list.try_reserve(mut packets, copy_bytes + cmd.BARRIER_BYTES) {
+        return Error(error_for_code(ERR_OOM))
+    }
+    let take staging = create_buffer(mut ctx, max_bytes * 2, USAGE_HOST_RING)?
+    Ok(UploadBatch(
+        staging: take staging,
+        slot_bytes: max_bytes,
+        copy_bytes,
+        payload: take payload,
+        prefix: cmd.Encoder(buf: take packets),
+        state: Closed,
+    ))
+}
+
+/// Start or restart packing after Ready. A published slot cannot be reused this frame.
+pub fn begin_uploads(ctx: Context, mut batch: UploadBatch) -> Result[(), GfxError] {
+    let Some(frame) = ctx.upload_frame else {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if ctx.identity != batch.staging.owner {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if let Uploaded(last) = batch.state {
+        if last == frame {
+            return Error(error_for_code(ERR_INVALID_ARG))
+        }
+    }
+    list.clear(mut batch.payload)
+    cmd.reset(mut batch.prefix)
+    batch.state = Packing(frame)
+    Ok(())
+}
+
+fn slot_offset(batch: UploadBatch, frame: u64) -> u64 {
+    ((frame ^ 1u64) & 1u64) * batch.slot_bytes
+}
+
+fn prepare_write(
+    mut batch: UploadBatch,
+    dst: Buffer,
+    dst_off: u64,
+    count: u64,
+    width: u64,
+) -> Result[(), GfxError] {
+    let Packing(frame) = batch.state else {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if dst.owner != batch.staging.owner
+        || dst.bindless_id == batch.staging.bindless_id
+        || dst_off > dst.size_bytes
+        || count > (dst.size_bytes - dst_off) / width {
+        batch.state = Closed
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if count == 0 {
+        return Ok(())
+    }
+    let used = list.len(batch.payload)
+    let size = count * width
+    if size > batch.slot_bytes - used || cmd.byte_len(batch.prefix) == batch.copy_bytes {
+        batch.state = Closed
+        return Error(error_for_code(ERR_OOM))
+    }
+    let src_off = slot_offset(batch, frame) + used
+    cmd.copy_buffer(
+        mut batch.prefix,
+        batch.staging.bindless_id,
+        dst.bindless_id,
+        src_off,
+        dst_off,
+        size,
+    )
+    Ok(())
+}
+
+/// Snapshot a byte slice. An invalid write cancels the entire pending batch.
+pub fn batch_u8(
+    mut batch: UploadBatch,
+    dst: Buffer,
+    dst_off: u64,
+    src: Bytes,
+) -> Result[(), GfxError] {
+    prepare_write(mut batch, dst, dst_off, list.len(src), 1)?
+    list.append(mut batch.payload, src)
+    Ok(())
+}
+
+/// Snapshot little-endian words. The destination offset is in bytes.
+pub fn batch_u32(
+    mut batch: UploadBatch,
+    dst: Buffer,
+    dst_off: u64,
+    src: List[u32],
+) -> Result[(), GfxError] {
+    prepare_write(mut batch, dst, dst_off, list.len(src), 4)?
+    for i in 0u64 .. list.len(src) {
+        list.put_word_le(mut batch.payload, src[i])
+    }
+    Ok(())
+}
+
+/// Upload once and prepend ordered copies and a full barrier to the frame's command stream.
+/// Keep all buffers alive through encode. Submit this stream only in the acquired frame.
+pub fn prepend_uploads(
+    mut ctx: Context,
+    mut batch: UploadBatch,
+    mut commands: Bytes,
+) -> Result[(), GfxError] waits {
+    let Packing(frame) = batch.state else {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if ctx.identity != batch.staging.owner || ctx.upload_frame != Some(frame) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if list.is_empty(batch.payload) {
+        batch.state = Closed
+        return Ok(())
+    }
+    let size = cmd.byte_len(batch.prefix) + cmd.BARRIER_BYTES
+    let tail = list.len(commands)
+    if size > list.capacity(commands) - tail {
+        return Error(error_for_code(ERR_OOM))
+    }
+    let off = slot_offset(batch, frame)
+    upload_u8(mut ctx, batch.staging, off, batch.payload)?
+    cmd.barrier(mut batch.prefix, cmd.BARRIER_ALL, 0, 0, 0, 0)
+    list.fill(mut commands, size, 0)
+    list.copy_within(mut commands, 0, size, tail)
+    list.copy_from_slice(mut commands, 0, batch.prefix.buf)
+    batch.state = Uploaded(frame)
+    Ok(())
 }
 
 pub fn upload_u8(
@@ -1048,6 +1216,7 @@ pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
         return Ok(Resized)
     }
     status(rc)?
+    ctx.upload_frame = Some(ctx.timing_words[0])
     Ok(Ready(frame_timing(ctx)))
 }
 
@@ -1066,6 +1235,7 @@ pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] wait
         return Ok(Started(Occluded))
     }
     status(rc)?
+    ctx.upload_frame = Some(ctx.timing_words[0])
     Ok(Started(Ready(frame_timing(ctx))))
 }
 
@@ -1082,7 +1252,9 @@ fn frame_timing(ctx: Context) -> FrameTiming {
 }
 
 pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {
-    status(native.frame_encode(ctx.f, ctx.p, cmd_bytes))
+    status(native.frame_encode(ctx.f, ctx.p, cmd_bytes))?
+    ctx.upload_frame = None
+    Ok(())
 }
 
 // Pass an empty camera_f32 loan to submit without changing the view uniform.

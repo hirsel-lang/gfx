@@ -41,6 +41,9 @@ pub const OP_COPY_TEXTURE_TO_BUFFER: u16 = 17
 
 pub const OP_DRAW_SDF_DECALS: u16 = 18
 
+/// All writes to all subsequent reads and writes, including index and fragment reads.
+pub const BARRIER_ALL: u32 = 0
+
 pub const BARRIER_COMPUTE_TO_DRAW: u32 = 1
 
 pub const BARRIER_TRANSFER_TO_SHADER: u32 = 2
@@ -50,6 +53,10 @@ pub const BARRIER_RENDER_TO_TRANSFER: u32 = 4
 pub const BARRIER_COMPUTE_TO_COMPUTE: u32 = 8
 
 pub const BARRIER_RENDER_TO_SAMPLED: u32 = 16
+
+pub const BARRIER_BYTES: u64 = 24
+
+pub const COPY_BUFFER_BYTES: u64 = 40
 
 pub const LOAD_DONT_CARE: u32 = 0
 
@@ -220,7 +227,7 @@ pub fn barrier(
     dst_access: u32,
 ) {
     list.put_word_le(mut enc.buf, OP_BARRIER)
-    list.put_word_le(mut enc.buf, 24u16)
+    list.put_word_le(mut enc.buf, (int.narrow(BARRIER_BYTES) : u16))
     list.put_word_le(mut enc.buf, flags)
     list.put_word_le(mut enc.buf, src_stage)
     list.put_word_le(mut enc.buf, dst_stage)
@@ -237,7 +244,7 @@ pub fn copy_buffer(
     size: u64,
 ) {
     list.put_word_le(mut enc.buf, OP_COPY_BUFFER)
-    list.put_word_le(mut enc.buf, 40u16)
+    list.put_word_le(mut enc.buf, (int.narrow(COPY_BUFFER_BYTES) : u16))
     list.put_word_le(mut enc.buf, src_buf)
     list.put_word_le(mut enc.buf, dst_buf)
     list.put_word_le(mut enc.buf, 0u32)

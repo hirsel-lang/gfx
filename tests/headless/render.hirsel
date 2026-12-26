@@ -151,6 +151,247 @@ fn headless_many_small_uploads(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] 
     Ok(())
 }
 
+fn refused(result: Result[(), gpu.GfxError], code: i32) {
+    let Error(err) = result else {
+        fail("bad batch was accepted")
+    }
+    assert(err.code == code)
+}
+
+fn batch_boundaries(
+    f: Foreign[gpu.Gfx],
+    mut ctx: gpu.Context,
+    mut pending: gpu.UploadBatch,
+) -> Result[(), gpu.GfxError] waits {
+    for pair in [(0u64, 1u64), (1u64, 0u64), (int.U64_MAX, 1u64), (1u64, int.U64_MAX)] {
+        let (data, count) = pair
+        match gpu.create_upload_batch(mut ctx, data, count) {
+            Error(err) => assert(err.code == gpu.ERR_INVALID_ARG),
+            Ok(_) => fail("invalid batch size"),
+        }
+    }
+    let usage = gpu.USAGE_HOST_RING | gpu.USAGE_READBACK
+    let dst = gpu.create_buffer(mut ctx, 12, usage)?
+    let mut other = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", list.new())?
+    let alien = gpu.create_buffer(mut other, 12, usage)?
+    let mut batch = gpu.create_upload_batch(mut ctx, 9, 2)?
+    let mut data: Bytes = [0xaa, 1, 2, 3, 4, 5, 0xbb]
+    let words: List[u32] = [0x81ff00fe]
+    let mut small: Bytes = [9, 8, 7]
+    let mut commands: Bytes = list.with_capacity(104)
+    let mut got = filled(12, 0x55)
+    gpu.upload_u8(mut ctx, dst, 0, got)?
+    refused(gpu.begin_uploads(ctx, mut batch), gpu.ERR_INVALID_ARG)
+    match gpu.try_frame_begin(mut ctx)? {
+        Started(Ready(_)) => {},
+        _ => fail("idle frame did not begin"),
+    }
+    gpu.begin_uploads(ctx, mut pending)?
+    gpu.batch_u8(mut pending, dst, 0, data)?
+    for bad in 0u64 .. 6 {
+        gpu.begin_uploads(ctx, mut batch)?
+        gpu.batch_u8(mut batch, dst, 0, list.slice(data, 0, 3))?
+        match bad {
+            0 => refused(gpu.batch_u8(mut batch, alien, 0, data), gpu.ERR_INVALID_ARG),
+            1 => refused(gpu.batch_u8(mut batch, dst, int.U64_MAX, data), gpu.ERR_INVALID_ARG),
+            2 => refused(gpu.batch_u32(mut batch, dst, 9, words), gpu.ERR_INVALID_ARG),
+            3 => refused(gpu.batch_u8(mut batch, dst, 13, list.new()), gpu.ERR_INVALID_ARG),
+            4 => refused(gpu.batch_u8(mut batch, dst, 0, data), gpu.ERR_OOM),
+            _ => {
+                gpu.batch_u32(mut batch, dst, 8, words)?
+                refused(gpu.batch_u8(mut batch, dst, 0, list.slice(data, 0, 1)), gpu.ERR_OOM)
+            },
+        }
+        refused(gpu.prepend_uploads(mut ctx, mut batch, mut commands), gpu.ERR_INVALID_ARG)
+        assert(list.is_empty(commands))
+    }
+    gpu.begin_uploads(ctx, mut batch)?
+    gpu.batch_u8(mut batch, dst, 12, list.new())?
+    gpu.batch_u32(mut batch, dst, 12, list.new())?
+    gpu.batch_u8(mut batch, dst, 3, list.slice(data, 1, 6))?
+    data[1] = 0xff
+    gpu.batch_u32(mut batch, dst, 5, words)?
+    refused(gpu.prepend_uploads(mut other, mut batch, mut commands), gpu.ERR_INVALID_ARG)
+    refused(gpu.prepend_uploads(mut ctx, mut batch, mut small), gpu.ERR_OOM)
+    assert(list.compare_bytes(small, [9u8, 8u8, 7u8]) == Equal)
+    gpu.prepend_uploads(mut ctx, mut batch, mut commands)?
+    refused(gpu.begin_uploads(ctx, mut batch), gpu.ERR_INVALID_ARG)
+    refused(gpu.prepend_uploads(mut ctx, mut batch, mut commands), gpu.ERR_INVALID_ARG)
+    assert(list.len(commands) == 104)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    assert(list.compare_bytes(got, filled(12, 0x55)) == Equal)
+    submit(mut ctx, dst, commands)?
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    let expected: Bytes = [0x55, 0x55, 0x55, 1, 2, 0xfe, 0, 0xff, 0x81, 0x55, 0x55, 0x55]
+    assert(list.compare_bytes(got, expected) == Equal)
+    Ok(())
+}
+
+const SLOTS: u64 = 2645
+
+const CARDS: u64 = 256
+
+const IDS: u64 = CARDS + SLOTS * 64
+
+const HITS: u64 = IDS + SLOTS * 4
+
+const FRAME_BYTES: u64 = HITS + SLOTS * 8
+
+type Streams {
+    lights: gpu.Buffer,
+    records: gpu.Buffer,
+    indices: gpu.Buffer,
+    contacts: gpu.Buffer,
+    history: gpu.Buffer
+}
+
+fn stream_frames(
+    mut ctx: gpu.Context,
+    mut batch: gpu.UploadBatch,
+    buffers: Streams,
+    mut enc: gpu.cmd.Encoder,
+    mut src: Bytes,
+    mut indices: List[u32],
+    mut expected: Bytes,
+) -> Result[(), gpu.GfxError] waits {
+    let counts: Inline[u64, 7] = [158, 743, SLOTS, 0, 158, 0, 743]
+    let history = gpu.buffer_id(buffers.history)
+    for frame in 0u64 .. 7 {
+        begin(mut ctx)?
+        let base = frame * FRAME_BYTES
+        if frame > 0 {
+            list.copy_within(mut expected, base - FRAME_BYTES, base, FRAME_BYTES)
+        } else {
+            refused(gpu.prepend_uploads(mut ctx, mut batch, mut enc.buf), gpu.ERR_INVALID_ARG)
+        }
+        gpu.cmd.reset(mut enc)
+        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.lights), history, 0, base, CARDS)
+        gpu.cmd.copy_buffer(
+            mut enc,
+            gpu.buffer_id(buffers.records),
+            history,
+            0,
+            base + CARDS,
+            SLOTS * 64,
+        )
+        gpu.cmd.copy_buffer(
+            mut enc,
+            gpu.buffer_id(buffers.indices),
+            history,
+            0,
+            base + IDS,
+            SLOTS * 4,
+        )
+        gpu.cmd.copy_buffer(
+            mut enc,
+            gpu.buffer_id(buffers.contacts),
+            history,
+            0,
+            base + HITS,
+            SLOTS * 8,
+        )
+        gpu.begin_uploads(ctx, mut batch)?
+        let count = counts[frame]
+        if count > 0 {
+            for i in 0u64 .. list.len(src) {
+                src[i] = int.narrow((i * 13 + frame * 47) % 251)
+            }
+            let dense = count == SLOTS
+            let lights = if dense {
+                256u64
+            } else {
+                96u64
+            }
+            gpu.batch_u8(mut batch, buffers.lights, 0, list.slice(src, 0, lights))?
+            list.copy_from_slice(mut expected, base, list.slice(src, 0, lights))
+            let spans: Inline[(u64, u64), 3] = if dense {
+                [(0, SLOTS), (0, 0), (0, 0)]
+            } else if count == 158 {
+                [(5, 137), (1580, 1599), (SLOTS - 7, SLOTS)]
+            } else {
+                [(0, 701), (2144, 2165), (SLOTS - 21, SLOTS)]
+            }
+            for i in 0u64 .. 3 {
+                let (lo, hi) = spans[i]
+                let off = lo * 64
+                let part = list.slice(src, off, hi * 64)
+                gpu.batch_u8(mut batch, buffers.records, off, part)?
+                list.copy_from_slice(mut expected, base + CARDS + off, part)
+            }
+            for i in 0u64 .. count {
+                let id: u32 = int.narrow((frame + 1) * 0x10000000 + count - i)
+                indices[i + 1] = id
+                list.set_word_le(mut expected, base + IDS + i * 4, id)
+            }
+            gpu.batch_u32(mut batch, buffers.indices, 0, list.slice(indices, 1, count + 1))?
+            let start = if dense {
+                0u64
+            } else {
+                40u64
+            }
+            let end = if dense {
+                SLOTS * 8
+            } else {
+                count * 8
+            }
+            gpu.batch_u8(mut batch, buffers.contacts, start, list.slice(src, start, end))?
+            list.copy_from_slice(mut expected, base + HITS + start, list.slice(src, start, end))
+        }
+        gpu.prepend_uploads(mut ctx, mut batch, mut enc.buf)?
+        let prefix = if count == 0 {
+            0u64
+        } else if count == SLOTS {
+            184u64
+        } else {
+            264u64
+        }
+        assert(gpu.cmd.byte_len(enc) == 160 + prefix)
+        if prefix != 0 {
+            assert((list.word_le(enc.buf, 16) : u64) == ((frame + 1) % 2) * FRAME_BYTES)
+            assert((list.word_le(enc.buf, prefix - 24) : u16) == gpu.cmd.OP_BARRIER)
+            assert(read_word(enc.buf, prefix - 20) == 0)
+        }
+        submit(mut ctx, buffers.lights, enc.buf)?
+    }
+    Ok(())
+}
+
+@test
+fn headless_host_ring_batches(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", list.new())?
+    let mut batch = gpu.create_upload_batch(mut ctx, FRAME_BYTES, 6)?
+    batch_boundaries(f, mut ctx, mut batch)?
+    let usage = gpu.USAGE_HOST_RING | gpu.USAGE_STORAGE
+    let buffers = Streams(
+        lights: gpu.create_buffer(mut ctx, CARDS, usage)?,
+        records: gpu.create_buffer(mut ctx, SLOTS * 64, usage)?,
+        indices: gpu.create_buffer(mut ctx, SLOTS * 4, usage | gpu.USAGE_INDEX)?,
+        contacts: gpu.create_buffer(mut ctx, SLOTS * 8, usage)?,
+        history: gpu.create_buffer(mut ctx, FRAME_BYTES * 7, gpu.USAGE_READBACK)?,
+    )
+    let mut expected = filled(FRAME_BYTES * 7, 0xcd)
+    gpu.upload_u8(mut ctx, buffers.lights, 0, list.slice(expected, 0, CARDS))?
+    gpu.upload_u8(mut ctx, buffers.records, 0, list.slice(expected, CARDS, IDS))?
+    gpu.upload_u8(mut ctx, buffers.indices, 0, list.slice(expected, IDS, HITS))?
+    gpu.upload_u8(mut ctx, buffers.contacts, 0, list.slice(expected, HITS, FRAME_BYTES))?
+    let mut src = filled(SLOTS * 64, 0)
+    let mut indices: List[u32] = list.with_capacity(SLOTS + 1)
+    list.fill(mut indices, SLOTS + 1, 0)
+    let mut enc = gpu.cmd.new_encoder(424)
+    let run = bound bytes 0 {
+        stream_frames(mut ctx, mut batch, buffers, mut enc, mut src, mut indices, mut expected)
+    }
+    match take run {
+        Ok(take frames) => frames?,
+        Error(_) => fail("batch frame path allocated"),
+    }
+    let mut got = filled(FRAME_BYTES * 7, 0)
+    gpu.download_u8(mut ctx, buffers.history, 0, mut got)?
+    assert(list.compare_bytes(got, expected) == Equal)
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
 // An upload stays queued across a texture upload and a rejected command stream, and the image
 // transitions recorded before the rejection are forgotten.
 @test
