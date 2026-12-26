@@ -3,6 +3,7 @@ pub type Reason: key =
     | BadLayout
     | BadPort
     | DuplicatePort
+    | DuplicateEntry
     | MissingOutput
     | VaryingMismatch
     | BadReference
@@ -152,7 +153,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
         return Error(Diagnostic(instruction: 0, reason: BadName))
     }
     let layout = Diagnostic(instruction: 0, reason: BadLayout)
-    if p.push_words > 32 || list.len(p.nodes) > 200000 {
+    if p.push_words > PUSH_BYTES / 4 || list.len(p.nodes) > 200000 {
         return Error(layout)
     }
     let compute = if let Compute(x, y, z) = p.stage {

@@ -68,7 +68,7 @@ fn metal_signature(p: Program, mut out: String) {
     }
     if r.buffers || r.textures {
         string.push(
-            mut out, "struct Heap_\(name) {\n    array<device uint*, 4096> buffers;\n    array<texture2d<float>, 4096> textures;\n    array<sampler, 32> samplers;\n};\n",
+            mut out, "struct Heap_\(name) {\n    array<device uint*, \(HEAP_SLOTS)> buffers;\n    array<texture2d<float>, \(HEAP_SLOTS)> textures;\n    array<sampler, \(SAMPLER_SLOTS)> samplers;\n};\n",
         )
         list.push(mut params, "constant Heap_\(name)& heap [[buffer(1)]]")
     }

@@ -180,7 +180,7 @@ fn declarations(mut m: Module, r: Resources, words: u32) {
     inst(mut m.globals, 43, [tid(U), GROUP_SCOPE, 2])
     inst(mut m.globals, 43, [tid(U), GROUP_ACQUIRE_RELEASE, 0x108])
     inst(mut m.globals, 32, [GROUP_PTR, 4, tid(U)])
-    inst(mut m.globals, 43, [tid(U), HEAP_LEN, 4096])
+    inst(mut m.globals, 43, [tid(U), HEAP_LEN, HEAP_SLOTS])
     if r.buffers {
         inst(mut m.globals, 29, [BUFFER_WORDS, tid(U)])
         inst(mut m.globals, 30, [BUFFER_BLOCK, BUFFER_WORDS])
@@ -193,7 +193,7 @@ fn declarations(mut m: Module, r: Resources, words: u32) {
         descriptor(mut m, TEXTURES, 1, IMAGE, HEAP_LEN, 0)
     }
     if r.samplers {
-        inst(mut m.globals, 43, [tid(U), SAMPLER_LEN, 32])
+        inst(mut m.globals, 43, [tid(U), SAMPLER_LEN, SAMPLER_SLOTS])
         inst(mut m.globals, 26, [SAMPLER])
         inst(mut m.globals, 27, [SAMPLED, IMAGE])
         descriptor(mut m, SAMPLERS, 2, SAMPLER, SAMPLER_LEN, 0)

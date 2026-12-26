@@ -18,14 +18,33 @@ fn assets() -> String {
 }
 ```
 
-Write the returned source into a consumer module. It needs only `std@1` and provides `shader_textured_fs(false)` for the Vulkan bytes, `msl_textured_fs()` for the Metal source, and `shader_textured_fs(true)` for the Metal entry name. Compile the Metal source into a library before looking up that name. gfx's binary library loader expects a metallib. The source also works with Metal's runtime source compiler.
+Write the returned source into a consumer module. It needs only `std@1` and provides `shader_textured_fs(false)` for the Vulkan bytes, `msl_textured_fs()` for the Metal source, and `shader_textured_fs(true)` for the Metal entry name.
 
 For in-memory use, `let asset = shader.embed(textured())` freezes the same data at initialization. Read the fields with `bytebuf.as_bytes(asset.spirv)`, `asset.metal` and `bytebuf.as_bytes(asset.entry)`. Hirsel constant evaluation cannot run this builder yet. The library never runs a compiler tool or loads a shader file.
+
+## Standalone backends
+
+For multiple stages use a bundle. The [law](laws.hirsel) builds one for eleven entries. This smaller example takes a matching fullscreen vertex program and a culling kernel from the caller.
+
+```hirsel
+fn build(take vs: shader.Program, take cs: shader.Program) -> Result[shader.Bundle, shader.Diagnostic] {
+    let fs = textured()
+    shader.link(vs, fs)?
+    shader.bundle([("screen_vs", take vs), ("textured_fs", take fs), ("cull", take cs)])
+}
+```
+
+The `hirsel` field contains a complete module with the stage accessors and a `metal_library() -> Option[Bytes]` function. The `metal` field contains the same combined UTF-8 MSL that this function returns. Order follows the input list. The bundle rejects duplicate suffixes or entry names and requires the Metal backend's 64×1×1 compute group. Use `compile` for a different host dispatch size.
+
+* [Metal](../metal/README.md) accepts UTF-8 MSL. Load the combined bytes once with `gfx.load_shader_library(mut ctx, library)?`. A later call replaces the active library. Use `gfx.create_graphics_pipeline(mut ctx, shader_screen_vs(true), shader_textured_fs(true), desc)?` and `gfx.create_compute_pipeline(mut ctx, shader_cull(true), list.new(), 32)?`. The stage arguments are UTF-8 function names. The separate top-level native archive loader still requires a metallib.
+* [Vulkan](../vulkan/README.md) takes little-endian SPIR-V bytes. Use `vulkan.create_graphics_pipeline(os, mut ctx, shader_screen_vs(false), shader_textured_fs(false), desc_bytes)?` and `vulkan.create_compute_pipeline(os, mut ctx, shader_cull(false), list.new(), 32)?`. The backend reads the function name from the matching execution model's `OpEntryPoint`.
+* Both examples assume a 32-byte cull push block and the corresponding platform service. Neither the shader package nor the generated module provides a platform service.
 
 ## Layout and values
 
 * The third program argument is the push size in 32-bit words, up to 32. Push and storage offsets count words. Use `bits(Float, ...)` to read a packed float. `cast` converts numerically.
-* Vulkan set 0 binds 4096 storage buffers at 0, 4096 sampled float textures at 1 and 32 samplers at 2. Metal uses the same arrays in that order at buffer 1 and push data at buffer 0. Indices may vary per invocation.
+* Both backends accept 128 push bytes. Metal buffer 0 holds the push data. Metal buffer 1 points to a 65,792-byte Metal 3 argument buffer. Its 64-bit slots hold 4,096 GPU addresses starting at byte 0, 4,096 texture IDs starting at byte 32,768 and 32 sampler IDs starting at byte 65,536.
+* Vulkan set 0 binds 4,096 storage buffers at 0, 4,096 sampled float textures at 1 and 32 samplers at 2. On both backends sampler index 0 is linear and 1 is nearest. Indices may vary per invocation.
 * Use `shader.link(vertex, fragment)` to check the interface. Vertex shaders emit `Position`, fragments emit `Color`. `Smooth(n)` and `Flat(n)` share locations 0 through 15. Use flat interpolation for integers. Declare each port once at top level. `VertexId` and `InstanceId` include the draw base.
 * Values are local to the program that created them. Use equal shapes for arithmetic, `splat` for scalar broadcast and `scale` for vector times scalar. `Choose` selects already evaluated operands. Use `begin_if`, optional `otherwise` and `end` to guard memory operations. Validation errors identify the one-based instruction, or zero for the stage as a whole.
 * `read_vector` reads consecutive 32-bit words. `read_mat4` reads four float4 columns. Feed these and a float4 into `transform`. For short tables such as a palette, `lookup` selects an already evaluated value and clamps the unsigned index to the last element.
@@ -44,16 +63,20 @@ For in-memory use, `let asset = shader.embed(textured())` freezes the same data 
 
 ```bash
 set -eo pipefail
-out=$(mktemp -d)
+mkdir -p .hirsel
+out=$(mktemp -d .hirsel/shaders.XXXXXXXX)
 hirsel test . --all --exact hirsel.ai/gfx/shader@1/laws/shader_contract --grant Stdout --test-outputs "$out"
-while read -r entry words metal; do
-    printf %s "$words" | base64 -d | gzip -dc > "$out/$entry.spv"
-    printf %s "$metal" | base64 -d | gzip -dc > "$out/$entry.metal"
-    spirv-val --target-env vulkan1.3 "$out/$entry.spv"
+while read -r entry data; do
+    if [[ "$entry" == library ]]; then
+        printf %s "$data" | base64 -d | gzip -dc > "$out/library.metal"
+    else
+        printf %s "$data" | base64 -d | gzip -dc > "$out/$entry.spv"
+        spirv-val --target-env vulkan1.3 "$out/$entry.spv"
+    fi
 done < "$out/hirsel.ai/gfx/shader@1/laws/shader_contract.stdout"
 ```
 
-On Apple hardware, pass each emitted source to `MTLDevice.makeLibrary(source:options:)` and look up its entry by name. Pair `vs_ui` with `fs_ui_srgb` on a BGRA8 sRGB target. The [compute example](cull_law.hirsel) compacts 48-byte block descriptors into 32-byte visible blocks and updates indirect draw arguments. It uses six frustum planes, face culling, a workgroup prefix allocation and a global atomic reservation.
+On Apple hardware, pass `library.metal` to `MTLDevice.makeLibrary(source:options:)` with default options and look up each entry by name. Pair `vs_ui` with `fs_ui_srgb` on a BGRA8 sRGB target. The [compute example](cull_law.hirsel) compacts 48-byte block descriptors into 32-byte visible blocks and updates indirect draw arguments. It uses six frustum planes, face culling, a workgroup prefix allocation and a global atomic reservation.
 
 The [graphics examples](graphics_law.hirsel) also cover a full-screen triangle and display grade, a water vertex transform, a depth fragment and a filtered atlas fragment. The last combines a shadow texel read with a bit-mask loop and explicit-LOD distance-field sampling. It exercises shader operations in isolation from the full material and lighting passes.
 

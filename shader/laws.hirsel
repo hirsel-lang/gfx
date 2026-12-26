@@ -142,7 +142,7 @@ fn artifact(mut row: String, data: Bytes) {
     string.push_base64(mut row, gzip)
 }
 
-fn report(p: P, out: Stdout) -> Result[(), WriteError] waits {
+fn report(p: P, mut library: Bytes, out: Stdout) -> Result[(), WriteError] waits {
     let c = result.unwrap(shader.compile(p))
     let embedded = shader.embed(p)
     assert(shader.bytes_le(c) == bytebuf.as_bytes(embedded.spirv))
@@ -150,8 +150,7 @@ fn report(p: P, out: Stdout) -> Result[(), WriteError] waits {
     assert(c.metal == embedded.metal)
     let mut row = "\(c.entry) "
     artifact(mut row, bytebuf.as_bytes(embedded.spirv))
-    string.push(mut row, " ")
-    artifact(mut row, string.as_bytes(c.metal))
+    list.append(mut library, string.as_bytes(c.metal))
     stdout.write_line(out, row)
 }
 
@@ -167,8 +166,6 @@ fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
     let vertex = ui_vertex()
     let fragment = ui_fragment()
     result.unwrap(shader.link(vertex, fragment))
-    report(vertex, out)?
-    report(fragment, out)?
     let source = result.unwrap(shader.hirsel_source(vertex, "ui_vs"))
     assert(string.starts_with(
         source,
@@ -176,23 +173,46 @@ fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
     ))
     assert(!result.is_ok(shader.hirsel_source(vertex, "ui vs")))
     assert(source == result.unwrap(shader.hirsel_source(vertex, "ui_vs")))
-    report(cull(), out)?
     let screen = fullscreen()
     let grade = post()
     result.unwrap(shader.link(screen, grade))
-    report(screen, out)?
-    report(grade, out)?
     let water = water_vertex()
     let atlas = filtered()
     result.unwrap(shader.link(water, atlas))
-    report(water, out)?
-    report(atlas, out)?
-    report(depth(), out)?
     let sun = voxels(true)
     result.unwrap(shader.link(sun, depth()))
-    report(sun, out)?
-    report(voxels(false), out)?
-    report(glass(), out)?
+    let entries: List[
+        (String, P),
+    ] = [
+        ("ui_vs", take vertex),
+        ("ui_srgb_fs", take fragment),
+        ("voxel_cull", cull()),
+        ("post_vs", take screen),
+        ("post_fs", take grade),
+        ("water_vs", take water),
+        ("filtered_fs", take atlas),
+        ("sun_depth_fs", depth()),
+        ("voxel_sun_vs", take sun),
+        ("voxel_main_vs", voxels(false)),
+        ("glass_vs", glass()),
+    ]
+    assert(shader.PUSH_BYTES == 128 && shader.METAL_HEAP_BYTES == 65792)
+    assert(shader.HEAP_SLOTS == 4096 && shader.SAMPLER_SLOTS == 32)
+    assert(shader.LINEAR_SAMPLER == 0 && shader.NEAREST_SAMPLER == 1)
+    let assets = result.unwrap(shader.bundle(entries))
+    let mut library: Bytes = list.new()
+    for (_, program) in entries {
+        report(program, mut library, out)?
+    }
+    assert(assets.metal == library)
+    assert(string.find(assets.hirsel, 0, "pub fn metal_library() -> Option[Bytes]") != None)
+    let mut row = string.from("library ")
+    artifact(mut row, assets.metal)
+    stdout.write_line(out, row)?
+    assert(!result.is_ok(shader.bundle([("a", depth()), ("b", depth())])))
+    assert(!result.is_ok(shader.bundle([("a", depth()), ("a", fullscreen())])))
+    let wrong_group = shader.program("other", Compute(x: 8, y: 1, z: 1), 0)
+    assert(!result.is_ok(shader.bundle([("stage", take wrong_group)])))
     for bad_field in [(0u32, 0u32), (31u32, 2u32), (0xffffffffu32, 1u32), (0u32, 0xffffffffu32)] {
         let (start, width) = bad_field
         let mut packed = shader.program("bad_field", Vertex, 0)
@@ -211,7 +231,7 @@ fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
     let mut wrong = shader.program("wrong", Fragment, 1)
     let color = shader.input(Flat(1), shader.F4, mut wrong)
     shader.output(Color, color, mut wrong)
-    assert(!result.is_ok(shader.link(vertex, wrong)))
+    assert(!result.is_ok(shader.link(ui_vertex(), wrong)))
     let mut bad = shader.program("out_of_bounds", Vertex, 5)
     let _ = shader.push(5, mut bad)
     rejects(bad, BadLayout)

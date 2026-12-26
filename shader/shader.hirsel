@@ -2,6 +2,18 @@
 
 pub type Stage: key = Vertex | Fragment | Compute(x: u32, y: u32, z: u32)
 
+pub const PUSH_BYTES: u32 = 128
+
+pub const HEAP_SLOTS: u32 = 4096
+
+pub const SAMPLER_SLOTS: u32 = 32
+
+pub const METAL_HEAP_BYTES: u32 = (2 * HEAP_SLOTS + SAMPLER_SLOTS) * 8
+
+pub const LINEAR_SAMPLER: u32 = 0
+
+pub const NEAREST_SAMPLER: u32 = 1
+
 pub type Scalar: key = Float | Uint | Sint | Truth
 
 pub type Ty: key {
@@ -407,7 +419,10 @@ pub fn hirsel_source(p: Program, suffix: String) -> Result[String, Diagnostic] {
     if !identifier(suffix) {
         return Error(Diagnostic(instruction: 0, reason: BadName))
     }
-    let c = compile(p)?
+    Ok(accessors(compile(p)?, suffix))
+}
+
+fn accessors(c: Compiled, suffix: String) -> String {
     let mut source = "pub fn shader_\(suffix)(metal: bool) -> Bytes {\n    if metal {\n        return b\"\(c.entry)\"\n    }\n    result.unwrap(std.base64.decode_to_bytes(\""
     string.push_base64(mut source, bytes_le(c))
     string.push(
@@ -415,5 +430,48 @@ pub fn hirsel_source(p: Program, suffix: String) -> Result[String, Diagnostic] {
     )
     string.push_base64(mut source, string.as_bytes(c.metal))
     string.push(mut source, "\"))))\n}\n")
-    Ok(take source)
+    take source
+}
+
+pub type Bundle {
+    hirsel: String,
+    metal: Bytes,
+}
+
+/// Build one source library for gfx/metal and per-stage accessors for both gfx backends.
+/// Each pair supplies an accessor suffix and a program with a unique entry name.
+pub fn bundle(entries: List[(String, Program)]) -> Result[Bundle, Diagnostic] {
+    if list.is_empty(entries) {
+        return Error(Diagnostic(instruction: 0, reason: BadLayout))
+    }
+    let mut source = string.new()
+    let mut metal: Bytes = list.new()
+    let mut loader = string.from(
+        "pub fn metal_library() -> Option[Bytes] {\n    let mut source: Bytes = list.new()\n",
+    )
+    for i in 0u64 .. list.len(entries) {
+        let (suffix, p) = view entries[i]
+        if !identifier(suffix) {
+            return Error(Diagnostic(instruction: 0, reason: BadName))
+        }
+        if let Compute(x, y, z) = p.stage {
+            if x != 64 || y != 1 || z != 1 {
+                return Error(Diagnostic(instruction: 0, reason: BadLayout))
+            }
+        }
+        for j in 0u64 .. i {
+            let (other, program) = view entries[j]
+            if program.name == p.name || other == suffix {
+                return Error(Diagnostic(instruction: 0, reason: DuplicateEntry))
+            }
+        }
+        let c = compile(p)?
+        string.push(mut source, accessors(c, suffix))
+        string.push(mut source, "\n")
+        list.append(mut metal, string.as_bytes(c.metal))
+        string.push(mut loader, "    list.append(mut source, string.as_bytes(msl_\(suffix)()))\n")
+    }
+    string.push(mut loader, "    Some(take source)\n}\n")
+    string.push(mut source, loader)
+    Ok(Bundle(hirsel: take source, metal: take metal))
 }
