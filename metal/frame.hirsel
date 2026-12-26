@@ -1,0 +1,302 @@
+fn pass_descriptor(os: Gfx, p: Pass) -> Result[u64, GfxError] waits {
+    let desc = object(os, cls(os, "MTLRenderPassDescriptor")?, "renderPassDescriptor", [])?
+    if p.color != 0 {
+        let color = attachment(os, desc)?
+        set(os, color, "setTexture:", p.color)?
+        set(os, color, "setLoadAction:", int.widen(p.flags & 3))?
+        set(os, color, "setStoreAction:", int.widen((p.flags >> 2) & 3))?
+        send(os, color, "setClearColor:", [Quad(p.clear[0], p.clear[1], p.clear[2], p.clear[3])])?
+        if p.resolve != 0 {
+            set(os, color, "setResolveTexture:", p.resolve)?
+        }
+    }
+    if p.depth != 0 {
+        let depth = object(os, desc, "depthAttachment", [])?
+        set(os, depth, "setTexture:", p.depth)?
+        set(os, depth, "setLoadAction:", int.widen((p.flags >> 4) & 3))?
+        set(os, depth, "setStoreAction:", int.widen((p.flags >> 6) & 3))?
+        send(os, depth, "setClearDepth:", [Double(p.z)])?
+    }
+    Ok(desc)
+}
+
+fn execute(
+    os: Gfx,
+    cb: u64,
+    steps: List[Step],
+    counter: u64,
+    plan: SamplingPlan,
+) -> Result[(), GfxError] waits {
+    let mut enc = 0u64
+    let mut pass = 0u64
+    for i in 0 .. list.len(steps) {
+        match steps[i] {
+            Compute | Blit => {
+                let compute = match steps[i] {
+                    Compute => true,
+                    _ => false
+                }
+                let s = plan.passes[pass]
+                pass += 1
+                if counter != 0 && (s.start != SKIP || s.stop != SKIP) {
+                    let desc = descriptor(
+                        os,
+                        if compute {
+                            "MTLComputePassDescriptor"
+                        } else {
+                            "MTLBlitPassDescriptor"
+                        },
+                    )?
+                    attach(os, desc, counter, s, false)?
+                    enc = object(
+                        os,
+                        cb,
+                        if compute {
+                            "computeCommandEncoderWithDescriptor:"
+                        } else {
+                            "blitCommandEncoderWithDescriptor:"
+                        },
+                        [Word(desc)],
+                    )?
+                } else {
+                    enc = object(
+                        os,
+                        cb,
+                        if compute {
+                            "computeCommandEncoder"
+                        } else {
+                            "blitCommandEncoder"
+                        },
+                        [],
+                    )?
+                }
+            },
+            Render(p) => {
+                let desc = pass_descriptor(os, p)?
+                attach(os, desc, counter, plan.passes[pass], true)?
+                pass += 1
+                enc = object(os, cb, "renderCommandEncoderWithDescriptor:", [Word(desc)])?
+            },
+            Stamp(_) => {},
+            Issue(name, args, data) => {
+                if let Error(take err) = invoke(os, enc, name, Nothing, args, data) {
+                    let _ = send(os, enc, "endEncoding", [])
+                    return Error(take err)
+                }
+            },
+            Finish => {
+                send(os, enc, "endEncoding", [])?
+                enc = 0
+            },
+        }
+    }
+    Ok(())
+}
+
+fn complete(os: Gfx, cb: u64) -> Result[(), GfxError] waits {
+    send(os, cb, "waitUntilCompleted", [])?
+    if get(os, cb, "status", [])? != 4 {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    Ok(())
+}
+
+fn retire(mut d: Device, attempt: bool) -> Result[bool, GfxError] waits {
+    let cb = d.submitted
+    if cb == 0 {
+        return Ok(true)
+    }
+    if attempt {
+        let status = get(d.os, cb, "status", [])?
+        if status < 4 {
+            return Ok(false)
+        }
+        if status != 4 {
+            return Error(error_for_code(ERR_DEVICE_LOST))
+        }
+    } else {
+        complete(d.os, cb)?
+    }
+    resolve(d.os, d.gpu, mut d.counters, d.frame)?
+    let seconds = real(d.os, cb, "GPUEndTime")? - real(d.os, cb, "GPUStartTime")?
+    d.last_gpu_ns = unsigned(seconds * 1000000000.0)
+    release(d.os, cb)
+    d.submitted = 0
+    Ok(true)
+}
+
+pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
+    let _ = retire(mut ctx.d, false)?
+    Ok(())
+}
+
+fn acquire(mut d: Device, attempt: bool) -> Result[u64, GfxError] waits {
+    if d.request == 0 {
+        if !attempt {
+            return get(d.os, d.window.layer, "nextDrawable", [])
+        }
+        let selector = required(
+            invoke(d.os, 0, "sel_registerName", Integer, [Input], b"nextDrawable\x00")?,
+            "nextDrawable",
+        )?
+        let alloc = object(d.os, cls(d.os, "NSInvocationOperation")?, "alloc", [])?
+        let request = object(
+            d.os,
+            alloc,
+            "initWithTarget:selector:object:",
+            [Word(d.window.layer), Word(selector), Word(0)],
+        )?
+        if let Error(take err) = set(d.os, d.acquire_queue, "addOperation:", request) {
+            release(d.os, request)
+            return Error(take err)
+        }
+        d.request = request
+    }
+    if attempt {
+        if !flag(d.os, d.request, "isFinished")? {
+            return Ok(0)
+        }
+    } else {
+        send(d.os, d.request, "waitUntilFinished", [])?
+    }
+    let drawable = get(d.os, d.request, "result", [])?
+    let _ = object(d.os, d.request, "autorelease", [])?
+    d.request = 0
+    Ok(drawable)
+}
+
+fn begin(mut d: Device, attempt: bool) -> Result[TryFrameBegin, GfxError] waits {
+    if d.active {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    reset_pool(mut d)?
+    if d.window.handle != 0 {
+        pump(mut d)?
+        if d.window.closed || (get(d.os, d.window.handle, "occlusionState", [])? & 2) == 0 {
+            return Ok(Started(Occluded))
+        }
+        if d.window.resized {
+            if attempt {
+                return Ok(NeedsRecreate)
+            }
+            d.window.resized = false
+            return Ok(Started(Resized))
+        }
+    }
+    if !retire(mut d, attempt)? {
+        return Ok(Busy)
+    }
+    let ns = now(d.os)?
+    if d.window.layer != 0 {
+        let drawable = acquire(mut d, attempt)?
+        if drawable == 0 {
+            return Ok(
+                if attempt {
+                    Busy
+                } else {
+                    Started(Occluded)
+                },
+            )
+        }
+        let tex = object(d.os, drawable, "texture", [])?
+        if get(d.os, tex, "width", [])? != int.widen(d.surface.pixel_w)
+            || get(d.os, tex, "height", [])? != int.widen(d.surface.pixel_h) {
+            d.window.resized = attempt
+            return Ok(
+                if attempt {
+                    NeedsRecreate
+                } else {
+                    Started(Resized)
+                },
+            )
+        }
+        d.drawable = object(d.os, drawable, "retain", [])?
+    }
+    let period = if d.surface.refresh_mhz == 0 {
+        16666667u64
+    } else {
+        1000000000000u64 / int.widen(d.surface.refresh_mhz)
+    }
+    d.frame += 1
+    d.active = true
+    Ok(Started(Ready(FrameTiming(
+        frame_id: d.frame,
+        now_ns: ns,
+        target_present_ns: ns + period,
+        last_on_glass_ns: 0,
+        last_gpu_ns: d.last_gpu_ns,
+        refresh_period_ns: period,
+        flags: int.widen(d.surface.caps_bits),
+    ))))
+}
+
+pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
+    let Started(frame) = begin(mut ctx.d, false)? else {
+        return Error(error_for_code(ERR_TIMEOUT))
+    }
+    Ok(frame)
+}
+
+pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] waits {
+    begin(mut ctx.d, true)
+}
+
+pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {
+    if !ctx.d.active {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    release(ctx.d.os, ctx.d.encoded)
+    ctx.d.encoded = 0
+    let texture = if ctx.d.drawable == 0 {
+        0u64
+    } else {
+        object(ctx.d.os, ctx.d.drawable, "texture", [])?
+    }
+    let steps = lower(ctx.d.resources, texture, cmd_bytes)?
+    let cb = object(ctx.d.os, ctx.d.queue, "commandBuffer", [])?
+    let plan = plan_samples(steps)?
+    execute(ctx.d.os, cb, steps, ctx.d.counters.buffer, plan)?
+    record(mut ctx.d.counters, ctx.d.frame, plan.mask)
+    ctx.d.encoded = object(ctx.d.os, cb, "retain", [])?
+    Ok(())
+}
+
+pub fn frame_latch_and_submit(
+    mut ctx: Context,
+    camera_ubo: Buffer,
+    camera_off: u64,
+    camera_f32: List[f32],
+) -> Result[(), GfxError] waits {
+    let cb = ctx.d.encoded
+    let drawable = ctx.d.drawable
+    if !ctx.d.active || cb == 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if list.len(camera_f32) != 0 {
+        upload_f32(mut ctx, camera_ubo, camera_off, camera_f32)?
+    }
+    let live = drawable != 0 && flag(ctx.d.os, ctx.d.window.handle, "inLiveResize")?
+    if drawable != 0 {
+        set(ctx.d.os, ctx.d.window.layer, "setPresentsWithTransaction:", bit(live))?
+        if !live {
+            set(ctx.d.os, cb, "presentDrawable:", drawable)?
+        }
+    }
+    if pending(ctx.d.counters, ctx.d.frame) {
+        ctx.d.counters.start = read_clocks(ctx.d.os, ctx.d.gpu)?
+    }
+    send(ctx.d.os, cb, "commit", [])?
+    ctx.d.encoded = 0
+    ctx.d.submitted = cb
+    ctx.d.active = false
+    if drawable != 0 {
+        if live {
+            send(ctx.d.os, cb, "waitUntilScheduled", [])?
+            send(ctx.d.os, drawable, "present", [])?
+        }
+        ctx.d.queued += 1
+        ctx.d.drawable = 0
+        release(ctx.d.os, drawable)
+    }
+    Ok(())
+}

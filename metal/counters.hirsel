@@ -1,0 +1,345 @@
+//! Stage sampling on Apple GPUs. One live Metal buffer is reused only after
+//! resolve. Four immutable CPU snapshots keep delayed reads independent of reuse.
+pub type AdapterType: key = Integrated | Discrete | External
+
+pub type AdapterInfo {
+    name: String,
+    adapter_type: AdapterType,
+    backend_id: u32,
+    registry_id: u64,
+    timestamp_valid_bits: u32,
+    timestamp_period_ns: Option[f64]
+}
+
+pub type GpuTimestamp {
+    frame_id: u64,
+    slot: u32,
+    ticks: u64,
+    period_ns: f64,
+    valid_bits: u32
+}
+
+pub type TimestampQuery = NotReady | Unsupported | Expired | Available(GpuTimestamp)
+
+const SKIP: u64 = 0xffffffffffffffff
+
+const HISTORY: u64 = 4
+
+type Samples {
+    start: u64,
+    stop: u64
+}
+
+type SamplingPlan {
+    passes: List[Samples],
+    mask: u64
+}
+
+fn plan_samples(steps: List[Step]) -> Result[SamplingPlan, GfxError] {
+    let mut plan = SamplingPlan(passes: [], mask: 0)
+    let mut next = SKIP
+    let mut open = false
+    let mut seen = 0u64
+    for i in 0 .. list.len(steps) {
+        match steps[i] {
+            Compute | Render(_) | Blit => {
+                if next != SKIP {
+                    plan.mask |= 1u64 << next
+                }
+                list.push(mut plan.passes, Samples(start: next, stop: SKIP))
+                next = SKIP
+                open = true
+            },
+            Finish => {
+                open = false
+            },
+            Stamp(slot) => {
+                if slot >= 64 || (seen & (1u64 << int.widen(slot))) != 0 {
+                    return Error(invalid())
+                }
+                seen |= 1u64 << int.widen(slot)
+                if open {
+                    if i + 1 == list.len(steps) {
+                        continue
+                    }
+                    let Finish = steps[i + 1] else {
+                        continue
+                    }
+                }
+                let n = list.len(plan.passes)
+                if n != 0 && plan.passes[n - 1].stop == SKIP {
+                    plan.passes[n - 1].stop = int.widen(slot)
+                    plan.mask |= 1u64 << int.widen(slot)
+                } else if next == SKIP {
+                    next = int.widen(slot)
+                }
+            },
+            Issue(_, _, _) => {},
+        }
+    }
+    Ok(take plan)
+}
+
+fn attach(
+    os: Gfx,
+    desc: u64,
+    buffer_obj: u64,
+    at: Samples,
+    render: bool,
+) -> Result[(), GfxError] waits {
+    if buffer_obj == 0 || (at.start == SKIP && at.stop == SKIP) {
+        return Ok(())
+    }
+    let array = object(os, desc, "sampleBufferAttachments", [])?
+    let dest = object(os, array, "objectAtIndexedSubscript:", [Word(0)])?
+    set(os, dest, "setSampleBuffer:", buffer_obj)?
+    if render {
+        set(os, dest, "setStartOfVertexSampleIndex:", at.start)?
+        set(os, dest, "setEndOfVertexSampleIndex:", SKIP)?
+        set(os, dest, "setStartOfFragmentSampleIndex:", SKIP)?
+        set(os, dest, "setEndOfFragmentSampleIndex:", at.stop)?
+    } else {
+        set(os, dest, "setStartOfEncoderSampleIndex:", at.start)?
+        set(os, dest, "setEndOfEncoderSampleIndex:", at.stop)?
+    }
+    Ok(())
+}
+
+type ClockPair {
+    cpu: u64,
+    gpu: u64
+}
+
+type Snapshot {
+    frame: u64,
+    mask: u64,
+    ready: bool,
+    period: f64,
+    data: Bytes
+}
+
+type Counters {
+    buffer: u64,
+    mach_ns: f64,
+    last_period: Option[f64],
+    start: ClockPair,
+    history: List[Snapshot]
+}
+
+fn snapshot(frame: u64, mask: u64) -> Snapshot {
+    Snapshot(frame: frame, mask: mask, ready: false, period: 0.0, data: [])
+}
+
+fn empty_counters() -> Counters {
+    let mut history: List[Snapshot] = []
+    for _ in 0 .. HISTORY {
+        list.push(mut history, snapshot(0, 0))
+    }
+    Counters(
+        buffer: 0,
+        mach_ns: 0.0,
+        last_period: None,
+        start: ClockPair(cpu: 0, gpu: 0),
+        history: take history,
+    )
+}
+
+fn init_counters(os: Gfx, gpu: u64, mut c: Counters) -> Result[(), GfxError] waits {
+    if invoke(os, gpu, "supportsCounterSampling:", Boolean, [Word(0)], b"")? == 0 {
+        return Ok(())
+    }
+    let sets = get(os, gpu, "counterSets", [])?
+    if sets == 0 {
+        return Ok(())
+    }
+    let name = invoke(os, 0, "MTLCommonCounterSetTimestamp", ExportedObject, [], b"")?
+    if name == 0 {
+        return Ok(())
+    }
+    let count = get(os, sets, "count", [])?
+    for i in 0 .. count {
+        let cs = object(os, sets, "objectAtIndex:", [Word(i)])?
+        let key = object(os, cs, "name", [])?
+        if invoke(os, key, "isEqualToString:", Boolean, [Word(name)], b"")? == 0 {
+            continue
+        }
+        let mut timebase: Bytes = []
+        list.fill(mut timebase, 8, 0)
+        if (os.invoke)(0, "mach_timebase_info", Integer, [Output], b"", mut timebase)? != 0
+            || u(timebase, 4) == 0
+            || u(timebase, 0) == 0 {
+            return Ok(())
+        }
+        c.mach_ns = (float.from_int(u(timebase, 0)) : f64) / float.from_int(u(timebase, 4))
+        let desc = descriptor(os, "MTLCounterSampleBufferDescriptor")?
+        set(os, desc, "setCounterSet:", cs)?
+        set(os, desc, "setStorageMode:", 0)?
+        set(os, desc, "setSampleCount:", 64)?
+        c
+            .buffer = get(
+            os,
+            gpu,
+            "newCounterSampleBufferWithDescriptor:error:",
+            [Word(desc), Word(0)],
+        )?
+        break
+    }
+    Ok(())
+}
+
+pub fn adapter_info(ctx: Context) -> Result[AdapterInfo, GfxError] waits {
+    let gpu = ctx.d.gpu
+    let label = object(ctx.d.os, gpu, "name", [])?
+    let n = get(ctx.d.os, label, "lengthOfBytesUsingEncoding:", [Word(4)])?
+    let mut text: Bytes = []
+    list.fill(mut text, n, 0)
+    read_object(ctx.d.os, label, "UTF8String", 0, mut text)?
+    let Ok(take name) = string.from_utf8(take text) else {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    let kind = if flag(ctx.d.os, gpu, "isRemovable")? {
+        External
+    } else if flag(ctx.d.os, gpu, "hasUnifiedMemory")? || flag(ctx.d.os, gpu, "isLowPower")? {
+        Integrated
+    } else {
+        Discrete
+    }
+    Ok(AdapterInfo(
+        name: take name,
+        adapter_type: kind,
+        backend_id: BACKEND_METAL,
+        registry_id: get(ctx.d.os, gpu, "registryID", [])?,
+        timestamp_valid_bits: if ctx.d.counters.buffer == 0 {
+            0
+        } else {
+            64
+        },
+        timestamp_period_ns: ctx.d.counters.last_period,
+    ))
+}
+
+fn read_clocks(os: Gfx, gpu: u64) -> Result[ClockPair, GfxError] waits {
+    let mut pair: Bytes = []
+    list.fill(mut pair, 16, 0)
+    let _ = (os.invoke)(
+        gpu,
+        "sampleTimestamps:gpuTimestamp:",
+        Nothing,
+        [Output, OutputAt(8)],
+        b"",
+        mut pair,
+    )?
+    Ok(ClockPair(cpu: wide(pair, 0), gpu: wide(pair, 8)))
+}
+
+fn tick_period(a: ClockPair, b: ClockPair, mach_ns: f64) -> Option[f64] noalloc {
+    if b.cpu <= a.cpu || b.gpu <= a.gpu || !float.gt(mach_ns, 0.0) {
+        return None
+    }
+    Some((float.from_int(b.cpu - a.cpu) : f64) * mach_ns / float.from_int(b.gpu - a.gpu))
+}
+
+fn record(mut c: Counters, frame: u64, mask: u64) {
+    c.history[frame % HISTORY] = snapshot(frame, mask)
+}
+
+fn pending(c: Counters, frame: u64) -> bool noalloc {
+    let s = view c.history[frame % HISTORY]
+    c.buffer != 0 && s.frame == frame && s.mask != 0 && !s.ready
+}
+
+fn store_results(mut c: Counters, frame: u64, stop: ClockPair, take raw: Bytes) {
+    if !pending(c, frame) {
+        return
+    }
+    let at = frame % HISTORY
+    let Some(period) = tick_period(c.start, stop, c.mach_ns) else {
+        c.history[at].mask = 0
+        return
+    }
+    if list.len(raw) != 512 {
+        c.history[at].mask = 0
+        return
+    }
+    c.history[at].data = take raw
+    c.history[at].period = period
+    c.history[at].ready = true
+    c.last_period = Some(period)
+}
+
+fn resolve(os: Gfx, gpu: u64, mut c: Counters, frame: u64) -> Result[(), GfxError] waits {
+    if !pending(c, frame) {
+        return Ok(())
+    }
+    let stop = read_clocks(os, gpu)?
+    let data = get(os, c.buffer, "resolveCounterRange:", [Word(0), Word(64)])?
+    let mut raw: Bytes = []
+    if data != 0 && get(os, data, "length", [])? == 512 {
+        list.fill(mut raw, 512, 0)
+        read_object(os, data, "bytes", 0, mut raw)?
+    }
+    store_results(mut c, frame, stop, take raw)
+    Ok(())
+}
+
+fn query(c: Counters, frame: u64, slot: u32) -> TimestampQuery {
+    if c.buffer == 0 || slot >= 64 {
+        return Unsupported
+    }
+    let s = view c.history[frame % HISTORY]
+    if frame == 0 || s.frame != frame {
+        return Expired
+    }
+    if (s.mask & (1u64 << int.widen(slot))) == 0 {
+        return Unsupported
+    }
+    if !s.ready {
+        return NotReady
+    }
+    let ticks = wide(s.data, 8u64 * int.widen(slot))
+    if ticks == SKIP {
+        return Unsupported
+    }
+    Available(GpuTimestamp(
+        frame_id: frame,
+        slot: slot,
+        ticks: ticks,
+        period_ns: s.period,
+        valid_bits: 64,
+    ))
+}
+
+pub fn poll_timestamp(
+    mut ctx: Context,
+    frame_id: u64,
+    slot: u32,
+) -> Result[TimestampQuery, GfxError] waits {
+    if slot >= 64 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if ctx.d.counters.buffer != 0 && frame_id == ctx.d.frame && ctx.d.active && ctx.d.encoded == 0 {
+        return Ok(NotReady)
+    }
+    if ctx.d.submitted != 0 && frame_id == ctx.d.frame && pending(ctx.d.counters, frame_id) {
+        let status = get(ctx.d.os, ctx.d.submitted, "status", [])?
+        if status == 5 {
+            return Error(error_for_code(ERR_DEVICE_LOST))
+        }
+        if status == 4 {
+            resolve(ctx.d.os, ctx.d.gpu, mut ctx.d.counters, frame_id)?
+        }
+    }
+    Ok(query(ctx.d.counters, frame_id, slot))
+}
+
+pub fn elapsed_ns(a: GpuTimestamp, b: GpuTimestamp) -> Option[f64] noalloc {
+    if a.frame_id != b.frame_id
+        || a.valid_bits != 64
+        || b.valid_bits != 64
+        || b.ticks < a.ticks
+        || !float.eq(a.period_ns, b.period_ns)
+        || !float.gt(a.period_ns, 0.0) {
+        return None
+    }
+    Some((float.from_int(b.ticks - a.ticks) : f64) * a.period_ns)
+}

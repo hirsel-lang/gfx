@@ -1,0 +1,410 @@
+type Ring {
+    data: Bytes,
+    stride: u64,
+    head: u64,
+    count: u64,
+    dropped: u64
+}
+
+fn ring(stride: u64) -> Ring {
+    let mut packed: Bytes = []
+    list.fill(mut packed, stride * 512, 0)
+    Ring(data: take packed, stride: stride, head: 0, count: 0, dropped: 0)
+}
+
+fn reserve(mut r: Ring) -> u64 {
+    if r.count == 512 {
+        r.head = (r.head + 1) % 512
+        r.count -= 1
+        r.dropped += 1
+    }
+    let off = ((r.head + r.count) % 512) * r.stride
+    r.count += 1
+    off
+}
+
+fn drain(mut r: Ring, mut out: Bytes) -> u64 {
+    let capacity = list.len(out) / r.stride
+    let n = if capacity < r.count {
+        capacity
+    } else {
+        r.count
+    }
+    for i in 0 .. n {
+        let start = ((r.head + i) % 512) * r.stride
+        for j in 0 .. r.stride {
+            out[i * r.stride + j] = r.data[start + j]
+        }
+    }
+    r.count -= n
+    r.head = (r.head + n) % 512
+    n
+}
+
+type Events {
+    keys: Ring,
+    pointer: Ring,
+    mouse: RawMouse,
+    flags: u32,
+    epoch: u64,
+    lock: bool,
+    skip: bool,
+    position: Option[(u32, u32)]
+}
+
+fn events() -> Events {
+    Events(
+        keys: ring(16),
+        pointer: ring(48),
+        mouse: RawMouse(
+            dx_fp16: 0,
+            dy_fp16: 0,
+            wheel_x_fp16: 0,
+            wheel_y_fp16: 0,
+            buttons_mask: 0,
+            last_event_ns: 0,
+        ),
+        flags: 0,
+        epoch: 0,
+        lock: false,
+        skip: false,
+        position: None,
+    )
+}
+
+fn event(mut state: Events, kind: u32, code: u32, value: u32, ns: u64) {
+    let at = reserve(mut state.keys)
+    list.set_word_le(mut state.keys.data, at, kind)
+    list.set_word_le(mut state.keys.data, at + 4, code)
+    list.set_word_le(mut state.keys.data, at + 8, value)
+    list.set_word_le(mut state.keys.data, at + 12, (int.truncate(ns / 1000000) : u32))
+}
+
+fn sample(mut state: Events, kind: u32, code: u32, value: u32, dx: i64, dy: i64, time: u64) {
+    if kind != POINTER_EPOCH && (state.flags & POINTER_FOCUSED) == 0 {
+        return
+    }
+    let at = reserve(mut state.pointer)
+    list.set_word_le(mut state.pointer.data, at, kind)
+    list.set_word_le(mut state.pointer.data, at + 4, state.flags)
+    list.set_word_le(mut state.pointer.data, at + 8, code)
+    list.set_word_le(mut state.pointer.data, at + 12, value)
+    list.set_word_le(mut state.pointer.data, at + 16, state.epoch)
+    list.set_word_le(mut state.pointer.data, at + 24, time)
+    list.set_word_le(mut state.pointer.data, at + 32, dx)
+    list.set_word_le(mut state.pointer.data, at + 40, dy)
+}
+
+fn boundary(mut state: Events, flags: u32, ns: u64) {
+    if state.flags == flags {
+        return
+    }
+    if (state.flags & POINTER_FOCUSED) != (flags & POINTER_FOCUSED) {
+        event(mut state, EVENT_FOCUS, 0, flags & POINTER_FOCUSED, ns)
+    }
+    state.position = None
+    state.flags = flags
+    state.epoch += 1
+    sample(mut state, POINTER_EPOCH, 0, 0, 0, 0, ns)
+}
+
+fn drain_pointer(
+    mut state: Events,
+    mut samples: Bytes,
+    mut meta: List[u64],
+) -> Result[PointerPoll, GfxError] {
+    if list.len(meta) < 3 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let n = drain(mut state.pointer, mut samples)
+    meta[0] = state.pointer.dropped
+    meta[1] = state.epoch
+    meta[2] = int.widen(state.flags)
+    Ok(PointerPoll(count: n, dropped_total: meta[0], epoch: state.epoch, flags: state.flags))
+}
+
+fn cursor(os: Gfx, window: u64, locked: bool) -> Result[(), GfxError] waits {
+    let c = cls(os, "NSCursor")?
+    if locked {
+        let frame = geometry(os, window, "frame", Rect, [])?
+        let main = object(os, screens(os)?, "objectAtIndex:", [Word(0)])?
+        let desktop = geometry(os, main, "frame", Rect, [])?
+        let _ = external(
+            os,
+            "CGWarpMouseCursorPosition",
+            [Pair(frame[0] + frame[2] * 0.5, desktop[3] - frame[1] - frame[3] * 0.5)],
+        )?
+    }
+    if external(os, "CGAssociateMouseAndMouseCursorPosition", [Word(bit(!locked))])? != 0 {
+        return Error(error_for_code(ERR_UNSUPPORTED))
+    }
+    send(
+        os,
+        c,
+        if locked {
+            "hide"
+        } else {
+            "unhide"
+        },
+        [],
+    )
+}
+
+fn focus(mut d: Device) -> Result[(), GfxError] waits {
+    let key = !d.window.closed && flag(d.os, d.window.handle, "isKeyWindow")?
+    let locked = key && d.input.lock
+    if locked != ((d.input.flags & POINTER_CAPTURED) != 0) {
+        cursor(d.os, d.window.handle, locked)?
+        d.input.skip = locked
+    }
+    let flags: u32 = if locked {
+        POINTER_FOCUSED | POINTER_CAPTURED
+    } else if key {
+        POINTER_FOCUSED
+    } else {
+        0
+    }
+    if d.input.flags != flags {
+        boundary(mut d.input, flags, now(d.os)?)
+    }
+    Ok(())
+}
+
+pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {
+    ctx.d.input.lock = locked
+    if ctx.d.window.handle != 0 {
+        focus(mut ctx.d)?
+    }
+    Ok(())
+}
+
+fn modifier(code: u32, flags: u64) -> Option[bool] noalloc {
+    let masks: (u64, u64, u64) = match code {
+        56 => (2, 4, 0x20000),
+        60 => (4, 2, 0x20000),
+        59 => (1, 8192, 0x40000),
+        62 => (8192, 1, 0x40000),
+        58 => (32, 64, 0x80000),
+        61 => (64, 32, 0x80000),
+        55 => (8, 16, 0x100000),
+        54 => (16, 8, 0x100000),
+        _ => return None,
+    }
+    let (own_mask, other, generic) = masks
+    Some(
+        if (flags & (own_mask | other)) != 0 {
+            (flags & own_mask) != 0
+        } else {
+            (flags & generic) != 0
+        },
+    )
+}
+
+fn character(os: Gfx, s: u64, index: u64) -> Result[u32, GfxError] waits {
+    Ok(int.truncate(invoke(os, s, "characterAtIndex:", Short, [Word(index)], b"")?))
+}
+
+fn text_input(mut d: Device, ev: u64, code: u32, ns: u64) -> Result[(), GfxError] waits {
+    let s = get(d.os, ev, "characters", [])?
+    if s == 0 {
+        return Ok(())
+    }
+    let count = get(d.os, s, "length", [])?
+    let mut i = 0u64
+    while i < count {
+        let mut cp = character(d.os, s, i)?
+        i += 1
+        if cp >= 0xd800 && cp < 0xdc00 && i < count {
+            let lo = character(d.os, s, i)?
+            if lo >= 0xdc00 && lo < 0xe000 {
+                cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                i += 1
+            }
+        }
+        if cp >= 32 && cp != 127 && (cp < 0xd800 || cp >= 0xe000) && (cp < 0xf700 || cp > 0xf8ff) {
+            event(mut d.input, EVENT_TEXT_CHAR, code, cp, ns)
+        }
+    }
+    Ok(())
+}
+
+fn key_event(mut d: Device, ev: u64, kind: u64, ns: u64) -> Result[(), GfxError] waits {
+    let code: u32 = int.truncate(invoke(d.os, ev, "keyCode", Short, [], b"")?)
+    let flags = get(d.os, ev, "modifierFlags", [])?
+    let down = if kind == 12 {
+        let Some(on) = modifier(code, flags) else {
+            return Ok(())
+        }
+        on
+    } else {
+        kind == 10
+    }
+    if kind == 10 && (flags & 0x100000) != 0 && (code == 12 || code == 13) {
+        event(mut d.input, EVENT_CLOSE, 0, 0, ns)
+        return Ok(())
+    }
+    if kind != 10 || !flag(d.os, ev, "isARepeat")? {
+        event(
+            mut d.input,
+            if down {
+                EVENT_KEY_DOWN
+            } else {
+                EVENT_KEY_UP
+            },
+            code,
+            if down {
+                1
+            } else {
+                0
+            },
+            ns,
+        )
+    }
+    if kind == 10 && (flags & 0x140000) == 0 {
+        text_input(mut d, ev, code, ns)?
+    }
+    Ok(())
+}
+
+fn position(mut d: Device, ev: u64, drag: bool, ns: u64) -> Result[(), GfxError] waits {
+    let p = geometry(d.os, ev, "locationInWindow", Point, [])?
+    let xy = geometry(
+        d.os,
+        d.window.content,
+        "convertPoint:fromView:",
+        Point,
+        [Pair(p[0], p[1]), Word(0)],
+    )?
+    let bounds = geometry(d.os, d.window.content, "bounds", Rect, [])?
+    let x = xy[0] - bounds[0]
+    let y = bounds[3] - (xy[1] - bounds[1])
+    if !drag
+        && (
+            float.lt(x, 0.0) || float.lt(y, 0.0) || float.ge(x, bounds[2]) || float.ge(y, bounds[3])
+        ) {
+        return Ok(())
+    }
+    let px: u32 = int.truncate(signed(x))
+    let py: u32 = int.truncate(signed(y))
+    if let Some((a, b)) = d.input.position && a == px && b == py {
+        return Ok(())
+    }
+    d.input.position = Some((px, py))
+    event(mut d.input, EVENT_MOUSE_POS, px, py, ns)
+    Ok(())
+}
+
+fn pointer_event(mut d: Device, ev: u64, kind: u64, ns: u64) -> Result[(), GfxError] waits {
+    let motion = kind == 5 || kind == 6 || kind == 7 || kind == 27
+    if (d.input.flags & POINTER_CAPTURED) == 0 {
+        if get(d.os, ev, "window", [])? != d.window.handle {
+            return Ok(())
+        }
+        position(mut d, ev, motion && kind != 5, ns)?
+    }
+    let stamp = unsigned(real(d.os, ev, "timestamp")? * 1000000000.0)
+    let up = external(d.os, "clock_gettime_nsec_np", [Word(8)])?
+    let time = if up >= stamp && up - stamp <= 5000000000 && up - stamp <= ns {
+        ns - (up - stamp)
+    } else {
+        ns
+    }
+    if motion {
+        if d.input.skip {
+            d.input.skip = false
+            return Ok(())
+        }
+        let dx = signed(real(d.os, ev, "deltaX")? * 65536.0)
+        let dy = signed(real(d.os, ev, "deltaY")? * 65536.0)
+        d.input.mouse.dx_fp16 += dx
+        d.input.mouse.dy_fp16 += dy
+        d.input.mouse.last_event_ns = int.truncate(ns)
+        sample(mut d.input, POINTER_MOTION, 0, 0, dx, dy, time)
+    } else {
+        let btn: u32 = int.truncate(get(d.os, ev, "buttonNumber", [])?)
+        let down = kind == 1 || kind == 3 || kind == 25
+        if btn < 8 {
+            let mask = 1i64 << int.widen(btn)
+            if down {
+                d.input.mouse.buttons_mask |= mask
+            } else {
+                d.input.mouse.buttons_mask &= ~mask
+            }
+        }
+        let value = if down {
+            1u32
+        } else {
+            0u32
+        }
+        event(mut d.input, EVENT_MOUSE_BUTTON, btn, value, ns)
+        sample(mut d.input, POINTER_BUTTON, btn, value, 0, 0, time)
+    }
+    Ok(())
+}
+
+fn pump(mut d: Device) -> Result[(), GfxError] waits {
+    if d.window.handle == 0 || d.window.closed {
+        return Ok(())
+    }
+    let app = d.window.app
+    let past = object(d.os, cls(d.os, "NSDate")?, "distantPast", [])?
+    let mode = required(
+        invoke(d.os, 0, "NSDefaultRunLoopMode", ExportedObject, [], b"")?,
+        "NSDefaultRunLoopMode",
+    )?
+    focus(mut d)?
+    loop {
+        let ev = get(
+            d.os,
+            app,
+            "nextEventMatchingMask:untilDate:inMode:dequeue:",
+            [Word(0xffffffffffffffff), Word(past), Word(mode), Word(1)],
+        )?
+        if ev == 0 {
+            break
+        }
+        let kind = get(d.os, ev, "type", [])?
+        let ns = now(d.os)?
+        match kind {
+            10 | 11 | 12 => key_event(mut d, ev, kind, ns)?,
+            1 | 2 | 3 | 4 | 5 | 6 | 7 | 25 | 26 | 27 => pointer_event(mut d, ev, kind, ns)?,
+            22 => {
+                d.input.mouse.wheel_x_fp16 -= signed(real(d.os, ev, "scrollingDeltaX")? * 65536.0)
+                d.input.mouse.wheel_y_fp16 -= signed(real(d.os, ev, "scrollingDeltaY")? * 65536.0)
+            },
+            _ => {},
+        }
+        if kind != 10 && kind != 11 {
+            set(d.os, app, "sendEvent:", ev)?
+        }
+    }
+    send(d.os, app, "updateWindows", [])?
+    if !flag(d.os, d.window.handle, "isVisible")?
+        && !flag(d.os, d.window.handle, "isMiniaturized")?
+        && !flag(d.os, app, "isHidden")? {
+        d.window.closed = true
+        event(mut d.input, EVENT_CLOSE, 0, 0, now(d.os)?)
+    }
+    focus(mut d)?
+    sync_size(mut d)
+}
+
+pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] waits {
+    pump(mut ctx.d)?
+    let count = drain(mut ctx.d.input.keys, mut events_out)
+    let mouse = ctx.d.input.mouse
+    ctx.d.input.mouse.dx_fp16 = 0
+    ctx.d.input.mouse.dy_fp16 = 0
+    ctx.d.input.mouse.wheel_x_fp16 = 0
+    ctx.d.input.mouse.wheel_y_fp16 = 0
+    Ok(InputPoll(event_count: count, mouse: mouse))
+}
+
+pub fn poll_pointer_samples(
+    mut ctx: Context,
+    mut samples: Bytes,
+    mut meta: List[u64],
+) -> Result[PointerPoll, GfxError] waits {
+    pump(mut ctx.d)?
+    drain_pointer(mut ctx.d.input, mut samples, mut meta)
+}

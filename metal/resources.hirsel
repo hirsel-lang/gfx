@@ -1,0 +1,556 @@
+pub opaque type Buffer {
+    slot: u32,
+    obj: u64
+}
+
+pub opaque type Texture {
+    slot: u32,
+    obj: u64
+}
+
+pub opaque type Pipeline {
+    slot: u32,
+    obj: u64
+}
+
+pub fn buffer_id(b: Buffer) -> u32 noalloc {
+    b.slot
+}
+
+pub fn texture_id(t: Texture) -> u32 noalloc {
+    t.slot
+}
+
+pub fn pipeline_id(p: Pipeline) -> u32 noalloc {
+    p.slot
+}
+
+fn buffer_options(flags: u32) -> u64 noalloc {
+    if (flags & USAGE_HOST_RING) != 0 && (flags & USAGE_READBACK) == 0 {
+        1
+    } else if (flags & USAGE_DEVICE_ONLY) != 0 {
+        32
+    } else {
+        0
+    }
+}
+
+fn inside(capacity: u64, off: u64, size: u64) -> bool noalloc {
+    off <= capacity && size <= capacity - off
+}
+
+fn publish(os: Gfx, base: u64, slot: u64, obj: u64, key: String) -> Result[(), GfxError] waits {
+    let value = object(os, obj, key, [])?
+    bind(os, base, slot, value)
+}
+
+pub fn create_buffer(
+    mut ctx: Context,
+    size_bytes: u64,
+    usage_flags: u32,
+) -> Result[Buffer, GfxError] waits {
+    if size_bytes == 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let mut slot = 1u64
+    while slot < list.len(ctx.d.resources.buffers) && ctx.d.resources.buffers[slot].obj != 0 {
+        slot += 1
+    }
+    if slot >= TABLE_SIZE {
+        return Error(error_for_code(ERR_OOM))
+    }
+    let options = buffer_options(usage_flags)
+    let obj = object(
+        ctx.d.os,
+        ctx.d.gpu,
+        "newBufferWithLength:options:",
+        [Word(size_bytes), Word(options)],
+    )?
+    if let Error(take err) = publish(ctx.d.os, ctx.d.resources.heap, slot, obj, "gpuAddress") {
+        release(ctx.d.os, obj)
+        return Error(take err)
+    }
+    let b = Storage(obj: obj, size: size_bytes, usage: usage_flags, options: options)
+    if slot == list.len(ctx.d.resources.buffers) {
+        list.push(mut ctx.d.resources.buffers, b)
+    } else {
+        ctx.d.resources.buffers[slot] = b
+    }
+    Ok(Buffer(slot: int.narrow(slot), obj: obj))
+}
+
+fn checked_buffer(t: Tables, buf: Buffer, off: u64, size: u64) -> Result[Storage, GfxError] {
+    if (int.widen(buf.slot) : u64) >= list.len(t.buffers) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let b = t.buffers[buf.slot]
+    if b.obj != buf.obj || !inside(b.size, off, size) || b.options == 32 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(b)
+}
+
+pub fn upload_u8(
+    mut ctx: Context,
+    buf: Buffer,
+    dst_off: u64,
+    src: Bytes,
+) -> Result[(), GfxError] waits {
+    let b = checked_buffer(ctx.d.resources, buf, dst_off, list.len(src))?
+    write_buffer(ctx.d.os, b.obj, dst_off, src)
+}
+
+pub fn upload_u32(
+    mut ctx: Context,
+    buf: Buffer,
+    dst_off: u64,
+    src: List[u32],
+) -> Result[(), GfxError] waits {
+    let mut data: Bytes = list.with_capacity(list.len(src) * 4)
+    for i in 0 .. list.len(src) {
+        list.put_word_le(mut data, src[i])
+    }
+    upload_u8(mut ctx, buf, dst_off, data)
+}
+
+pub fn upload_f32(
+    mut ctx: Context,
+    buf: Buffer,
+    dst_off: u64,
+    src: List[f32],
+) -> Result[(), GfxError] waits {
+    let mut data: Bytes = list.with_capacity(list.len(src) * 4)
+    for i in 0 .. list.len(src) {
+        list.put_word_le(mut data, float.to_bits32(src[i]))
+    }
+    upload_u8(mut ctx, buf, dst_off, data)
+}
+
+pub fn download_u8(
+    mut ctx: Context,
+    src: Buffer,
+    src_off: u64,
+    mut dst: Bytes,
+) -> Result[(), GfxError] waits {
+    let b = checked_buffer(ctx.d.resources, src, src_off, list.len(dst))?
+    if (b.usage & USAGE_READBACK) == 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    wait_idle(mut ctx)?
+    read_object(ctx.d.os, b.obj, "contents", src_off, mut dst)
+}
+
+fn pixel_format(format: u32) -> u64 noalloc {
+    match format {
+        1 => 70,
+        2 => 71,
+        3 => 80,
+        4 => 81,
+        5 => 55,
+        6 => 252,
+        7 => 10,
+        8 => 115,
+        _ => 0,
+    }
+}
+
+fn texel_size(format: u32) -> u64 noalloc {
+    match format {
+        7 => 1,
+        8 => 8,
+        1 | 2 | 3 | 4 | 5 => 4,
+        _ => 0
+    }
+}
+
+fn texture_usage(flags: u32) -> u64 noalloc {
+    bit((flags & TEX_SAMPLED) != 0)
+        | (bit((flags & TEX_STORAGE) != 0) << 1)
+        | (bit((flags & (TEX_RT | TEX_DEPTH)) != 0) << 2)
+}
+
+fn normalize(desc: TextureDesc) -> Result[TextureDesc, GfxError] {
+    let mut t = desc
+    if t.sample_count == 0 {
+        t.sample_count = if (t.usage & TEX_MSAA_4X) != 0 {
+            4
+        } else {
+            1
+        }
+    }
+    if t.mips == 0 || t.sample_count > 1 {
+        t.mips = 1
+    }
+    if t.layers == 0 {
+        t.layers = 1
+    }
+    if pixel_format(t.format) == 0
+        || t.width == 0
+        || t.height == 0
+        || t.mips > 32
+        || (t.sample_count != 1 && t.sample_count != 4)
+        || (
+            (t.usage & TEX_MEMORYLESS) != 0
+                && (t.usage & (TEX_STORAGE | TEX_SAMPLED | TEX_TRANSFER_SRC)) != 0
+        ) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(t)
+}
+
+fn native_texture(os: Gfx, gpu: u64, t: TextureDesc) -> Result[u64, GfxError] waits {
+    let desc = descriptor(os, "MTLTextureDescriptor")?
+    let kind = if t.sample_count > 1 {
+        if t.layers > 1 {
+            8u64
+        } else {
+            4u64
+        }
+    } else {
+        if t.layers > 1 {
+            3u64
+        } else {
+            2u64
+        }
+    }
+    set(os, desc, "setTextureType:", kind)?
+    set(os, desc, "setPixelFormat:", pixel_format(t.format))?
+    set(os, desc, "setWidth:", int.widen(t.width))?
+    set(os, desc, "setHeight:", int.widen(t.height))?
+    set(os, desc, "setMipmapLevelCount:", int.widen(t.mips))?
+    set(os, desc, "setArrayLength:", int.widen(t.layers))?
+    set(os, desc, "setSampleCount:", int.widen(t.sample_count))?
+    set(
+        os,
+        desc,
+        "setStorageMode:",
+        if (t.usage & TEX_MEMORYLESS) != 0 {
+            3
+        } else {
+            2
+        },
+    )?
+    set(os, desc, "setUsage:", texture_usage(t.usage))?
+    if (t.usage & (TEX_RT | TEX_SAMPLED)) == (TEX_RT | TEX_SAMPLED) {
+        set(os, desc, "setHazardTrackingMode:", 2)?
+    }
+    object(os, gpu, "newTextureWithDescriptor:", [Word(desc)])
+}
+
+pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] waits {
+    let t = normalize(desc)?
+    let mut slot = 1u64
+    while slot < list.len(ctx.d.resources.textures) && ctx.d.resources.textures[slot].obj != 0 {
+        slot += 1
+    }
+    if slot >= TABLE_SIZE {
+        return Error(error_for_code(ERR_OOM))
+    }
+    let obj = native_texture(ctx.d.os, ctx.d.gpu, t)?
+    if (t.usage & TEX_SAMPLED) != 0 {
+        if let Error(
+            take err,
+        ) = publish(ctx.d.os, ctx.d.resources.heap, TABLE_SIZE + slot, obj, "gpuResourceID") {
+            release(ctx.d.os, obj)
+            return Error(take err)
+        }
+    }
+    let image = Image(obj: obj, desc: t)
+    if slot == list.len(ctx.d.resources.textures) {
+        list.push(mut ctx.d.resources.textures, image)
+    } else {
+        ctx.d.resources.textures[slot] = image
+    }
+    Ok(Texture(slot: int.narrow(slot), obj: obj))
+}
+
+fn extent(n: u32, level: u32) -> u64 noalloc {
+    if (n >> level) == 0 {
+        1
+    } else {
+        int.widen(n >> level)
+    }
+}
+
+fn blit_upload(
+    os: Gfx,
+    queue: u64,
+    stage: u64,
+    image: u64,
+    w: u64,
+    h: u64,
+    row: u64,
+    mip: u32,
+    layer: u32,
+) -> Result[(), GfxError] waits {
+    let cb = object(os, queue, "commandBuffer", [])?
+    let enc = object(os, cb, "blitCommandEncoder", [])?
+    send(
+        os,
+        enc,
+        "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
+        [
+            Word(stage),
+            Word(0),
+            Word(row),
+            Word(row * h),
+            Triple(w, h, 1),
+            Word(image),
+            Word(int.widen(layer)),
+            Word(int.widen(mip)),
+            Triple(0, 0, 0),
+        ],
+    )?
+    send(os, enc, "endEncoding", [])?
+    send(os, cb, "commit", [])?
+    complete(os, cb)
+}
+
+pub fn upload_texture_u8(
+    mut ctx: Context,
+    dst: Texture,
+    mip: u32,
+    layer: u32,
+    src: Bytes,
+) -> Result[(), GfxError] waits {
+    if ctx.d.active || (int.widen(dst.slot) : u64) >= list.len(ctx.d.resources.textures) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let image = ctx.d.resources.textures[dst.slot]
+    let t = image.desc
+    if image.obj != dst.obj
+        || mip >= t.mips
+        || layer >= t.layers
+        || t.sample_count != 1
+        || (t.usage & TEX_MEMORYLESS) != 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let w = extent(t.width, mip)
+    let h = extent(t.height, mip)
+    let row = w * texel_size(t.format)
+    if row == 0 || list.len(src) / h != row || list.len(src) % h != 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let stage = required(
+        invoke(
+            ctx.d.os,
+            ctx.d.gpu,
+            "newBufferWithBytes:length:options:",
+            Integer,
+            [Input, Word(list.len(src)), Word(0)],
+            src,
+        )?,
+        "staging buffer",
+    )?
+    let result = blit_upload(ctx.d.os, ctx.d.queue, stage, dst.obj, w, h, row, mip, layer)
+    release(ctx.d.os, stage)
+    take result
+}
+
+pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError] waits {
+    if list.len(blob) == 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let lib = if list.len(blob) >= 4 && list.slice(blob, 0, 4) == b"MTLB" {
+        let data = required(
+            invoke(
+                ctx.d.os,
+                0,
+                "dispatch_data_create",
+                Integer,
+                [Input, Word(list.len(blob)), Word(0), Word(0)],
+                blob,
+            )?,
+            "dispatch_data_create",
+        )?
+        let result = object(ctx.d.os, ctx.d.gpu, "newLibraryWithData:error:", [Word(data), Word(0)])
+        let _ = invoke(ctx.d.os, 0, "dispatch_release", Nothing, [Word(data)], b"")
+        result?
+    } else {
+        let source = ns_string(ctx.d.os, blob)?
+        object(
+            ctx.d.os,
+            ctx.d.gpu,
+            "newLibraryWithSource:options:error:",
+            [Word(source), Word(0), Word(0)],
+        )?
+    }
+    release(ctx.d.os, ctx.d.library)
+    ctx.d.library = lib
+    Ok(())
+}
+
+fn function(d: Device, name: Bytes) -> Result[u64, GfxError] waits {
+    if d.library == 0 || list.len(name) == 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let f = object(d.os, d.library, "newFunctionWithName:", [Word(ns_string(d.os, name)?)])?
+    object(d.os, f, "autorelease", [])
+}
+
+fn pipeline_slot(t: Tables, requested: u32) -> Result[u32, GfxError] {
+    if requested > 0
+        && requested < 256
+        && (
+            (int.widen(requested) : u64) >= list.len(t.pipelines) || t.pipelines[requested].obj == 0
+        ) {
+        return Ok(requested)
+    }
+    for i in 1u32 .. 256u32 {
+        if (int.widen(i) : u64) >= list.len(t.pipelines) || t.pipelines[i].obj == 0 {
+            return Ok(i)
+        }
+    }
+    Error(error_for_code(ERR_OOM))
+}
+
+fn install(mut t: Tables, slot: u32, p: StateObject) -> Pipeline {
+    let empty = t.pipelines[0]
+    while list.len(t.pipelines) <= int.widen(slot) {
+        list.push(mut t.pipelines, empty)
+    }
+    t.pipelines[slot] = p
+    Pipeline(slot: slot, obj: p.obj)
+}
+
+pub fn create_compute_pipeline(
+    mut ctx: Context,
+    shader_or_entry: Bytes,
+    spec_u32: List[u32],
+    push_const_bytes: u32,
+) -> Result[Pipeline, GfxError] waits {
+    if push_const_bytes > 128 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let slot = pipeline_slot(
+        ctx.d.resources,
+        if list.len(spec_u32) > 0 {
+            spec_u32[0]
+        } else {
+            0
+        },
+    )?
+    let f = function(ctx.d, shader_or_entry)?
+    let pso = object(
+        ctx.d.os,
+        ctx.d.gpu,
+        "newComputePipelineStateWithFunction:error:",
+        [Word(f), Word(0)],
+    )?
+    Ok(install(mut ctx.d.resources, slot, StateObject(obj: pso, depth: 0, cull: 0, compute: true)))
+}
+
+fn attachment(os: Gfx, desc: u64) -> Result[u64, GfxError] waits {
+    let colors = object(os, desc, "colorAttachments", [])?
+    object(os, colors, "objectAtIndexedSubscript:", [Word(0)])
+}
+
+fn render_pipeline(
+    d: Device,
+    vs: Bytes,
+    fs: Bytes,
+    p: GraphicsPipelineDesc,
+) -> Result[StateObject, GfxError] waits {
+    if p.push_const_bytes > 128
+        || (p.sample_count != 1 && p.sample_count != 4)
+        || (p.color_format != 0 && pixel_format(p.color_format) == 0)
+        || (p.depth_format != 0 && p.depth_format != FORMAT_D32_FLOAT) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let desc = descriptor(d.os, "MTLRenderPipelineDescriptor")?
+    set(d.os, desc, "setVertexFunction:", function(d, vs)?)?
+    set(d.os, desc, "setFragmentFunction:", function(d, fs)?)?
+    set(d.os, desc, "setRasterSampleCount:", int.widen(p.sample_count))?
+    set(d.os, desc, "setAlphaToCoverageEnabled:", bit((p.flags & PSO_ALPHA_TO_COVERAGE) != 0))?
+    if p.color_format != 0 {
+        let color = attachment(d.os, desc)?
+        set(d.os, color, "setPixelFormat:", pixel_format(p.color_format))?
+        if (p.flags & PSO_BLEND_ENABLE) != 0 {
+            set(d.os, color, "setBlendingEnabled:", 1)?
+            set(d.os, color, "setSourceRGBBlendFactor:", 4)?
+            set(d.os, color, "setDestinationRGBBlendFactor:", 5)?
+            set(d.os, color, "setSourceAlphaBlendFactor:", 1)?
+            set(d.os, color, "setDestinationAlphaBlendFactor:", 5)?
+        }
+    }
+    set(d.os, desc, "setDepthAttachmentPixelFormat:", pixel_format(p.depth_format))?
+    let depth = descriptor(d.os, "MTLDepthStencilDescriptor")?
+    let cmp = if (p.flags & PSO_DEPTH_TEST) == 0 {
+        7u64
+    } else if (p.flags & PSO_REVERSE_Z) != 0 {
+        6u64
+    } else {
+        3u64
+    }
+    set(d.os, depth, "setDepthCompareFunction:", cmp)?
+    set(d.os, depth, "setDepthWriteEnabled:", bit((p.flags & PSO_DEPTH_WRITE) != 0))?
+    let pso = object(
+        d.os,
+        d.gpu,
+        "newRenderPipelineStateWithDescriptor:error:",
+        [Word(desc), Word(0)],
+    )?
+    let ds = match object(d.os, d.gpu, "newDepthStencilStateWithDescriptor:", [Word(depth)]) {
+        Ok(value) => value,
+        Error(take err) => {
+            release(d.os, pso)
+            return Error(take err)
+        },
+    }
+    let cull = if (p.flags & PSO_CULL_BACK) != 0 {
+        2u64
+    } else {
+        bit((p.flags & PSO_CULL_FRONT) != 0)
+    }
+    Ok(StateObject(obj: pso, depth: ds, cull: cull, compute: false))
+}
+
+pub fn create_graphics_pipeline(
+    mut ctx: Context,
+    vs_blob: Bytes,
+    fs_blob: Bytes,
+    desc: GraphicsPipelineDesc,
+) -> Result[Pipeline, GfxError] waits {
+    let slot = pipeline_slot(ctx.d.resources, desc.slot_id)?
+    let p = render_pipeline(ctx.d, vs_blob, fs_blob, desc)?
+    Ok(install(mut ctx.d.resources, slot, p))
+}
+
+pub fn destroy_buffer(mut ctx: Context, take b: Buffer) -> Result[(), GfxError] waits {
+    if ctx.d.active
+        || (int.widen(b.slot) : u64) >= list.len(ctx.d.resources.buffers)
+        || ctx.d.resources.buffers[b.slot].obj != b.obj {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    wait_idle(mut ctx)?
+    bind(ctx.d.os, ctx.d.resources.heap, int.widen(b.slot), 0)?
+    ctx.d.resources.buffers[b.slot].obj = 0
+    release(ctx.d.os, b.obj)
+    Ok(())
+}
+
+pub fn destroy_texture(mut ctx: Context, take t: Texture) -> Result[(), GfxError] waits {
+    if ctx.d.active
+        || (int.widen(t.slot) : u64) >= list.len(ctx.d.resources.textures)
+        || ctx.d.resources.textures[t.slot].obj != t.obj {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    wait_idle(mut ctx)?
+    bind(ctx.d.os, ctx.d.resources.heap, TABLE_SIZE + int.widen(t.slot), 0)?
+    ctx.d.resources.textures[t.slot].obj = 0
+    release(ctx.d.os, t.obj)
+    Ok(())
+}
+
+pub fn destroy_pipeline(mut ctx: Context, take p: Pipeline) -> Result[(), GfxError] waits {
+    if ctx.d.active
+        || (int.widen(p.slot) : u64) >= list.len(ctx.d.resources.pipelines)
+        || ctx.d.resources.pipelines[p.slot].obj != p.obj {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    wait_idle(mut ctx)?
+    release(ctx.d.os, ctx.d.resources.pipelines[p.slot].depth)
+    release(ctx.d.os, p.obj)
+    ctx.d.resources.pipelines[p.slot] = ctx.d.resources.pipelines[0]
+    Ok(())
+}

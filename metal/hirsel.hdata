@@ -1,0 +1,26 @@
+pkg_v1.Package(
+    name: "hirsel.ai/gfx/metal",
+    min_hirsel: "0.6.0",
+    version: "1.0.0",
+    description: Some("Metal rendering, GPU timestamps and AppKit input over Darwin system services."),
+    topics: Some(["graphics", "metal", "macos"]),
+    charge: ChargeV1,
+    sources: [
+        ("gfx.hirsel", "metal"),
+        ("apple.hirsel", "metal"),
+        ("context.hirsel", "metal"),
+        ("resources.hirsel", "metal"),
+        ("commands.hirsel", "metal"),
+        ("counters.hirsel", "metal"),
+        ("frame.hirsel", "metal"),
+        ("window.hirsel", "metal"),
+        ("input.hirsel", "metal"),
+    ],
+    dependencies: [],
+    tests: Some(Tests(
+        sources: [("tests.hirsel", "metal")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
+)

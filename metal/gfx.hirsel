@@ -1,0 +1,447 @@
+//! Gfx wire types shared by the frame encoder and the Metal backend.
+pub const STATUS_OK: i32 = 0
+
+pub const STATUS_OCCLUDED: i32 = 1
+
+pub const STATUS_RESIZED: i32 = 2
+
+pub const ERR_DEVICE_LOST: i32 = -1
+
+pub const ERR_PSO_CACHE_MISS: i32 = -2
+
+pub const ERR_INVALID_CMD: i32 = -3
+
+pub const ERR_OOM: i32 = -4
+
+pub const ERR_INVALID_ARG: i32 = -5
+
+pub const ERR_UNSUPPORTED: i32 = -6
+
+pub const ERR_NO_FOCUS: i32 = -7
+
+pub const ERR_TIMEOUT: i32 = -8
+
+// Context creation flags. A window opens windowed; `place_window` moves it.
+pub const FLAG_HDR: u32 = 2
+
+pub const FLAG_VALIDATION: u32 = 4
+
+pub const FLAG_FAIL_ON_PSO_MISS: u32 = 8
+
+pub const FLAG_HEADLESS: u32 = 16
+
+pub const FLAG_VALIDATION_INFO: u32 = 32
+
+// Present modes
+pub const PRESENT_LOW_LATENCY_PACED: u32 = 0
+
+pub const PRESENT_IMMEDIATE_TEAR: u32 = 1
+
+pub const PRESENT_FIFO_VSYNC: u32 = 2
+
+// Backend IDs
+pub const BACKEND_METAL: u32 = 1
+
+pub const BACKEND_VULKAN: u32 = 2
+
+pub const BACKEND_WEBGPU: u32 = 3
+
+// Capability bits
+pub const CAP_PRESENT_TIMING: u32 = 1
+
+pub const CAP_PIPELINE_LIBRARY: u32 = 2
+
+pub const CAP_DRAW_INDIRECT_COUNT: u32 = 4
+
+pub const CAP_UNIFIED_MEMORY: u32 = 8
+
+pub const CAP_ALPHA_TO_COVERAGE: u32 = 16
+
+pub const CAP_MSAA_4X: u32 = 32
+
+pub const CAP_HEADLESS: u32 = 64
+
+// Buffer usage flags
+pub const USAGE_STORAGE: u32 = 1
+
+pub const USAGE_INDEX: u32 = 2
+
+pub const USAGE_INDIRECT: u32 = 4
+
+pub const USAGE_HOST_RING: u32 = 8
+
+pub const USAGE_DEVICE_ONLY: u32 = 16
+
+pub const USAGE_UNIFORM: u32 = 32
+
+pub const USAGE_READBACK: u32 = 64
+
+// Texture formats
+pub const FORMAT_RGBA8_UNORM: u32 = 1
+
+pub const FORMAT_RGBA8_SRGB: u32 = 2
+
+pub const FORMAT_BGRA8_UNORM: u32 = 3
+
+pub const FORMAT_BGRA8_SRGB: u32 = 4
+
+pub const FORMAT_R32_FLOAT: u32 = 5
+
+pub const FORMAT_D32_FLOAT: u32 = 6
+
+pub const FORMAT_R8_UNORM: u32 = 7
+
+pub const FORMAT_RGBA16_FLOAT: u32 = 8
+
+// Texture usage flags
+pub const TEX_SAMPLED: u32 = 1
+
+pub const TEX_STORAGE: u32 = 2
+
+pub const TEX_RT: u32 = 4
+
+pub const TEX_DEPTH: u32 = 8
+
+pub const TEX_MEMORYLESS: u32 = 16
+
+pub const TEX_TRANSFER_SRC: u32 = 32
+
+pub const TEX_MSAA_4X: u32 = 64
+
+// Graphics PSO flags
+pub const PSO_BLEND_ENABLE: u32 = 1
+
+pub const PSO_DEPTH_TEST: u32 = 2
+
+pub const PSO_DEPTH_WRITE: u32 = 4
+
+pub const PSO_ALPHA_TO_COVERAGE: u32 = 8
+
+pub const PSO_REVERSE_Z: u32 = 16
+
+pub const PSO_CULL_BACK: u32 = 32
+
+pub const PSO_CULL_FRONT: u32 = 64
+
+pub const PSO_DEPTH_BIAS: u32 = 256
+
+// Special texture IDs for BeginRender
+pub const TEX_ID_SWAPCHAIN: u32 = 4294967295
+
+pub const TEX_ID_NONE: u32 = 4294967294
+
+// Input event kinds
+pub const EVENT_NONE: u32 = 0
+
+pub const EVENT_CLOSE: u32 = 1
+
+pub const EVENT_RESIZE: u32 = 2
+
+pub const EVENT_KEY_DOWN: u32 = 3
+
+pub const EVENT_KEY_UP: u32 = 4
+
+/// One committed Unicode scalar in `value`; `code` is the key that typed it (0 when an input
+/// method commits without a key).
+pub const EVENT_TEXT_CHAR: u32 = 5
+
+pub const EVENT_MOUSE_BUTTON: u32 = 6
+
+/// The unlocked pointer's position in logical units from the surface's top-left corner: `code`
+/// is x and `value` is y, each a signed 32-bit value. Multiply by the surface scale for pixels.
+pub const EVENT_MOUSE_POS: u32 = 7
+
+/// Keyboard focus: `value` is 1 when the window gains it and 0 when it loses it. Keys held across
+/// a loss send no release.
+pub const EVENT_FOCUS: u32 = 8
+
+pub type GfxError {
+    code: i32,
+    message: String
+}
+
+pub type SurfaceInfo {
+    pixel_w: u32,
+    pixel_h: u32,
+    scale_x120: u32,
+    refresh_mhz: u32,
+    backend_id: u32,
+    caps_bits: u32
+}
+
+/// One display. `x` and `y` place it in the desktop's logical coordinate space. `refresh_mhz`
+/// is 0 when the backend does not know it. `current` is true for the displays the window is on.
+pub type DisplayInfo {
+    id: u32,
+    x: i32,
+    y: i32,
+    logical_w: u32,
+    logical_h: u32,
+    pixel_w: u32,
+    pixel_h: u32,
+    scale_x120: u32,
+    refresh_mhz: u32,
+    primary: bool,
+    current: bool
+}
+
+/// A mode a display can show. `refresh_mhz` is 0 when the backend does not know it.
+pub type DisplayMode {
+    pixel_w: u32,
+    pixel_h: u32,
+    refresh_mhz: u32
+}
+
+/// Windowed takes a logical size. Borderless covers the display at its desktop mode. Exclusive
+/// switches the display to one of the modes `display_modes` lists.
+pub type WindowPlacement = Windowed(u32, u32) | Borderless | Exclusive(DisplayMode)
+
+pub type FrameTiming {
+    frame_id: u64,
+    now_ns: u64,
+    target_present_ns: u64,
+    last_on_glass_ns: u64,
+    last_gpu_ns: u64,
+    refresh_period_ns: u64,
+    flags: u64
+}
+
+pub type FrameBegin = Ready(FrameTiming) | Occluded | Resized
+
+pub type TryFrameBegin = Started(FrameBegin) | Busy | NeedsRecreate
+
+pub type RawMouse {
+    dx_fp16: i64,
+    dy_fp16: i64,
+    wheel_x_fp16: i64,
+    wheel_y_fp16: i64,
+    buttons_mask: i64,
+    last_event_ns: i64
+}
+
+pub type InputEvent {
+    kind: u16,
+    flags: u16,
+    code: u32,
+    value: u32,
+    time_ms: u32
+}
+
+pub type InputPoll {
+    event_count: u64,
+    mouse: RawMouse
+}
+
+pub const POINTER_SAMPLE_BYTES: u64 = 48
+
+pub const POINTER_MOTION: u32 = 1
+
+pub const POINTER_BUTTON: u32 = 2
+
+pub const POINTER_EPOCH: u32 = 3
+
+pub const POINTER_FOCUSED: u32 = 1
+
+pub const POINTER_CAPTURED: u32 = 2
+
+pub const POINTER_RAW: u32 = 4
+
+pub const POINTER_CLOCK_WAYLAND_RELATIVE: u32 = 8
+
+pub const POINTER_CLOCK_WAYLAND_BUTTON: u32 = 16
+
+// DOM event time: ms since this realm's performance.timeOrigin, as ns (web/hgfx_webgpu.js).
+pub const POINTER_CLOCK_BROWSER: u32 = 24
+
+const POINTER_CLOCK_MASK: u32 = 24
+
+pub type PointerClock: key + send + cross =
+    UnspecifiedClock
+    | WaylandRelativeClock
+    | WaylandButtonClock
+    | BrowserClock
+
+pub type PointerSample {
+    kind: u32,
+    flags: u32,
+    code: u32,
+    value: u32,
+    epoch: u64,
+    time_ns: u64,
+    dx_fp16: i64,
+    dy_fp16: i64,
+}
+
+pub type PresentCounts {
+    queued: u64,
+    rejected: u64,
+}
+
+pub type ValidationCounts {
+    errors: u64,
+    warnings: u64,
+    info: u64,
+    info_enabled: bool,
+}
+
+pub type PointerPoll {
+    count: u64,
+    dropped_total: u64,
+    epoch: u64,
+    flags: u32,
+}
+
+pub type TextureDesc {
+    width: u32,
+    height: u32,
+    mips: u32,
+    layers: u32,
+    format: u32,
+    usage: u32,
+    sample_count: u32
+}
+
+pub type GraphicsPipelineDesc {
+    slot_id: u32,
+    color_format: u32,
+    depth_format: u32,
+    sample_count: u32,
+    flags: u32,
+    push_const_bytes: u32,
+    vs_entry_len: u32,
+    fs_entry_len: u32
+}
+
+pub fn error_for_code(code: i32) -> GfxError {
+    if code == ERR_DEVICE_LOST {
+        GfxError(code: code, message: "gfx: device lost")
+    } else if code == ERR_PSO_CACHE_MISS {
+        GfxError(code: code, message: "gfx: PSO binary archive miss")
+    } else if code == ERR_INVALID_CMD {
+        GfxError(code: code, message: "gfx: invalid command stream")
+    } else if code == ERR_OOM {
+        GfxError(code: code, message: "gfx: out of memory")
+    } else if code == ERR_INVALID_ARG {
+        GfxError(code: code, message: "gfx: invalid argument")
+    } else if code == ERR_UNSUPPORTED {
+        GfxError(code: code, message: "gfx: unsupported operation")
+    } else if code == ERR_NO_FOCUS {
+        GfxError(code: code, message: "gfx: the window has no keyboard focus")
+    } else if code == ERR_TIMEOUT {
+        GfxError(code: code, message: "gfx: the clipboard owner did not answer")
+    } else {
+        GfxError(code: code, message: "gfx: unknown error")
+    }
+}
+
+pub fn encode_texture_desc(desc: TextureDesc) -> Bytes {
+    let mut out: Bytes = list.with_capacity(28)
+    list.put_word_le(mut out, desc.width)
+    list.put_word_le(mut out, desc.height)
+    list.put_word_le(mut out, desc.mips)
+    list.put_word_le(mut out, desc.layers)
+    list.put_word_le(mut out, desc.format)
+    list.put_word_le(mut out, desc.usage)
+    list.put_word_le(mut out, desc.sample_count)
+    out
+}
+
+pub fn encode_graphics_pipeline_desc(desc: GraphicsPipelineDesc) -> Bytes {
+    let mut out: Bytes = list.with_capacity(32)
+    list.put_word_le(mut out, desc.slot_id)
+    list.put_word_le(mut out, desc.color_format)
+    list.put_word_le(mut out, desc.depth_format)
+    list.put_word_le(mut out, desc.sample_count)
+    list.put_word_le(mut out, desc.flags)
+    list.put_word_le(mut out, desc.push_const_bytes)
+    list.put_word_le(mut out, desc.vs_entry_len)
+    list.put_word_le(mut out, desc.fs_entry_len)
+    out
+}
+
+pub fn decode_surface_info(raw: Bytes) -> Result[SurfaceInfo, GfxError] {
+    if list.len(raw) < 24 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(SurfaceInfo(
+        pixel_w: list.word_le(raw, 0),
+        pixel_h: list.word_le(raw, 4),
+        scale_x120: list.word_le(raw, 8),
+        refresh_mhz: list.word_le(raw, 12),
+        backend_id: list.word_le(raw, 16),
+        caps_bits: list.word_le(raw, 20),
+    ))
+}
+
+pub fn decode_frame_timing(raw: Bytes) -> Result[FrameTiming, GfxError] {
+    if list.len(raw) < 56 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(FrameTiming(
+        frame_id: list.word_le(raw, 0),
+        now_ns: list.word_le(raw, 8),
+        target_present_ns: list.word_le(raw, 16),
+        last_on_glass_ns: list.word_le(raw, 24),
+        last_gpu_ns: list.word_le(raw, 32),
+        refresh_period_ns: list.word_le(raw, 40),
+        flags: list.word_le(raw, 48),
+    ))
+}
+
+pub fn decode_raw_mouse(raw: Bytes) -> Result[RawMouse, GfxError] {
+    if list.len(raw) < 48 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(RawMouse(
+        dx_fp16: list.word_le(raw, 0),
+        dy_fp16: list.word_le(raw, 8),
+        wheel_x_fp16: list.word_le(raw, 16),
+        wheel_y_fp16: list.word_le(raw, 24),
+        buttons_mask: list.word_le(raw, 32),
+        last_event_ns: list.word_le(raw, 40),
+    ))
+}
+
+pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] {
+    if off > list.len(raw) || list.len(raw) - off < 16 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(InputEvent(
+        kind: list.word_le(raw, off),
+        flags: list.word_le(raw, off + 2),
+        code: list.word_le(raw, off + 4),
+        value: list.word_le(raw, off + 8),
+        time_ms: list.word_le(raw, off + 12),
+    ))
+}
+
+pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] noalloc {
+    if index >= list.len(samples) / POINTER_SAMPLE_BYTES {
+        return None
+    }
+    let at = index * POINTER_SAMPLE_BYTES
+    Some(PointerSample(
+        kind: list.word_le(samples, at),
+        flags: list.word_le(samples, at + 4),
+        code: list.word_le(samples, at + 8),
+        value: list.word_le(samples, at + 12),
+        epoch: list.word_le(samples, at + 16),
+        time_ns: list.word_le(samples, at + 24),
+        dx_fp16: list.word_le(samples, at + 32),
+        dy_fp16: list.word_le(samples, at + 40),
+    ))
+}
+
+/// The origin of a sample's timestamp when the backend identifies it.
+pub fn pointer_clock(sample: PointerSample) -> PointerClock noalloc {
+    let clock = sample.flags & POINTER_CLOCK_MASK
+    if clock == POINTER_CLOCK_WAYLAND_RELATIVE {
+        WaylandRelativeClock
+    } else if clock == POINTER_CLOCK_WAYLAND_BUTTON {
+        WaylandButtonClock
+    } else if clock == POINTER_CLOCK_BROWSER {
+        BrowserClock
+    } else {
+        UnspecifiedClock
+    }
+}

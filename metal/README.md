@@ -1,0 +1,131 @@
+# Metal for Hirsel
+
+`hirsel.ai/gfx/metal@1` is the standalone Apple Silicon backend. Bind the package
+from Git subdirectory `metal` under the alias `gfx`. It has no package dependencies
+or native archives. The desktop runtime still needs to supply the Darwin
+service described below. The package does not open a window or claim GPU
+results without that service.
+
+## Client
+
+Pass the runtime's initial-thread service as `gfx.Gfx(invoke: take invoke)`.
+The call belongs to the context. Keep that context on the initial thread.
+For example, inside a function returning `Result[(), gfx.GfxError] waits` with
+a service, shader library, frame command bytes and camera matrix in scope,
+
+```hirsel
+let mut ctx = gfx.create(take service, 1280, 720, 0, "Scene", b"")?
+let info = gfx.adapter_info(ctx)?
+gfx.load_shader_library(mut ctx, library)?
+let camera = gfx.create_buffer(mut ctx, 64, gfx.USAGE_UNIFORM | gfx.USAGE_HOST_RING)?
+// Create the other resources and encode their assigned IDs in commands.
+let Ready(timing) = gfx.frame_begin(mut ctx)? else { return Ok(()) }
+gfx.frame_encode(mut ctx, commands)?
+gfx.frame_latch_and_submit(mut ctx, camera, 0, matrix)?
+let first = gfx.poll_timestamp(mut ctx, timing.frame_id, 0)?
+```
+
+* `load_shader_library` accepts a metallib beginning with `MTLB` or UTF-8 MSL.
+  Pass UTF-8 entry names to the compute and graphics pipeline constructors.
+  Shader buffer 0 holds up to 128 push-constant bytes. Buffer 1 points to a
+  65,792-byte Metal 3 argument buffer with 4,096 GPU addresses, 4,096 texture
+  IDs and 32 sampler IDs. Samplers 0 and 1 select linear and nearest filtering.
+* The four-byte little-endian packet header contains the u16 opcode and u16
+  padded length. The backend accepts both 48- and 56-byte dynamic state.
+  It resolves all resource references before executing the plan. Use
+  `TEX_ID_SWAPCHAIN` for the drawable and `TEX_ID_NONE` for an absent attachment.
+  A render-to-sampled barrier publishes the stored color or resolve target.
+  Indirect-count draws and binary pipeline caches return `ERR_UNSUPPORTED`.
+* The context owns all resources. Explicitly call `destroy_texture`,
+  `destroy_buffer` or `destroy_pipeline` between frames when replacing a resource.
+  Context drop drains the last submission and releases surviving objects. The
+  single upload slot retires before reuse. Call `wait_idle` before overwriting
+  world data outside a frame.
+* `try_frame_begin` stages `nextDrawable` on an NSOperationQueue and returns
+  `Busy` until ready. On `NeedsRecreate`, call `frame_begin` to acknowledge the
+  resize, fetch the new surface and rebuild targets. A live resize commits,
+  waits for scheduling and presents inside the transaction. Ordinarily
+  `presentDrawable:` precedes commit. Headless frames use offscreen targets
+  and can copy a transfer-source texture to a readback buffer.
+* Poll initialized byte arrays with `poll_input` and `poll_pointer_samples`.
+  Events occupy 16 bytes, pointer samples 48. Pass three initialized u64
+  metadata words for drops, epoch and flags. Capture uses disassociated
+  AppKit motion. It never asserts the GameController raw bit. Text comes from
+  NSEvent characters. Marked-text IME composition, GameController callbacks,
+  native fullscreen transition delegates, validation message counts and
+  on-glass timestamps are unavailable.
+
+## GPU timing
+
+`adapter_info` reports the Metal backend, adapter name, type, registry ID,
+valid bits and latest calibrated period in ns per tick. The period is `None`
+until the first valid measurement. The supported counter set has 64-bit ticks.
+
+Use unique timestamp packet slots 0 through 63 per frame. A leading marker
+samples the start of the first pass. Between passes the first marker samples
+the preceding end and the second samples the following start. For render
+passes these are vertex start and fragment end. Compute and blit use encoder
+start and end. A marker inside a pass with work remaining has no stage
+boundary and yields `Unsupported`. Hardware without stage-boundary timestamp
+sampling reports zero valid bits. A counter error, an unsampled slot or invalid
+calibration also yields `Unsupported`.
+
+Poll `poll_timestamp(mut ctx, frame_id, slot)` on a later iteration. It checks
+command-buffer status without waiting. `NotReady` and `Expired` distinguish
+pending and displaced results. Four frame snapshots retain resolved results.
+`Available(sample)` includes the exact frame and slot, raw ticks (including
+zero), valid bits and that frame's period. Use `elapsed_ns(first, last)` on
+two samples of the same frame. Only GPU counter deltas enter the duration.
+Paired `sampleTimestamps:gpuTimestamp:` readings and the Mach timebase calibrate
+the scale. Command-buffer GPU start and end times are separate frame telemetry.
+
+## Darwin service contract
+
+`apple.hirsel` defines the package-side call boundary. Bind the finite literal
+calls in this package to typed Darwin entries on the process's initial thread.
+The string identifies the entry. Interpret object words as service-owned
+handles and zero as nil. Propagate unavailable bindings as `Error`.
+
+* A zero receiver selects a system entry. The required base entries are
+  `pthread_main_np`, `clock_gettime_nsec_np`, `objc_getClass`, `sel_registerName`,
+  `MTLCreateSystemDefaultDevice`, `dispatch_data_create` (copy input),
+  `dispatch_release`, and `mach_timebase_info`. Load exported NSString objects
+  `NSDefaultRunLoopMode` and `MTLCommonCounterSetTimestamp` by dereferencing
+  the corresponding exported data symbols.
+* For window placement and pointer capture bind `CFArrayGetCount`,
+  `CFArrayGetValueAtIndex`, `CFRelease`, `CGDisplayCopyAllDisplayModes`,
+  `CGDisplayCopyDisplayMode`, `CGDisplayModeGetPixelWidth`,
+  `CGDisplayModeGetPixelHeight`, `CGDisplayModeGetRefreshRate`,
+  `CGDisplayModeRetain`, `CGDisplayModeRelease`, `CGDisplayCapture`,
+  `CGDisplaySetDisplayMode`, `CGDisplayRelease`, `CGShieldingWindowLevel`,
+  `CGWarpMouseCursorPosition` and `CGAssociateMouseAndMouseCursorPosition`.
+* Nonzero receivers use fixed `objc_msgSend` signatures for the named
+  Foundation, AppKit, QuartzCore and Metal methods. Register the selector
+  before dispatch. Preserve +1 ownership and pool lifetimes. The operation
+  queue invokes only CAMetalLayer's `nextDrawable`, without a Hirsel callback.
+  `Word` carries a scalar or object according to that method. `Single` and
+  `Double` occupy FP lanes. `Pair` and `Quad` are homogeneous aggregates of two
+  and four doubles. `Triple` and `Scissor` are three and four NSUInteger words.
+  `Viewport` is six doubles. Pass the last three shapes by indirect copy.
+  NSRange is two consecutive integer words. Preserve stack arguments beyond x7.
+* `Integer`, `Boolean`, `Short` and `Real` return the integer word, zero-extended
+  BOOL, zero-extended unsigned short and f64 bits, respectively. `Nothing`
+  discards the result. Write `Point` and `Rect` results from d0–d1 or d0–d3
+  into the initialized output in little-endian order. `Input`, `Output` and
+  `OutputAt(8)` loan the input base, output base and second output word for
+  one call. The timestamp pair uses both output addresses.
+* `CopyIn` and `CopyOut` use the receiver's `contents` (MTLBuffer), `bytes`
+  (NSData) or `UTF8String` (NSString). Copy exactly the loan's length at the
+  supplied byte offset, bounded by the native object, within the call. CPU
+  addresses never leave the service.
+
+## Focused check
+
+```sh
+hirsel test metal --all --exact hirsel.ai/gfx/metal@1/metal/metal_frame_contract
+```
+
+The law compares independent wire fixtures with the resulting Metal argument
+shapes, offsets, pass order and sample locations. It covers truncation, ring
+overflow, clock conversion, late results, stale slots and refusal without an
+OS binding. It does not exercise a physical GPU.

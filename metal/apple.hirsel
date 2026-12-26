@@ -1,0 +1,179 @@
+//! Darwin arm64 calls. A zero receiver selects an exported function. Every other
+//! receiver uses objc_msgSend with the named selector. All loans end on return.
+pub type Argument =
+    Word(u64)
+    | Single(f32)
+    | Double(f64)
+    | Pair(f64, f64)
+    | Quad(f64, f64, f64, f64)
+    | Triple(u64, u64, u64)
+    | Scissor(u64, u64, u64, u64)
+    | Viewport(f64, f64, f64, f64, f64, f64)
+    | Input
+    | Output
+    | OutputAt(u64)
+
+pub type Returns: key =
+    Nothing
+    | Integer
+    | Boolean
+    | Short
+    | Real
+    | Point
+    | Rect
+    | ExportedObject
+    | CopyIn
+    | CopyOut
+
+pub type Gfx {
+    invoke: own fn(
+        u64,
+        String,
+        Returns,
+        List[Argument],
+        Bytes,
+        mut Bytes,
+    ) -> Result[u64, GfxError] waits
+}
+
+fn invoke(
+    os: Gfx,
+    obj: u64,
+    name: String,
+    kind: Returns,
+    args: List[Argument],
+    data: Bytes,
+) -> Result[u64, GfxError] waits {
+    let mut out: Bytes = []
+    (os.invoke)(obj, name, kind, args, data, mut out)
+}
+
+fn required(value: u64, name: String) -> Result[u64, GfxError] {
+    if value == 0 {
+        return Error(GfxError(code: ERR_DEVICE_LOST, message: clone(name)))
+    }
+    Ok(value)
+}
+
+fn cls(os: Gfx, name: String) -> Result[u64, GfxError] waits {
+    let mut data = clone(string.as_bytes(name))
+    list.push(mut data, 0)
+    required(invoke(os, 0, "objc_getClass", Integer, [Input], data)?, name)
+}
+
+fn get(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[u64, GfxError] waits {
+    if obj == 0 {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    invoke(os, obj, name, Integer, args, b"")
+}
+
+fn object(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[u64, GfxError] waits {
+    required(get(os, obj, name, args)?, name)
+}
+
+fn send(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[(), GfxError] waits {
+    if obj == 0 {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    let _ = invoke(os, obj, name, Nothing, args, b"")?
+    Ok(())
+}
+
+fn set(os: Gfx, obj: u64, name: String, value: u64) -> Result[(), GfxError] waits {
+    send(os, obj, name, [Word(value)])
+}
+
+fn flag(os: Gfx, obj: u64, name: String) -> Result[bool, GfxError] waits {
+    if obj == 0 {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    Ok(invoke(os, obj, name, Boolean, [], b"")? != 0)
+}
+
+fn real(os: Gfx, obj: u64, name: String) -> Result[f64, GfxError] waits {
+    if obj == 0 {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    Ok(float.from_bits64(invoke(os, obj, name, Real, [], b"")?))
+}
+
+fn geometry(
+    os: Gfx,
+    obj: u64,
+    name: String,
+    kind: Returns,
+    args: List[Argument],
+) -> Result[Inline[f64, 4], GfxError] waits {
+    if obj == 0 {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    let mut out: Bytes = []
+    list.fill(mut out, 32, 0)
+    let _ = (os.invoke)(obj, name, kind, args, b"", mut out)?
+    Ok([
+        float.from_bits64(list.word_le(out, 0)),
+        float.from_bits64(list.word_le(out, 8)),
+        float.from_bits64(list.word_le(out, 16)),
+        float.from_bits64(list.word_le(out, 24)),
+    ])
+}
+
+fn ns_string(os: Gfx, utf8: Bytes) -> Result[u64, GfxError] waits {
+    let allocated = object(os, cls(os, "NSString")?, "alloc", [])?
+    let s = invoke(
+        os,
+        allocated,
+        "initWithBytes:length:encoding:",
+        Integer,
+        [Input, Word(list.len(utf8)), Word(4)],
+        utf8,
+    )?
+    if s == 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    object(os, s, "autorelease", [])
+}
+
+fn descriptor(os: Gfx, name: String) -> Result[u64, GfxError] waits {
+    let obj = object(os, cls(os, name)?, "new", [])?
+    object(os, obj, "autorelease", [])
+}
+
+fn release(os: Gfx, obj: u64) waits {
+    if obj != 0 {
+        let _ = send(os, obj, "release", [])
+    }
+}
+
+fn write_buffer(os: Gfx, obj: u64, off: u64, data: Bytes) -> Result[(), GfxError] waits {
+    if list.len(data) != 0 {
+        let _ = invoke(os, obj, "contents", CopyIn, [Word(off)], data)?
+    }
+    Ok(())
+}
+
+fn read_object(
+    os: Gfx,
+    obj: u64,
+    selector: String,
+    off: u64,
+    mut out: Bytes,
+) -> Result[(), GfxError] waits {
+    if list.len(out) != 0 {
+        let _ = (os.invoke)(obj, selector, CopyOut, [Word(off)], b"", mut out)?
+    }
+    Ok(())
+}
+
+fn now(os: Gfx) -> Result[u64, GfxError] waits {
+    invoke(os, 0, "clock_gettime_nsec_np", Integer, [Word(6)], b"")
+}
+
+fn bit(yes: bool) -> u64 noalloc {
+    if yes {
+        1
+    } else {
+        0
+    }
+}

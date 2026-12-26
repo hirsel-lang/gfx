@@ -1,0 +1,259 @@
+const TABLE_SIZE: u64 = 4096
+
+const SAMPLERS: u64 = 32
+
+const HEAP_BYTES: u64 = (2 * TABLE_SIZE + SAMPLERS) * 8
+
+type Storage {
+    obj: u64,
+    size: u64,
+    options: u64,
+    usage: u32
+}
+
+type Image {
+    obj: u64,
+    desc: TextureDesc
+}
+
+type StateObject {
+    obj: u64,
+    depth: u64,
+    cull: u64,
+    compute: bool
+}
+
+type Tables {
+    buffers: List[Storage],
+    textures: List[Image],
+    pipelines: List[StateObject],
+    heap: u64,
+}
+
+fn tables() -> Tables {
+    Tables(
+        buffers: [Storage(obj: 0, size: 0, options: 0, usage: 0)],
+        textures: [
+            Image(
+                obj: 0,
+                desc: TextureDesc(
+                    width: 0,
+                    height: 0,
+                    mips: 0,
+                    layers: 0,
+                    format: 0,
+                    usage: 0,
+                    sample_count: 0,
+                ),
+            ),
+        ],
+        pipelines: [StateObject(obj: 0, depth: 0, cull: 0, compute: false)],
+        heap: 0,
+    )
+}
+
+type Device {
+    os: Gfx,
+    pool: u64,
+    gpu: u64,
+    queue: u64,
+    linear: u64,
+    nearest: u64,
+    library: u64,
+    resources: Tables,
+    surface: SurfaceInfo,
+    window: Window,
+    input: Events,
+    active: bool,
+    drawable: u64,
+    acquire_queue: u64,
+    request: u64,
+    encoded: u64,
+    submitted: u64,
+    frame: u64,
+    queued: u64,
+    counters: Counters,
+    last_gpu_ns: u64
+}
+
+pub opaque resource type Context {
+    d: Device
+} drop(c) {
+    shutdown(c.d)
+}
+
+fn shutdown(d: Device) waits {
+    if d.submitted != 0 {
+        let _ = send(d.os, d.submitted, "waitUntilCompleted", [])
+    }
+    release(d.os, d.submitted)
+    release(d.os, d.encoded)
+    release(d.os, d.drawable)
+    if d.request != 0 {
+        let _ = send(d.os, d.request, "waitUntilFinished", [])
+        release(d.os, d.request)
+    }
+    release(d.os, d.acquire_queue)
+    if (d.input.flags & POINTER_CAPTURED) != 0 {
+        let _ = cursor(d.os, d.window.handle, false)
+    }
+    close_window(d.os, d.window)
+    for i in 1 .. list.len(d.resources.pipelines) {
+        release(d.os, d.resources.pipelines[i].obj)
+        release(d.os, d.resources.pipelines[i].depth)
+    }
+    for i in 1 .. list.len(d.resources.textures) {
+        release(d.os, d.resources.textures[i].obj)
+    }
+    for i in 1 .. list.len(d.resources.buffers) {
+        release(d.os, d.resources.buffers[i].obj)
+    }
+    release(d.os, d.counters.buffer)
+    release(d.os, d.library)
+    release(d.os, d.linear)
+    release(d.os, d.nearest)
+    release(d.os, d.resources.heap)
+    release(d.os, d.queue)
+    release(d.os, d.gpu)
+    release(d.os, d.pool)
+}
+
+fn reset_pool(mut d: Device) -> Result[(), GfxError] waits {
+    let old = d.pool
+    d.pool = 0
+    release(d.os, old)
+    d.pool = object(d.os, cls(d.os, "NSAutoreleasePool")?, "new", [])?
+    Ok(())
+}
+
+pub fn create(
+    take f: Gfx,
+    width: u32,
+    height: u32,
+    flags: u32,
+    title: String,
+    pso_cache: Bytes,
+) -> Result[Context, GfxError] waits {
+    if (flags & FLAG_FAIL_ON_PSO_MISS) != 0 || list.len(pso_cache) != 0 {
+        return Error(error_for_code(ERR_UNSUPPORTED))
+    }
+    let surface = SurfaceInfo(
+        pixel_w: if width == 0 {
+            1280
+        } else {
+            width
+        },
+        pixel_h: if height == 0 {
+            720
+        } else {
+            height
+        },
+        scale_x120: 120,
+        refresh_mhz: 60000,
+        backend_id: BACKEND_METAL,
+        caps_bits: CAP_ALPHA_TO_COVERAGE,
+    )
+    let take d = Device(
+        os: take f,
+        pool: 0,
+        gpu: 0,
+        queue: 0,
+        linear: 0,
+        nearest: 0,
+        library: 0,
+        resources: tables(),
+        surface: surface,
+        window: empty_window(),
+        input: events(),
+        active: false,
+        drawable: 0,
+        acquire_queue: 0,
+        request: 0,
+        encoded: 0,
+        submitted: 0,
+        frame: 0,
+        queued: 0,
+        counters: empty_counters(),
+        last_gpu_ns: 0,
+    )
+    let Ok(take made) = Context(d: take d) else {
+        return Error(error_for_code(ERR_OOM))
+    }
+    let mut ctx = take made
+    bootstrap(mut ctx.d, flags, title)?
+    Ok(take ctx)
+}
+
+fn bootstrap(mut d: Device, flags: u32, title: String) -> Result[(), GfxError] waits {
+    if invoke(d.os, 0, "pthread_main_np", Integer, [], b"")? == 0 {
+        return Error(error_for_code(ERR_UNSUPPORTED))
+    }
+    reset_pool(mut d)?
+    d
+        .gpu = required(
+        invoke(d.os, 0, "MTLCreateSystemDefaultDevice", Integer, [], b"")?,
+        "MTLCreateSystemDefaultDevice",
+    )?
+    d.queue = object(d.os, d.gpu, "newCommandQueue", [])?
+    if get(d.os, d.gpu, "argumentBuffersSupport", [])? < 1 {
+        return Error(error_for_code(ERR_UNSUPPORTED))
+    }
+    if flag(d.os, d.gpu, "hasUnifiedMemory")? {
+        d.surface.caps_bits |= CAP_UNIFIED_MEMORY
+    }
+    if invoke(d.os, d.gpu, "supportsTextureSampleCount:", Boolean, [Word(4)], b"")? != 0 {
+        d.surface.caps_bits |= CAP_MSAA_4X
+    }
+    if let Error(take err) = init_counters(d.os, d.gpu, mut d.counters) {
+        if err.code != ERR_UNSUPPORTED {
+            return Error(take err)
+        }
+    }
+    d
+        .resources
+        .heap = object(d.os, d.gpu, "newBufferWithLength:options:", [Word(HEAP_BYTES), Word(0)])?
+    let mut zeros: Bytes = []
+    list.fill(mut zeros, HEAP_BYTES, 0)
+    write_buffer(d.os, d.resources.heap, 0, zeros)?
+    d.linear = sampler(d.os, d.gpu, 1)?
+    d.nearest = sampler(d.os, d.gpu, 0)?
+    bind(d.os, d.resources.heap, 2 * TABLE_SIZE, object(d.os, d.linear, "gpuResourceID", [])?)?
+    bind(d.os, d.resources.heap, 2 * TABLE_SIZE + 1, object(d.os, d.nearest, "gpuResourceID", [])?)?
+    if (flags & FLAG_HEADLESS) != 0 {
+        d.surface.caps_bits |= CAP_HEADLESS
+    } else {
+        open_window(mut d, flags, title)?
+        d.acquire_queue = object(d.os, cls(d.os, "NSOperationQueue")?, "new", [])?
+        set(d.os, d.acquire_queue, "setMaxConcurrentOperationCount:", 1)?
+    }
+    Ok(())
+}
+
+fn sampler(os: Gfx, gpu: u64, filter: u64) -> Result[u64, GfxError] waits {
+    let s = descriptor(os, "MTLSamplerDescriptor")?
+    set(os, s, "setMinFilter:", filter)?
+    set(os, s, "setMagFilter:", filter)?
+    set(os, s, "setSAddressMode:", 0)?
+    set(os, s, "setTAddressMode:", 0)?
+    set(os, s, "setSupportArgumentBuffers:", 1)?
+    object(os, gpu, "newSamplerStateWithDescriptor:", [Word(s)])
+}
+
+fn bind(os: Gfx, base: u64, slot: u64, value: u64) -> Result[(), GfxError] waits {
+    let mut packed: Bytes = []
+    list.put_word_le(mut packed, value)
+    write_buffer(os, base, slot * 8, packed)
+}
+
+pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
+    sync_size(mut ctx.d)?
+    Ok(ctx.d.surface)
+}
+
+pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
+    Ok(PresentCounts(queued: ctx.d.queued, rejected: 0))
+}
+
+pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] waits {
+    Error(error_for_code(ERR_UNSUPPORTED))
+}
