@@ -21,6 +21,12 @@ pub type Failure =
 pub opaque type SessionKind {}
 
 fn block(size: u64) -> Packet {
+    // Scalar foreign calls carry no packet bytes. Keep those packets
+    // allocation-free so desktop startup does not spend an 8-byte slot merely
+    // constructing a zero-length Wayland call.
+    if size == 0 {
+        return Packet(data: [], pointers: [])
+    }
     let mut b: Bytes = list.with_capacity_aligned(size, 8)
     list.fill(mut b, size, 0)
     Packet(data: take b, pointers: [])

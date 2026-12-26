@@ -1392,6 +1392,8 @@ fn catalog_law() -> Result[(), Failure] {
 }
 
 fn projection_law() -> Result[(), Failure] waits {
+    let zero = block(0)
+    assert(list.len(zero.data) == 0 && list.len(zero.pointers) == 0)
     reject_projection("pipe2", [0], 1, block(8))?
     for op in ["read", "write"] {
         reject_projection(op, [0, 0, 8], 2, block(8))?
