@@ -624,9 +624,9 @@ fn open_vulkan(
         vulkan.empty_window(width, height)
     }
     let result = if has_window {
-        vulkan.create_windowed(os, window)
+        vulkan.create_windowed(os, window, flags)
     } else {
-        vulkan.create(os, width, height, 0, 0)
+        vulkan.create(os, width, height, 0, 0, flags)
     }
     match take result {
         Ok(
@@ -701,8 +701,14 @@ pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
     }
 }
 
-pub fn validation_counts(_ctx: Context) -> Result[ValidationCounts, GfxError] waits {
-    Error(unsupported())
+pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] waits {
+    match ctx.backend {
+        Vk(v) => {
+            let (errors, warnings, info, info_enabled) = vulkan.validation_counts(v.gpu)?=> map_failure
+            Ok(ValidationCounts(errors, warnings, info, info_enabled))
+        },
+        Mac(_) | Closed => Error(unsupported()),
+    }
 }
 
 pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] waits {

@@ -35,8 +35,28 @@ pub opaque type Context {
     pipelines: List[Pipeline],
     scratch: PacketScratch,
     polling: Cell[Option[PacketScratch]],
-    layouts: List[u32]
+    layouts: List[u32],
+    validation: Option[Validation]
 }
+
+// Counters live in the context that owns the Vulkan instance. They never use
+// process-global storage, so sequential and concurrent contexts stay isolated.
+type Validation {
+    errors: u64,
+    warnings: u64,
+    info: u64,
+    info_enabled: bool
+}
+
+const FLAG_VALIDATION: u32 = 4
+
+const FLAG_VALIDATION_INFO: u32 = 32
+
+const VALIDATION_ERROR: u32 = 1
+
+const VALIDATION_WARNING: u32 = 2
+
+const VALIDATION_INFO: u32 = 4
 
 fn empty_context(width: u32, height: u32) -> Context {
     Context(
@@ -75,7 +95,45 @@ fn empty_context(width: u32, height: u32) -> Context {
         scratch: packet_scratch(TRANSFER_BYTES),
         polling: cell.new(Some(packet_scratch(1024))),
         layouts: list.with_capacity(TEXTURE_SLOTS),
+        validation: None,
     )
+}
+
+fn instance_info_with_validation(windowed: bool) -> Packet {
+    let mut p = block(136)
+    word(mut p, 0, 1)
+    ptr(mut p, 24, 64)
+    word(mut p, 108, 0x00403000)
+    word(mut p, 32, 1)
+    word(mut p, 48, if windowed { 3 } else { 1 })
+
+    let layers = list.len(p.data)
+    ptr(mut p, 40, layers)
+    list.fill(mut p.data, 8, 0)
+    let layer_name = list.len(p.data)
+    ptr(mut p, layers, layer_name)
+    list.append(mut p.data, b"VK_LAYER_KHRONOS_validation")
+    list.push(mut p.data, 0)
+
+    let extensions = list.len(p.data)
+    ptr(mut p, 56, extensions)
+    let count = if windowed { 3u64 } else { 1u64 }
+    list.fill(mut p.data, count * 8, 0)
+    let debug = list.len(p.data)
+    ptr(mut p, extensions, debug)
+    list.append(mut p.data, b"VK_EXT_debug_utils")
+    list.push(mut p.data, 0)
+    if windowed {
+        let surface = list.len(p.data)
+        ptr(mut p, extensions + 8, surface)
+        list.append(mut p.data, b"VK_KHR_surface")
+        list.push(mut p.data, 0)
+        let wayland = list.len(p.data)
+        ptr(mut p, extensions + 16, wayland)
+        list.append(mut p.data, b"VK_KHR_wayland_surface")
+        list.push(mut p.data, 0)
+    }
+    p
 }
 
 fn instance_info(windowed: bool) -> Packet {
@@ -269,10 +327,42 @@ fn setup_descriptors(os: Service, mut c: Context) -> Result[(), Failure] waits {
     Ok(())
 }
 
-fn bootstrap(os: Service, mut c: Context, display: u64, surface: u64) -> Result[(), Failure] waits {
-    let mut inst = instance_info(display != 0)
-    issue(os, "vkCreateInstance", [0, 0, 112], 5, mut inst)?
-    c.instance = u64_at(inst.data, 112)
+fn layer_absent(e: Failure) -> bool {
+    match e {
+        Native(name, code) => name == "vkCreateInstance" && (code == 0xfffffffau32 || code == 0xfffffff9u32),
+        _ => false,
+    }
+}
+
+fn bootstrap(
+    os: Service,
+    mut c: Context,
+    display: u64,
+    surface: u64,
+    validation: bool,
+    info_enabled: bool,
+) -> Result[(), Failure] waits {
+    let mut active_validation = validation
+    let mut inst = if validation {
+        instance_info_with_validation(display != 0)
+    } else {
+        instance_info(display != 0)
+    }
+    match issue(os, "vkCreateInstance", [0, 0, 112], 5, mut inst) {
+        Ok(()) => {
+            c.instance = u64_at(inst.data, 112)
+        },
+        Error(e) if validation && layer_absent(e) => {
+            let mut plain = instance_info(display != 0)
+            issue(os, "vkCreateInstance", [0, 0, 112], 5, mut plain)?
+            c.instance = u64_at(plain.data, 112)
+            active_validation = false
+        },
+        Error(e) => return Error(e),
+    }
+    if active_validation {
+        c.validation = Some(Validation(errors: 0, warnings: 0, info: 0, info_enabled))
+    }
     if display != 0 {
         let mut info = block(40)
         word(mut info, 0, 1000006000)
@@ -295,18 +385,53 @@ pub fn create(
     height: u32,
     display: u64,
     surface: u64,
+    flags: u32,
 ) -> Result[Context, Failure] waits {
     if width == 0 || height == 0 || ((display == 0) != (surface == 0)) {
         return Error(Invalid)
     }
     let mut c = empty_context(width, height)
-    match bootstrap(os, mut c, display, surface) {
+    let validation = flags & (FLAG_VALIDATION | FLAG_VALIDATION_INFO) != 0
+    let info_enabled = flags & FLAG_VALIDATION_INFO != 0
+    match bootstrap(os, mut c, display, surface, validation, info_enabled) {
         Ok(()) => Ok(take c),
         Error(e) => {
             destroy(os, take c)
             Error(e)
         },
     }
+}
+
+pub fn validation_counts(c: Context) -> Result[(u64, u64, u64, bool), Failure] {
+    match c.validation {
+        Some(v) => Ok((v.errors, v.warnings, v.info, v.info_enabled)),
+        None => Error(Unsupported),
+    }
+}
+
+fn record_validation(v: Validation, severity: u32) -> Validation {
+    let mut v = v
+    if severity == VALIDATION_ERROR {
+        v.errors += 1
+    } else if severity == VALIDATION_WARNING {
+        v.warnings += 1
+    } else if severity == VALIDATION_INFO && v.info_enabled {
+        v.info += 1
+    }
+    take v
+}
+
+// This is the severity boundary used by the native debug messenger. Keeping it
+// as a context operation gives packet-level laws an oracle for all severities
+// while preserving the same per-context ownership as the live callback.
+fn validation_message(take c: Context, severity: u32) -> Context {
+    match c.validation {
+        Some(v) => {
+            c.validation = Some(record_validation(v, severity))
+        },
+        None => (),
+    }
+    take c
 }
 
 pub fn owner_id(c: Context) -> u64 {

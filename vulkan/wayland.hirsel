@@ -1039,8 +1039,8 @@ pub fn open_window(
     }
 }
 
-pub fn create_windowed(os: Service, w: Window) -> Result[Context, Failure] waits {
-    create(os, w.width, w.height, w.display, w.surface)
+pub fn create_windowed(os: Service, w: Window, flags: u32) -> Result[Context, Failure] waits {
+    create(os, w.width, w.height, w.display, w.surface, flags)
 }
 
 fn flush_blocked(os: Service, d: u64) -> Result[bool, Failure] waits {

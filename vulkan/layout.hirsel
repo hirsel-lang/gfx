@@ -313,7 +313,15 @@ fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
     match name {
         "vkCreateInstance" => a[2] == 112
             && n >= 136
-            && canonical(p, instance_info(u32_at(b, 48) != 0), 0),
+            && canonical(
+                p,
+                if u32_at(b, 32) != 0 {
+                    instance_info_with_validation(u32_at(b, 48) == 2 || u32_at(b, 48) == 3)
+                } else {
+                    instance_info(u32_at(b, 48) != 0)
+                },
+                0,
+            ),
         "vkCreateDevice" => n >= 728
             && n - a[3] == 8
             && canonical(p, device_info(u32_at(b, 92), u32_at(b, 48) != 0), 8),

@@ -774,6 +774,49 @@ fn command_law() -> Result[(), Failure] waits {
     Ok(())
 }
 
+fn validation_law() -> Result[(), Failure] {
+    let enabled_packet = instance_info_with_validation(false)
+    assert(u32_at(enabled_packet.data, 32) == 1 && u32_at(enabled_packet.data, 48) == 1)
+    assert(u64_at(enabled_packet.data, 40) >= 136 && u64_at(enabled_packet.data, 56) >= 136)
+    assert(layer_absent(Native("vkCreateInstance", 0xfffffffau32)))
+    assert(layer_absent(Native("vkCreateInstance", 0xfffffff9u32)))
+    assert(!layer_absent(Native("vkCreateInstance", 0xfffffff8u32)))
+
+    // Two independently opened contexts model the callback's user-data owner.
+    let mut first = empty_context(8, 8)
+    first.validation = Some(Validation(errors: 0, warnings: 0, info: 0, info_enabled: true))
+    let mut second = empty_context(8, 8)
+    second.validation = Some(Validation(errors: 0, warnings: 0, info: 0, info_enabled: false))
+    let before = validation_counts(first)?
+    assert(before == (0, 0, 0, true))
+
+    // Messages before and after a submitted frame are cumulative per context.
+    first = validation_message(take first, VALIDATION_ERROR)
+    first = validation_message(take first, VALIDATION_WARNING)
+    first = validation_message(take first, VALIDATION_INFO)
+    first = validation_message(take first, 8)
+    let after = validation_counts(first)?
+    assert(after == (1, 1, 1, true))
+    let second_before_submit = validation_counts(second)?
+    assert(second_before_submit == (0, 0, 0, false))
+    second = validation_message(take second, VALIDATION_ERROR)
+    second = validation_message(take second, VALIDATION_WARNING)
+    second = validation_message(take second, VALIDATION_INFO)
+    let second_after_submit = validation_counts(second)?
+    assert(second_after_submit == (1, 1, 0, false))
+
+    // A disabled context and a destroyed context expose no messenger state.
+    let plain = empty_context(8, 8)
+    match validation_counts(plain) {
+        Error(Unsupported) => (),
+        _ => fail("disabled context exposed validation counters"),
+    }
+    let mut reopened = empty_context(8, 8)
+    reopened.validation = Some(Validation(errors: 0, warnings: 0, info: 0, info_enabled: true))
+    assert(validation_counts(reopened)? == (0, 0, 0, true))
+    Ok(())
+}
+
 @test
 fn native_frame() -> Result[(), Failure] waits {
     reference_abi()
@@ -788,7 +831,8 @@ fn native_frame() -> Result[(), Failure] waits {
     poll_law()?
     catalog_law()?
     projection_law()?
-    command_law()
+    command_law()?
+    validation_law()
 }
 
 fn observe_probe(

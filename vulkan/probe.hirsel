@@ -32,7 +32,7 @@ fn clear_readback(os: Service, mut c: Context) -> Result[Duration, Failure] wait
 }
 
 pub fn probe(os: Service) -> Result[(Adapter, Duration), Failure] waits {
-    let mut c = create(os, 13, 7, 0, 0)?
+    let mut c = create(os, 13, 7, 0, 0, 0)?
     let info = clone(c.adapter)
     let result = clear_readback(os, mut c)
     destroy(os, take c)
