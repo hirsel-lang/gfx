@@ -70,7 +70,7 @@ type Module {
     branches: List[Branch],
 }
 
-fn tid(ty: Ty) -> u32 {
+fn tid(ty: Ty) -> u32 noalloc {
     let base: u32 = match ty.kind {
         Float => 4,
         Uint => 8,
@@ -80,149 +80,284 @@ fn tid(ty: Ty) -> u32 {
     base + ty.lanes
 }
 
-fn fresh(mut m: Module) -> u32 {
+fn fresh(mut m: Module) -> u32 noalloc {
     let id = m.next
     m.next += 1
     id
 }
 
-fn inst(mut out: Words, op: u32, args: Words) {
-    let count: u32 = int.narrow(list.len(args) + 1)
-    list.push(mut out, (count << 16) | op)
-    list.append(mut out, args)
+fn put_word(mut out: Words, value: u32) noalloc {
+    assert(list.push_within(mut out, value))
 }
 
-fn literal_string(mut out: Words, s: String) {
+fn inst0(mut out: Words, op: u32) noalloc {
+    put_word(mut out, (1u32 << 16) | op)
+}
+
+fn inst1(mut out: Words, op: u32, a: u32) noalloc {
+    put_word(mut out, (2u32 << 16) | op)
+    put_word(mut out, a)
+}
+
+fn inst2(mut out: Words, op: u32, a: u32, b: u32) noalloc {
+    put_word(mut out, (3u32 << 16) | op)
+    put_word(mut out, a)
+    put_word(mut out, b)
+}
+
+fn inst3(mut out: Words, op: u32, a: u32, b: u32, c: u32) noalloc {
+    put_word(mut out, (4u32 << 16) | op)
+    put_word(mut out, a)
+    put_word(mut out, b)
+    put_word(mut out, c)
+}
+
+fn inst4(mut out: Words, op: u32, a: u32, b: u32, c: u32, d: u32) noalloc {
+    put_word(mut out, (5u32 << 16) | op)
+    put_word(mut out, a)
+    put_word(mut out, b)
+    put_word(mut out, c)
+    put_word(mut out, d)
+}
+
+fn inst5(mut out: Words, op: u32, a: u32, b: u32, c: u32, d: u32, e: u32) noalloc {
+    put_word(mut out, (6u32 << 16) | op)
+    put_word(mut out, a)
+    put_word(mut out, b)
+    put_word(mut out, c)
+    put_word(mut out, d)
+    put_word(mut out, e)
+}
+
+fn inst6(mut out: Words, op: u32, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) noalloc {
+    put_word(mut out, (7u32 << 16) | op)
+    put_word(mut out, a)
+    put_word(mut out, b)
+    put_word(mut out, c)
+    put_word(mut out, d)
+    put_word(mut out, e)
+    put_word(mut out, f)
+}
+
+fn inst7(mut out: Words, op: u32, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32) noalloc {
+    put_word(mut out, (8u32 << 16) | op)
+    put_word(mut out, a)
+    put_word(mut out, b)
+    put_word(mut out, c)
+    put_word(mut out, d)
+    put_word(mut out, e)
+    put_word(mut out, f)
+    put_word(mut out, g)
+}
+
+fn inst8(
+    mut out: Words,
+    op: u32,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+    e: u32,
+    f: u32,
+    g: u32,
+    h: u32,
+) noalloc {
+    put_word(mut out, (9u32 << 16) | op)
+    put_word(mut out, a)
+    put_word(mut out, b)
+    put_word(mut out, c)
+    put_word(mut out, d)
+    put_word(mut out, e)
+    put_word(mut out, f)
+    put_word(mut out, g)
+    put_word(mut out, h)
+}
+
+fn inst(mut out: Words, op: u32, operands: u64) noalloc {
+    let count: u32 = int.narrow(operands + 1)
+    put_word(mut out, (count << 16) | op)
+}
+
+fn literal_string(mut out: Words, s: String) noalloc {
     let mut word = 0u32
     let mut shift = 0u32
     for ch in string.as_bytes(s) {
         word |= (int.widen(ch) : u32) << shift
         shift += 8
         if shift == 32 {
-            list.push(mut out, word)
+            put_word(mut out, word)
             word = 0
             shift = 0
         }
     }
-    list.push(mut out, word)
+    put_word(mut out, word)
 }
 
-fn variable(mut m: Module, ptr: u32, id: u32, storage: u32) {
-    inst(mut m.globals, 59, [ptr, id, storage])
-    list.push(mut m.interface_ids, id)
+fn variable(mut m: Module, ptr: u32, id: u32, storage: u32) noalloc {
+    inst3(mut m.globals, 59, ptr, id, storage)
+    put_word(mut m.interface_ids, id)
 }
 
-fn block_layout(mut m: Module, block: u32, array: u32) {
-    inst(mut m.annotations, 71, [array, 6, 4])
-    inst(mut m.annotations, 71, [block, 2])
-    inst(mut m.annotations, 72, [block, 0, 35, 0])
+fn block_layout(mut m: Module, block: u32, array: u32) noalloc {
+    inst3(mut m.annotations, 71, array, 6, 4)
+    inst2(mut m.annotations, 71, block, 2)
+    inst4(mut m.annotations, 72, block, 0, 35, 0)
 }
 
-fn descriptor(mut m: Module, id: u32, binding: u32, kind: u32, count: u32, storage: u32) {
-    inst(mut m.globals, 28, [id + 1, kind, count])
-    inst(mut m.globals, 32, [id + 2, storage, id + 1])
-    inst(mut m.globals, 32, [id + 3, storage, kind])
+fn descriptor(mut m: Module, id: u32, binding: u32, kind: u32, count: u32, storage: u32) noalloc {
+    inst3(mut m.globals, 28, id + 1, kind, count)
+    inst3(mut m.globals, 32, id + 2, storage, id + 1)
+    inst3(mut m.globals, 32, id + 3, storage, kind)
     variable(mut m, id + 2, id, storage)
-    inst(mut m.annotations, 71, [id, 34, 0])
-    inst(mut m.annotations, 71, [id, 33, binding])
+    inst3(mut m.annotations, 71, id, 34, 0)
+    inst3(mut m.annotations, 71, id, 33, binding)
 }
+
+const MAX_RESOURCE_ANNOTATIONS: u64 = 23 + 8 + 8 + 12
+
+const MAX_GLOBAL_DECLARATIONS: u64 = 282 + 22 + 21 + 21 + 19
+
+const MAX_RESOURCE_VARIABLES: u64 = 4
+
+const FUNCTION_WORDS: u64 = 5 + 2 + 1 + 1
+
+const MAX_PREFIX_WORDS: u64 = 5 + 8 + 6 + 3 + 1 + 6
 
 type Resources {
     buffers: bool,
     writes_buffers: bool,
     textures: bool,
     samplers: bool,
-    push: bool
+    push: bool,
+    annotation_words: u64,
+    body_words: u64,
+    variables: u64,
+    constants: u64,
+    blocks: u64,
 }
 
-fn resources(p: Program) -> Resources {
+fn resources(p: Program) -> Resources noalloc {
     let mut r = Resources(
         buffers: false,
         writes_buffers: false,
         textures: false,
         samplers: false,
         push: false,
+        annotation_words: MAX_RESOURCE_ANNOTATIONS,
+        body_words: FUNCTION_WORDS,
+        variables: MAX_RESOURCE_VARIABLES,
+        constants: 0,
+        blocks: 0,
     )
     for n in p.nodes {
         match n.code {
             Load | Store | AtomicAdd => {
+                r.annotation_words += 3
+                r.body_words += 14
                 r.buffers = true
                 if n.code != Load {
                     r.writes_buffers = true
                 }
             },
             Sample | SampleLod => {
-                r.textures = true;
+                r.annotation_words += 15
+                r.body_words += 30
+                r.textures = true
                 r.samplers = true
             },
             Fetch => {
+                r.annotation_words += 6
+                r.body_words += 16
                 r.textures = true
             },
             Push(_) => {
                 r.push = true
+                r.constants += 1
+                r.body_words += 10
             },
-            _ => (),
+            Literal(_) => {
+                r.constants += 1
+            },
+            Input(_) | Output(_) => {
+                r.variables += 1
+                r.annotation_words += 7
+                r.body_words += 4
+            },
+            SharedVar => {
+                r.variables += 1
+            },
+            BeginIf | BeginLoop => {
+                r.blocks += 1
+                r.body_words += 12
+            },
+            BreakIf | ContinueIf => {
+                r.body_words += 9
+            },
+            _ => {
+                r.body_words += 8
+            },
         }
     }
     r
 }
 
-fn declarations(mut m: Module, r: Resources, words: u32) {
-    inst(mut m.globals, 19, [VOID_ID])
-    inst(mut m.globals, 33, [FN_TYPE, VOID_ID])
-    inst(mut m.globals, 22, [tid(F), 32])
-    inst(mut m.globals, 21, [tid(U), 32, 0])
-    inst(mut m.globals, 21, [tid(I), 32, 1])
-    inst(mut m.globals, 20, [tid(B)])
-    for scalar in [F, U, I, B] {
+fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
+    inst1(mut m.globals, 19, VOID_ID)
+    inst2(mut m.globals, 33, FN_TYPE, VOID_ID)
+    inst2(mut m.globals, 22, tid(F), 32)
+    inst3(mut m.globals, 21, tid(U), 32, 0)
+    inst3(mut m.globals, 21, tid(I), 32, 1)
+    inst1(mut m.globals, 20, tid(B))
+    let scalars: Inline[Ty, 4] = [F, U, I, B]
+    for scalar in scalars {
         let base = tid(scalar)
         for lanes in 2u32 .. 5u32 {
-            inst(mut m.globals, 23, [base + lanes - 1, base, lanes])
+            inst3(mut m.globals, 23, base + lanes - 1, base, lanes)
         }
     }
     for id in 5u32 .. 21u32 {
-        inst(mut m.globals, 32, [id + 16, 1, id])
-        inst(mut m.globals, 32, [id + 32, 3, id])
-        inst(mut m.globals, 32, [id + 48, 7, id])
+        inst3(mut m.globals, 32, id + 16, 1, id)
+        inst3(mut m.globals, 32, id + 32, 3, id)
+        inst3(mut m.globals, 32, id + 48, 7, id)
     }
-    inst(mut m.globals, 43, [tid(U), ZERO_ID, 0])
-    inst(mut m.globals, 43, [tid(U), DEVICE_SCOPE, 1])
-    inst(mut m.globals, 43, [tid(U), GROUP_SCOPE, 2])
-    inst(mut m.globals, 43, [tid(U), GROUP_ACQUIRE_RELEASE, 0x108])
-    inst(mut m.globals, 32, [GROUP_PTR, 4, tid(U)])
-    inst(mut m.globals, 43, [tid(U), HEAP_LEN, HEAP_SLOTS])
+    inst3(mut m.globals, 43, tid(U), ZERO_ID, 0)
+    inst3(mut m.globals, 43, tid(U), DEVICE_SCOPE, 1)
+    inst3(mut m.globals, 43, tid(U), GROUP_SCOPE, 2)
+    inst3(mut m.globals, 43, tid(U), GROUP_ACQUIRE_RELEASE, 0x108)
+    inst3(mut m.globals, 32, GROUP_PTR, 4, tid(U))
+    inst3(mut m.globals, 43, tid(U), HEAP_LEN, HEAP_SLOTS)
     if r.buffers {
-        inst(mut m.globals, 29, [BUFFER_WORDS, tid(U)])
-        inst(mut m.globals, 30, [BUFFER_BLOCK, BUFFER_WORDS])
+        inst2(mut m.globals, 29, BUFFER_WORDS, tid(U))
+        inst2(mut m.globals, 30, BUFFER_BLOCK, BUFFER_WORDS)
         block_layout(mut m, BUFFER_BLOCK, BUFFER_WORDS)
-        inst(mut m.globals, 32, [STORAGE_WORD_PTR, 12, tid(U)])
+        inst3(mut m.globals, 32, STORAGE_WORD_PTR, 12, tid(U))
         descriptor(mut m, BUFFERS, 0, BUFFER_BLOCK, HEAP_LEN, 12)
         if !r.writes_buffers {
-            inst(mut m.annotations, 71, [BUFFERS, 24])
+            inst2(mut m.annotations, 71, BUFFERS, 24)
         }
     }
     if r.textures {
-        inst(mut m.globals, 25, [IMAGE, tid(F), 1, 0, 0, 0, 1, 0])
+        inst8(mut m.globals, 25, IMAGE, tid(F), 1, 0, 0, 0, 1, 0)
         descriptor(mut m, TEXTURES, 1, IMAGE, HEAP_LEN, 0)
     }
     if r.samplers {
-        inst(mut m.globals, 43, [tid(U), SAMPLER_LEN, SAMPLER_SLOTS])
-        inst(mut m.globals, 26, [SAMPLER])
-        inst(mut m.globals, 27, [SAMPLED, IMAGE])
+        inst3(mut m.globals, 43, tid(U), SAMPLER_LEN, SAMPLER_SLOTS)
+        inst1(mut m.globals, 26, SAMPLER)
+        inst2(mut m.globals, 27, SAMPLED, IMAGE)
         descriptor(mut m, SAMPLERS, 2, SAMPLER, SAMPLER_LEN, 0)
     }
     if r.push {
-        inst(mut m.globals, 43, [tid(U), PUSH_COUNT, words])
-        inst(mut m.globals, 28, [PUSH_ARRAY, tid(U), PUSH_COUNT])
-        inst(mut m.globals, 30, [PUSH_BLOCK, PUSH_ARRAY])
+        inst3(mut m.globals, 43, tid(U), PUSH_COUNT, words)
+        inst3(mut m.globals, 28, PUSH_ARRAY, tid(U), PUSH_COUNT)
+        inst2(mut m.globals, 30, PUSH_BLOCK, PUSH_ARRAY)
         block_layout(mut m, PUSH_BLOCK, PUSH_ARRAY)
-        inst(mut m.globals, 32, [PUSH_PTR, 9, PUSH_BLOCK])
-        inst(mut m.globals, 32, [PUSH_WORD_PTR, 9, tid(U)])
+        inst3(mut m.globals, 32, PUSH_PTR, 9, PUSH_BLOCK)
+        inst3(mut m.globals, 32, PUSH_WORD_PTR, 9, tid(U))
         variable(mut m, PUSH_PTR, PUSH_DATA, 9)
     }
 }
 
-fn port_variable(port: Port, ty: Ty, writing: bool, mut m: Module) -> u32 {
+fn port_variable(port: Port, ty: Ty, writing: bool, mut m: Module) -> u32 noalloc {
     let id = fresh(mut m)
     if writing {
         variable(mut m, tid(ty) + 32, id, 3)
@@ -230,11 +365,11 @@ fn port_variable(port: Port, ty: Ty, writing: bool, mut m: Module) -> u32 {
         variable(mut m, tid(ty) + 16, id, 1)
     }
     match port {
-        Color => inst(mut m.annotations, 71, [id, 30, 0]),
+        Color => inst3(mut m.annotations, 71, id, 30, 0),
         Smooth(k) | Flat(k) => {
-            inst(mut m.annotations, 71, [id, 30, k])
+            inst3(mut m.annotations, 71, id, 30, k)
             if port == Flat(k) {
-                inst(mut m.annotations, 71, [id, 14])
+                inst2(mut m.annotations, 71, id, 14)
             }
         },
         _ => {
@@ -250,49 +385,49 @@ fn port_variable(port: Port, ty: Ty, writing: bool, mut m: Module) -> u32 {
                 LocalIndex => 29,
                 _ => fail("expected builtin"),
             }
-            inst(mut m.annotations, 71, [id, 11, builtin])
+            inst3(mut m.annotations, 71, id, 11, builtin)
         },
     }
     id
 }
 
-fn nonuniform(mut m: Module, id: u32) {
-    inst(mut m.annotations, 71, [id, 5300])
+fn nonuniform(mut m: Module, id: u32) noalloc {
+    inst2(mut m.annotations, 71, id, 5300)
 }
 
-fn resource_load(heap: u32, index: u32, kind: u32, mut m: Module) -> u32 {
+fn resource_load(heap: u32, index: u32, kind: u32, mut m: Module) -> u32 noalloc {
     let ptr = fresh(mut m)
     let id = fresh(mut m)
-    inst(mut m.body, 65, [heap + 3, ptr, heap, index])
-    inst(mut m.body, 61, [kind, id, ptr])
+    inst4(mut m.body, 65, heap + 3, ptr, heap, index)
+    inst3(mut m.body, 61, kind, id, ptr)
     nonuniform(mut m, ptr)
     nonuniform(mut m, id)
     id
 }
 
-fn texture_op(code: Code, id: u32, a: u32, b: u32, c: u32, d: u32, mut m: Module) {
+fn texture_op(code: Code, id: u32, a: u32, b: u32, c: u32, d: u32, mut m: Module) noalloc {
     let image = resource_load(TEXTURES, a, IMAGE, mut m)
     if code == Fetch {
-        inst(mut m.body, 95, [tid(F4), id, image, b, 2, c])
+        inst6(mut m.body, 95, tid(F4), id, image, b, 2, c)
     } else {
         let sampler = resource_load(SAMPLERS, b, SAMPLER, mut m)
         let pair = fresh(mut m)
-        inst(mut m.body, 86, [SAMPLED, pair, image, sampler])
+        inst4(mut m.body, 86, SAMPLED, pair, image, sampler)
         nonuniform(mut m, pair)
         if code == Sample {
-            inst(mut m.body, 87, [tid(F4), id, pair, c])
+            inst4(mut m.body, 87, tid(F4), id, pair, c)
         } else {
-            inst(mut m.body, 88, [tid(F4), id, pair, c, 2, d])
+            inst6(mut m.body, 88, tid(F4), id, pair, c, 2, d)
         }
     }
 }
 
-fn branch_to(mut m: Module, target: u32, label: u32) {
-    inst(mut m.body, 249, [target])
-    inst(mut m.body, 248, [label])
+fn branch_to(mut m: Module, target: u32, label: u32) noalloc {
+    inst1(mut m.body, 249, target)
+    inst1(mut m.body, 248, label)
 }
 
-fn lower(n: Node, id: u32, mut m: Module) {
+fn lower(n: Node, id: u32, mut m: Module) noalloc {
     let a = n.args[0].id + VALUE_BASE
     let b = n.args[1].id + VALUE_BASE
     let c = n.args[2].id + VALUE_BASE
@@ -301,28 +436,28 @@ fn lower(n: Node, id: u32, mut m: Module) {
     let kind = n.args[0].ty.kind
     match n.code {
         Invalid => fail("invalid instruction"),
-        Literal(word) => inst(mut m.globals, 43, [ty, id, word]),
+        Literal(word) => inst3(mut m.globals, 43, ty, id, word),
         Input(port) => {
             let ptr = port_variable(port, n.ty, false, mut m)
-            inst(mut m.body, 61, [ty, id, ptr])
+            inst3(mut m.body, 61, ty, id, ptr)
         },
         Output(port) => {
             let ptr = port_variable(port, n.ty, true, mut m)
-            inst(mut m.body, 62, [ptr, a])
+            inst2(mut m.body, 62, ptr, a)
         },
         Push(word) => {
             let index = fresh(mut m)
             let ptr = fresh(mut m)
-            inst(mut m.globals, 43, [tid(U), index, word])
-            inst(mut m.body, 65, [PUSH_WORD_PTR, ptr, PUSH_DATA, ZERO_ID, index])
-            inst(mut m.body, 61, [ty, id, ptr])
+            inst3(mut m.globals, 43, tid(U), index, word)
+            inst5(mut m.body, 65, PUSH_WORD_PTR, ptr, PUSH_DATA, ZERO_ID, index)
+            inst3(mut m.body, 61, ty, id, ptr)
         },
         Pack => match n.ty.lanes {
-            2 => inst(mut m.body, 80, [ty, id, a, b]),
-            3 => inst(mut m.body, 80, [ty, id, a, b, c]),
-            _ => inst(mut m.body, 80, [ty, id, a, b, c, d]),
+            2 => inst4(mut m.body, 80, ty, id, a, b),
+            3 => inst5(mut m.body, 80, ty, id, a, b, c),
+            _ => inst6(mut m.body, 80, ty, id, a, b, c, d),
         },
-        Lane(k) => inst(mut m.body, 81, [ty, id, a, k]),
+        Lane(k) => inst4(mut m.body, 81, ty, id, a, k),
         Reinterpret | Cast => {
             let op: u32 = if kind == n.ty.kind {
                 83
@@ -337,41 +472,41 @@ fn lower(n: Node, id: u32, mut m: Module) {
                     _ => 124,
                 }
             }
-            inst(mut m.body, op, [ty, id, a])
+            inst3(mut m.body, op, ty, id, a)
         },
-        One(op) => calc(unary_op(op, kind), ty, id, [a], mut m),
-        Two(op) => calc(binary_op(op, kind), ty, id, [a, b], mut m),
-        Three(op) => calc(ternary_op(op, kind), ty, id, [a, b, c], mut m),
+        One(op) => calc1(unary_op(op, kind), ty, id, a, mut m.body),
+        Two(op) => calc2(binary_op(op, kind), ty, id, a, b, mut m.body),
+        Three(op) => calc3(ternary_op(op, kind), ty, id, a, b, c, mut m.body),
         Load | Store | AtomicAdd => {
             let ptr = fresh(mut m)
-            inst(mut m.body, 65, [STORAGE_WORD_PTR, ptr, BUFFERS, a, ZERO_ID, b])
+            inst6(mut m.body, 65, STORAGE_WORD_PTR, ptr, BUFFERS, a, ZERO_ID, b)
             nonuniform(mut m, ptr)
             if n.code == Load {
-                inst(mut m.body, 61, [ty, id, ptr])
+                inst3(mut m.body, 61, ty, id, ptr)
             } else if n.code == AtomicAdd {
-                inst(mut m.body, 234, [ty, id, ptr, DEVICE_SCOPE, ZERO_ID, c])
+                inst6(mut m.body, 234, ty, id, ptr, DEVICE_SCOPE, ZERO_ID, c)
             } else {
-                inst(mut m.body, 62, [ptr, c])
+                inst2(mut m.body, 62, ptr, c)
             }
         },
         Sample | SampleLod | Fetch => texture_op(n.code, id, a, b, c, d, mut m),
-        LocalVar => inst(mut m.body, 62, [id, a]),
-        LocalGet => inst(mut m.body, 61, [ty, id, a]),
-        LocalSet => inst(mut m.body, 62, [a, b]),
+        LocalVar => inst2(mut m.body, 62, id, a),
+        LocalGet => inst3(mut m.body, 61, ty, id, a),
+        LocalSet => inst2(mut m.body, 62, a, b),
         SharedVar => variable(mut m, GROUP_PTR, id, 4),
-        SharedStore => inst(mut m.body, 228, [a, GROUP_SCOPE, ZERO_ID, b]),
-        SharedLoad => inst(mut m.body, 227, [ty, id, a, GROUP_SCOPE, ZERO_ID]),
-        SharedAdd => inst(mut m.body, 234, [ty, id, a, GROUP_SCOPE, ZERO_ID, b]),
-        Barrier => inst(mut m.body, 224, [GROUP_SCOPE, GROUP_SCOPE, GROUP_ACQUIRE_RELEASE]),
+        SharedStore => inst4(mut m.body, 228, a, GROUP_SCOPE, ZERO_ID, b),
+        SharedLoad => inst5(mut m.body, 227, ty, id, a, GROUP_SCOPE, ZERO_ID),
+        SharedAdd => inst6(mut m.body, 234, ty, id, a, GROUP_SCOPE, ZERO_ID, b),
+        Barrier => inst3(mut m.body, 224, GROUP_SCOPE, GROUP_SCOPE, GROUP_ACQUIRE_RELEASE),
         BeginLoop => {
             let header = fresh(mut m)
             let body = fresh(mut m)
             let other = fresh(mut m)
             let merge = fresh(mut m)
             branch_to(mut m, header, header)
-            inst(mut m.body, 246, [merge, other, 0])
+            inst3(mut m.body, 246, merge, other, 0)
             branch_to(mut m, body, body)
-            list.push(mut m.branches, Branch(merge, other, header))
+            assert(list.push_within(mut m.branches, Branch(merge, other, header)))
         },
         BreakIf | ContinueIf => {
             let mut k = list.len(m.branches)
@@ -385,23 +520,23 @@ fn lower(n: Node, id: u32, mut m: Module) {
                 loop_branch.other
             }
             let next = fresh(mut m)
-            inst(mut m.body, 247, [next, 0])
-            inst(mut m.body, 250, [a, target, next])
-            inst(mut m.body, 248, [next])
+            inst2(mut m.body, 247, next, 0)
+            inst3(mut m.body, 250, a, target, next)
+            inst1(mut m.body, 248, next)
         },
         BeginIf => {
             let yes = fresh(mut m)
             let other = fresh(mut m)
             let merge = fresh(mut m)
-            inst(mut m.body, 247, [merge, 0])
-            inst(mut m.body, 250, [a, yes, other])
-            inst(mut m.body, 248, [yes])
-            list.push(mut m.branches, Branch(merge, other, header: 0))
+            inst2(mut m.body, 247, merge, 0)
+            inst3(mut m.body, 250, a, yes, other)
+            inst1(mut m.body, 248, yes)
+            assert(list.push_within(mut m.branches, Branch(merge, other, header: 0)))
         },
         Otherwise => {
             let br = option.unwrap(list.pop(mut m.branches))
             branch_to(mut m, br.merge, br.other)
-            list.push(mut m.branches, Branch(merge: br.merge, other: 0, header: 0))
+            assert(list.push_within(mut m.branches, Branch(merge: br.merge, other: 0, header: 0)))
         },
         End => {
             let br = option.unwrap(list.pop(mut m.branches))
@@ -418,64 +553,81 @@ fn lower(n: Node, id: u32, mut m: Module) {
     }
 }
 
-fn spirv(p: Program) -> Words {
+fn spirv(p: Program, r: Resources) -> Words {
     let count: u32 = int.narrow(list.len(p.nodes))
+    let variable_words = option.unwrap(int.checked_mul(4u64, r.constants + r.variables))
+    let global_words = option.unwrap(int.checked_add(MAX_GLOBAL_DECLARATIONS, variable_words))
     let mut m = Module(
         next: VALUE_BASE + count + 1,
-        annotations: list.new(),
-        globals: list.new(),
-        body: list.new(),
-        interface_ids: list.new(),
-        branches: list.new(),
+        annotations: list.with_capacity(r.annotation_words),
+        globals: list.with_capacity(global_words),
+        body: list.with_capacity(r.body_words),
+        interface_ids: list.with_capacity(r.variables),
+        branches: list.with_capacity(
+            if r.blocks < 128 {
+                r.blocks
+            } else {
+                128
+            },
+        ),
     )
-    let r = resources(p)
     declarations(mut m, r, p.push_words)
-    inst(mut m.body, 54, [VOID_ID, ENTRY_ID, 0, FN_TYPE])
+    inst4(mut m.body, 54, VOID_ID, ENTRY_ID, 0, FN_TYPE)
     let label = fresh(mut m)
-    inst(mut m.body, 248, [label])
+    inst1(mut m.body, 248, label)
     for i in 0u64 .. list.len(p.nodes) {
         if p.nodes[i].code == LocalVar {
             let index: u32 = int.narrow(i)
-            inst(mut m.body, 59, [tid(p.nodes[i].ty) + 48, VALUE_BASE + index + 1, 7])
+            inst3(mut m.body, 59, tid(p.nodes[i].ty) + 48, VALUE_BASE + index + 1, 7)
         }
     }
     for i in 0u64 .. list.len(p.nodes) {
         let index: u32 = int.narrow(i)
         lower(p.nodes[i], VALUE_BASE + index + 1, mut m)
     }
-    inst(mut m.body, 253, [])
-    inst(mut m.body, 56, [])
-    let mut out: Words = [0x07230203, 0x00010600, 0, m.next, 0]
-    inst(mut out, 17, [1])
+    inst0(mut m.body, 253)
+    inst0(mut m.body, 56)
+    let name_words = string.byte_len(p.name) / 4 + 1
+    let entry_words = 2 + name_words + list.len(m.interface_ids)
+    let sections = list.len(m.annotations) + list.len(m.globals) + list.len(m.body)
+    let words = option.unwrap(int.checked_add(sections, MAX_PREFIX_WORDS + entry_words))
+    let mut out: Words = list.with_capacity(words)
+    put_word(mut out, 0x07230203)
+    put_word(mut out, 0x00010600)
+    put_word(mut out, 0)
+    put_word(mut out, m.next)
+    put_word(mut out, 0)
+    inst1(mut out, 17, 1)
     if r.buffers || r.textures {
-        inst(mut out, 17, [5301])
+        inst1(mut out, 17, 5301)
     }
     if r.textures {
-        inst(mut out, 17, [5307])
+        inst1(mut out, 17, 5307)
     }
     if r.buffers {
-        inst(mut out, 17, [5308])
+        inst1(mut out, 17, 5308)
     }
-    let mut ext: Words = [GLSL]
-    literal_string(mut ext, "GLSL.std.450")
-    inst(mut out, 11, ext)
-    inst(mut out, 14, [0, 1])
+    inst(mut out, 11, 5)
+    put_word(mut out, GLSL)
+    literal_string(mut out, "GLSL.std.450")
+    inst2(mut out, 14, 0, 1)
     let model: u32 = match p.stage {
         Vertex => 0,
         Fragment => 4,
         Compute(..) => 5
     }
-    let mut entry: Words = [model, ENTRY_ID]
-    literal_string(mut entry, p.name)
-    list.append(mut entry, m.interface_ids)
-    inst(mut out, 15, entry)
+    inst(mut out, 15, entry_words)
+    put_word(mut out, model)
+    put_word(mut out, ENTRY_ID)
+    literal_string(mut out, p.name)
+    assert(list.append_within(mut out, m.interface_ids))
     match p.stage {
         Vertex => (),
-        Fragment => inst(mut out, 16, [ENTRY_ID, 7]),
-        Compute(x, y, z) => inst(mut out, 16, [ENTRY_ID, 17, x, y, z]),
+        Fragment => inst2(mut out, 16, ENTRY_ID, 7),
+        Compute(x, y, z) => inst5(mut out, 16, ENTRY_ID, 17, x, y, z),
     }
-    list.append(mut out, m.annotations)
-    list.append(mut out, m.globals)
-    list.append(mut out, m.body)
+    assert(list.append_within(mut out, m.annotations))
+    assert(list.append_within(mut out, m.globals))
+    assert(list.append_within(mut out, m.body))
     take out
 }

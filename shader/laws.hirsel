@@ -164,8 +164,37 @@ fn report(p: P, mut library: Bytes, out: Stdout) -> Result[(), WriteError] waits
 }
 
 fn write_module(c: shader.Compiled, out: Stdout) -> Result[(), WriteError] waits {
+    let binary = shader.bytes_le(c)
+    let expected: String = match c.entry {
+        "vs_ui" => "e5e22269c7012106584f1cdf3baf6f412b6bbac0cfa446102a62cfb774b33d88",
+        "fs_ui_srgb" => "7d572d6fc4e304b314ab5a42dffeed91fd31604ddb64a604743cfb941f368615",
+        "cs_voxel_cull" => "418b6db6f47a23a5b437a5a434a4c3c78687d4a824cae406302adfde333dbc29",
+        "vs_post" => "1a9cb30e832481d11645189a028c813d7209ea12f6ce723d6f6dc0c47b62d2fc",
+        "fs_post" => "9ed54a896df0bbcc7074a5ab7e1ec51cdae7fe7b6307e0c2da0efc536ffdc54c",
+        "vs_water" => "de12a4d793d7e6434abda548b05af8c6aa1dce6f979926b7364964ccc5450a67",
+        "fs_filtered" => "4cdd69f51bd5753d668047d419ecdbb8414bf6153e849a145bcb6efc89e548d9",
+        "fs_sun_depth" => "24d47c2a6ff4bb644a89ab2b0e7bf82ecfc02633bb4c6dea95bf989f502b952d",
+        "vs_voxel_sun" => "24c1b19ee8cfc304d546d777ab9a4a4f8b1fc79577df6e59963b7a8f11a84bd7",
+        "vs_voxel_main" => "60bab1ee47760907deedfc5e992f8a69a9fe916b6edd8fcd6eb99eff9ce59873",
+        "vs_glass" => "e2ad7fda95186c28d62977c4583881ef6c00704c74841ef6c8070499e87014d2",
+        "read_0_1" => "2a8f086fed1e20e60b8738cff85ee3479fb02eec005b24737f162c9bcbb6717e",
+        "read_0_2" => "31a88f182e19d7ced86a9a6ef7e4c4c1fb7ad2ab0178da5ae4ac27effc0993b1",
+        "read_0_3" => "096f7302404bcb70f640bf982d6ec5690093c8ad61fc453805c5df0d1d2714ed",
+        "read_0_4" => "937242fdc711d603c5f6b1497c282fbea70614546bd825fd112d17832d860146",
+        "read_4_1" => "5ef9a8cc03e3f775196870587f02988c2f8fd7e54061b44a2956ae74314ca36e",
+        "read_4_2" => "a2a641bff980b78be900a8a32208415f10d429c8c7bf471eda039730dae0c46e",
+        "read_4_3" => "fbaafa7853eae8ced6ebf5bdfd5f42bcc33506d94250192d9f9251190f9b5b5c",
+        "read_4_4" => "6f60e015ffe0b7cf58c00028eff16a1403f591333a0d3109bea10438b6ef2b0e",
+        "read_signed" => "e5ae916b5a08dea28fac978c00fd20261e5a68ff430f13c7e0f5ced06f686091",
+        "read_unsigned" => "b5ea0ca6f756c57131e56410cff0c0f8dc51a57e3c611a0038497b3b77772d0c",
+        "cs_read" => "c321b630e2f58b04dc5bac5b71e19c4b0febca90800d3dead6c83bec0bb7a621",
+        "cs_add" => "b88bd562e760697cb4ab95897841220c18db021e735a7c82a2c743c35c545428",
+        "cs_store" => "b65da5b2ee150624eebc51df25cd4f67ebe6315bc1f3cca8ffbbfea39b15e947",
+        _ => fail("missing SPIR-V digest"),
+    }
+    assert(std.sha256.hex(binary) == expected)
     let mut row = "\(c.entry) "
-    artifact(mut row, shader.bytes_le(c))
+    artifact(mut row, binary)
     stdout.write_line(out, row)
 }
 
@@ -174,6 +203,49 @@ fn rejects(p: P, reason: shader.Reason) {
         Error(e) => assert(e.reason == reason),
         Ok(_) => fail("invalid program compiled"),
     }
+}
+
+fn nested_compute() -> P {
+    let mut name = string.from("cs_")
+    string.push_fill(mut name, 'x', 124)
+    let mut p = shader.program(name, Compute(x: 1024, y: 1, z: 1), 32)
+    let word = shader.push(31, mut p)
+    let condition = shader.binary(Eq, word, shader.uint(0xffffffff, mut p), mut p)
+    let done = shader.binary(Eq, word, word, mut p)
+    shader.begin_loop(mut p)
+    for _i in 0u64 .. 127u64 {
+        shader.begin_if(condition, mut p)
+    }
+    shader.break_if(condition, mut p)
+    for _i in 0u64 .. 127u64 {
+        shader.end(mut p)
+    }
+    shader.break_if(done, mut p)
+    shader.end(mut p)
+    take p
+}
+
+fn texture_chain() -> P {
+    let mut p = shader.program("tex_chain", Compute(x: 1, y: 1, z: 1), 2)
+    let group = shader.shared_word(mut p)
+    let buffer = shader.push(0, mut p)
+    let slot = shader.load(buffer, shader.uint(0, mut p), mut p)
+    let sampler = shader.push(1, mut p)
+    let uv = shader.splat(shader.real(0.5, mut p), 2, mut p)
+    let lod = shader.real(0.0, mut p)
+    let mut color = shader.splat(lod, 4, mut p)
+    for _i in 0u64 .. 64u64 {
+        let v = shader.sample_lod(slot, sampler, uv, lod, mut p)
+        color = shader.binary(Add, color, v, mut p)
+    }
+    let bits = shader.bits(Uint, shader.lane(color, 0, mut p), mut p)
+    shader.shared_store(group, bits, mut p)
+    take p
+}
+
+fn check_spirv(p: P, digest: String) {
+    let c = result.unwrap(shader.compile(p))
+    assert(std.sha256.hex(shader.bytes_le(c)) == digest)
 }
 
 @test
@@ -225,6 +297,15 @@ fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
     artifact(mut row, assets.metal)
     stdout.write_line(out, row)?
     storage_cases(out)?
+    check_spirv(
+        shader.program("four", Compute(x: 1, y: 1, z: 1), 0),
+        "554386b24ba2829c8733e7a9ec7f8641f2fb0061da242d81b91ff52bb8e1f67f",
+    )
+    check_spirv(
+        nested_compute(),
+        "b28374f034ae8802d3b89f4bad2ee11e2de82e7809be7cef5062f431dddecbda",
+    )
+    check_spirv(texture_chain(), "e5646fbf9296d44bb773caa376be27a22ad5843dc4df78430a34be40ac5896f4")
     assert(!result.is_ok(shader.bundle([("a", depth()), ("b", depth())])))
     assert(!result.is_ok(shader.bundle([("a", depth()), ("a", fullscreen())])))
     let wrong_group = shader.program("other", Compute(x: 8, y: 1, z: 1), 0)

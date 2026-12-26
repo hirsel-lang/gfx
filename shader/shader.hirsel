@@ -328,11 +328,12 @@ pub type Embedded {
 
 pub fn compile(p: Program) -> Result[Compiled, Diagnostic] {
     validate(p)?
+    let r = resources(p)
     Ok(Compiled(
         entry: string.from(p.name),
         stage: p.stage,
-        words: spirv(p),
-        metal: metal_source(p),
+        words: spirv(p, r),
+        metal: metal_source(p, r),
     ))
 }
 

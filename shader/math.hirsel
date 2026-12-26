@@ -6,19 +6,19 @@ type Operation {
     operator: bool
 }
 
-fn core_op(number: u32, token: String) -> Operation {
-    Operation(number, extended: false, token: string.from(token), operator: true)
+fn core_op(number: u32, take token: String) -> Operation noalloc {
+    Operation(number, extended: false, token: take token, operator: true)
 }
 
-fn intrinsic(number: u32, token: String) -> Operation {
-    Operation(number, extended: false, token: string.from(token), operator: false)
+fn intrinsic(number: u32, take token: String) -> Operation noalloc {
+    Operation(number, extended: false, token: take token, operator: false)
 }
 
-fn glsl_op(number: u32, token: String) -> Operation {
-    Operation(number, extended: true, token: string.from(token), operator: false)
+fn glsl_op(number: u32, take token: String) -> Operation noalloc {
+    Operation(number, extended: true, token: take token, operator: false)
 }
 
-fn family(kind: Scalar, fp: u32, unsigned: u32, signed: u32) -> u32 {
+fn family(kind: Scalar, fp: u32, unsigned: u32, signed: u32) -> u32 noalloc {
     match kind {
         Float => fp,
         Uint => unsigned,
@@ -27,7 +27,7 @@ fn family(kind: Scalar, fp: u32, unsigned: u32, signed: u32) -> u32 {
     }
 }
 
-fn unary_op(op: Unary, kind: Scalar) -> Operation {
+fn unary_op(op: Unary, kind: Scalar) -> Operation noalloc {
     match op {
         Neg => core_op(
             if kind == Float {
@@ -75,7 +75,7 @@ fn unary_op(op: Unary, kind: Scalar) -> Operation {
     }
 }
 
-fn binary_op(op: Binary, kind: Scalar) -> Operation {
+fn binary_op(op: Binary, kind: Scalar) -> Operation noalloc {
     match op {
         Add => core_op(family(kind, 129, 128, 128), "+"),
         Sub => core_op(family(kind, 131, 130, 130), "-"),
@@ -134,7 +134,7 @@ fn binary_op(op: Binary, kind: Scalar) -> Operation {
     }
 }
 
-fn ternary_op(op: Ternary, kind: Scalar) -> Operation {
+fn ternary_op(op: Ternary, kind: Scalar) -> Operation noalloc {
     match op {
         Clamp => glsl_op(family(kind, 43, 44, 45), "clamp"),
         Mix => glsl_op(46, "mix"),
@@ -143,20 +143,26 @@ fn ternary_op(op: Ternary, kind: Scalar) -> Operation {
     }
 }
 
-fn calc(op: Operation, ty: u32, id: u32, args: Words, mut m: Module) {
-    let mut operands: Words = [ty, id]
+fn calc1(op: Operation, ty: u32, id: u32, a: u32, mut out: Words) noalloc {
     if op.extended {
-        list.push(mut operands, GLSL)
-        list.push(mut operands, op.number)
+        inst5(mut out, 12, ty, id, GLSL, op.number, a)
+    } else {
+        inst3(mut out, op.number, ty, id, a)
     }
-    list.append(mut operands, args)
-    inst(
-        mut m.body,
-        if op.extended {
-            12
-        } else {
-            op.number
-        },
-        operands,
-    )
+}
+
+fn calc2(op: Operation, ty: u32, id: u32, a: u32, b: u32, mut out: Words) noalloc {
+    if op.extended {
+        inst6(mut out, 12, ty, id, GLSL, op.number, a, b)
+    } else {
+        inst4(mut out, op.number, ty, id, a, b)
+    }
+}
+
+fn calc3(op: Operation, ty: u32, id: u32, a: u32, b: u32, c: u32, mut out: Words) noalloc {
+    if op.extended {
+        inst7(mut out, 12, ty, id, GLSL, op.number, a, b, c)
+    } else {
+        inst5(mut out, op.number, ty, id, a, b, c)
+    }
 }

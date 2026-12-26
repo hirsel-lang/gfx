@@ -30,7 +30,7 @@ fn metal_attribute(port: Port, writing: bool) -> String {
     }
 }
 
-fn metal_signature(p: Program, mut out: String) {
+fn metal_signature(p: Program, r: Resources, mut out: String) {
     let mut inputs = string.new()
     let mut outputs = string.new()
     let mut params: List[String] = list.new()
@@ -53,7 +53,6 @@ fn metal_signature(p: Program, mut out: String) {
             _ => (),
         }
     }
-    let r = resources(p)
     let name = view p.name
     string.push(mut out, "#include <metal_stdlib>\nusing namespace metal;\n")
     if !string.is_empty(inputs) {
@@ -157,9 +156,9 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
     }
 }
 
-fn metal_source(p: Program) -> String {
+fn metal_source(p: Program, r: Resources) -> String {
     let mut out = string.new()
-    metal_signature(p, mut out)
+    metal_signature(p, r, mut out)
     let mut depth = 1u64
     for i in 0u64 .. list.len(p.nodes) {
         let n = p.nodes[i]
