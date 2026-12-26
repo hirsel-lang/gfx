@@ -1,3 +1,5 @@
+const TEXTURE_SLOTS: u64 = 4096
+
 type Buffer {
     handle: u64,
     memory: u64,
@@ -220,7 +222,7 @@ fn buffer(c: Context, id: u64, usage: u32, offset: u64, size: u64) -> Result[Buf
 
 fn synchronize(os: Service, mut c: Context) -> Result[(), Failure] waits {
     if !c.synced {
-        wait_idle(os, c)?
+        frame_simple(os, "vkDeviceWaitIdle", inline.as_list([c.device]), mut c.scratch)?
         c.synced = true
     }
     Ok(())
@@ -237,12 +239,49 @@ pub fn destroy_buffer(os: Service, mut c: Context, id: u32) -> Result[(), Failur
     Ok(())
 }
 
-fn write_mapped(os: Service, address: u64, src: Bytes) -> Result[(), Failure] waits {
-    if !list.is_empty(src) {
-        let mut p = Packet(data: clone(src), pointers: [])
-        let _ = call(os, "memcpy", [address, 0, list.len(src)], 2, mut p)?
+fn transfer(
+    os: Service,
+    mut w: PacketScratch,
+    address: u64,
+    read: bool,
+) -> Result[(), Failure] waits {
+    let n = list.len(w.packet.data)
+    if read {
+        let _ = frame_call(os, "memcpy", inline.as_list([0u64, address, n]), 1, mut w)?
+    } else {
+        let _ = frame_call(os, "memcpy", inline.as_list([address, 0u64, n]), 2, mut w)?
     }
     Ok(())
+}
+
+fn write_mapped(
+    os: Service,
+    mut w: PacketScratch,
+    address: u64,
+    src: Bytes,
+) -> Result[(), Failure] waits {
+    let mut at = 0u64
+    while at < list.len(src) {
+        let n = std.order.min(TRANSFER_BYTES, list.len(src) - at)
+        reset_block(mut w.packet, 0)
+        list.append(mut w.packet.data, list.slice(src, at, at + n))
+        transfer(os, mut w, address + at, false)?
+        at += n
+    }
+    Ok(())
+}
+
+fn mapped_range(
+    os: Service,
+    mut c: Context,
+    id: u32,
+    offset: u64,
+    size: u64,
+) -> Result[u64, Failure] waits {
+    let b = buffer(c, int.widen(id), 0, offset, size)?
+    let address = checked_range(b.mapped, b.size, offset, size)?
+    synchronize(os, mut c)?
+    Ok(address)
 }
 
 pub fn upload_u8(
@@ -252,9 +291,8 @@ pub fn upload_u8(
     offset: u64,
     src: Bytes,
 ) -> Result[(), Failure] waits {
-    let b = buffer(c, int.widen(id), 0, offset, list.len(src))?
-    synchronize(os, mut c)?
-    write_mapped(os, checked_range(b.mapped, b.size, offset, list.len(src))?, src)
+    let address = mapped_range(os, mut c, id, offset, list.len(src))?
+    write_mapped(os, mut c.scratch, address, src)
 }
 
 pub fn upload_u32(
@@ -264,11 +302,18 @@ pub fn upload_u32(
     offset: u64,
     src: List[u32],
 ) -> Result[(), Failure] waits {
-    let mut data: Bytes = list.with_capacity(4 * list.len(src))
-    for value in src {
-        list.put_word_le(mut data, value)
+    let address = mapped_range(os, mut c, id, offset, 4 * list.len(src))?
+    let mut at = 0u64
+    while at < list.len(src) {
+        let n = std.order.min(TRANSFER_BYTES / 4, list.len(src) - at)
+        reset_block(mut c.scratch.packet, 0)
+        for value in list.slice(src, at, at + n) {
+            list.put_word_le(mut c.scratch.packet.data, value)
+        }
+        transfer(os, mut c.scratch, address + 4 * at, false)?
+        at += n
     }
-    upload_u8(os, mut c, id, offset, data)
+    Ok(())
 }
 
 pub fn upload_f32(
@@ -278,11 +323,18 @@ pub fn upload_f32(
     offset: u64,
     src: List[f32],
 ) -> Result[(), Failure] waits {
-    let mut data: Bytes = list.with_capacity(4 * list.len(src))
-    for value in src {
-        list.put_word_le(mut data, float.to_bits32(value))
+    let address = mapped_range(os, mut c, id, offset, 4 * list.len(src))?
+    let mut at = 0u64
+    while at < list.len(src) {
+        let n = std.order.min(TRANSFER_BYTES / 4, list.len(src) - at)
+        reset_block(mut c.scratch.packet, 0)
+        for value in list.slice(src, at, at + n) {
+            list.put_word_le(mut c.scratch.packet.data, float.to_bits32(value))
+        }
+        transfer(os, mut c.scratch, address + 4 * at, false)?
+        at += n
     }
-    upload_u8(os, mut c, id, offset, data)
+    Ok(())
 }
 
 pub fn download_u8(
@@ -292,13 +344,14 @@ pub fn download_u8(
     offset: u64,
     mut dst: Bytes,
 ) -> Result[(), Failure] waits {
-    let b = buffer(c, int.widen(id), 0, offset, list.len(dst))?
-    synchronize(os, mut c)?
-    if !list.is_empty(dst) {
-        let mut p = block(list.len(dst))
-        let src = checked_range(b.mapped, b.size, offset, list.len(dst))?
-        let _ = call(os, "memcpy", [0, src, list.len(dst)], 1, mut p)?
-        list.copy_from_slice(mut dst, 0, p.data)
+    let address = mapped_range(os, mut c, id, offset, list.len(dst))?
+    let mut at = 0u64
+    while at < list.len(dst) {
+        let n = std.order.min(TRANSFER_BYTES, list.len(dst) - at)
+        reset_block(mut c.scratch.packet, n)
+        transfer(os, mut c.scratch, address + at, true)?
+        list.copy_from_slice(mut dst, at, c.scratch.packet.data)
+        at += n
     }
     Ok(())
 }
@@ -380,7 +433,7 @@ pub fn create_texture(os: Service, mut c: Context, desc: Bytes) -> Result[u32, F
     while slot < list.len(c.textures) && c.textures[slot].image != 0 {
         slot += 1
     }
-    if slot >= 4096 {
+    if slot >= TEXTURE_SLOTS {
         return Error(Unsupported)
     }
     let id: u32 = int.narrow(slot)
@@ -411,30 +464,30 @@ pub fn destroy_texture(os: Service, mut c: Context, id: u32) -> Result[(), Failu
     Ok(())
 }
 
-fn image_region(offset: u64, width: u32, height: u32) -> Packet {
-    let mut p = block(56)
+fn fill_region(mut p: Packet, offset: u64, width: u32, height: u32) {
+    reset_block(mut p, 56)
     wide(mut p, 0, offset)
-    words(mut p, 16, [1, 0, 0, 1])
-    words(mut p, 44, [width, height, 1])
-    p
+    words(mut p, 16, inline.as_list([1u32, 0u32, 0u32, 1u32]))
+    words(mut p, 44, inline.as_list([width, height, 1u32]))
 }
 
 fn stage_texture(
     os: Service,
-    c: Context,
+    mut c: Context,
     cmd: u64,
     t: Texture,
     staging: Buffer,
     src: Bytes,
 ) -> Result[(), Failure] waits {
-    write_mapped(os, staging.mapped, src)?
-    begin_command(os, cmd)?
-    image_barrier(os, cmd, t, 7)?
-    let mut copy_info = image_region(0, t.width, t.height)
+    write_mapped(os, mut c.scratch, staging.mapped, src)?
+    begin_command(os, cmd, mut c.scratch)?
+    image_barrier(os, mut c, cmd, t, 7)?
+    let mut copy_info = block(0)
+    fill_region(mut copy_info, 0, t.width, t.height)
     issue(os, "vkCmdCopyBufferToImage", [cmd, staging.handle, t.image, 7, 1, 0], 32, mut copy_info)?
     let mut dst = t
     dst.layout = 7
-    image_barrier(os, cmd, dst, 5)?
+    image_barrier(os, mut c, cmd, dst, 5)?
     simple(os, "vkEndCommandBuffer", [cmd])?
     let mut submit = submit_info(cmd, 0, 0)
     issue(os, "vkQueueSubmit", [c.queue, 1, 0, 0], 4, mut submit)?
@@ -467,7 +520,7 @@ pub fn upload_texture_u8(
     let result = match alloc_command(os, c) {
         Error(e) => Error(e),
         Ok(cmd) => {
-            let r = stage_texture(os, c, cmd, t, staging, src)
+            let r = stage_texture(os, mut c, cmd, t, staging, src)
             let mut handle = block(8)
             wide(mut handle, 0, cmd)
             let _ = issue(os, "vkFreeCommandBuffers", [c.device, c.pool, 1, 0], 8, mut handle)

@@ -32,7 +32,10 @@ pub opaque type Context {
     synced: bool,
     buffers: List[Buffer],
     textures: List[Texture],
-    pipelines: List[Pipeline]
+    pipelines: List[Pipeline],
+    scratch: PacketScratch,
+    polling: Cell[Option[PacketScratch]],
+    layouts: List[u32]
 }
 
 fn empty_context(width: u32, height: u32) -> Context {
@@ -69,6 +72,9 @@ fn empty_context(width: u32, height: u32) -> Context {
         buffers: [empty_buffer()],
         textures: [empty_texture()],
         pipelines: [empty_pipeline()],
+        scratch: packet_scratch(TRANSFER_BYTES),
+        polling: cell.new(Some(packet_scratch(1024))),
+        layouts: list.with_capacity(TEXTURE_SLOTS),
     )
 }
 
@@ -308,7 +314,12 @@ pub fn owner_id(c: Context) -> u64 {
 }
 
 pub fn wait_idle(os: Service, c: Context) -> Result[(), Failure] waits {
-    simple(os, "vkDeviceWaitIdle", [c.device])
+    let Some(take mut w) = cell.replace(c.polling, None) else {
+        return Error(Busy)
+    }
+    let outcome = frame_simple(os, "vkDeviceWaitIdle", inline.as_list([c.device]), mut w)
+    cell.set(c.polling, Some(take w))
+    outcome
 }
 
 pub fn destroy(os: Service, take c: Context) waits {

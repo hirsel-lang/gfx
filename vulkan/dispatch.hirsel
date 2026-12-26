@@ -101,11 +101,12 @@ fn dispatch(
     args: List[u64],
     mask: u64,
     mut p: Packet,
+    mut result: List[u64],
 ) -> Result[u64, Failure] waits {
     match os {
         Virtual(invoke, _) => invoke(name, args, mask, mut p),
         Live(s) => {
-            let mut result: List[u64] = [0]
+            result[0] = 0
             let status = live_call(s, plan.code, plan.family, args, mask, mut p, mut result)
             transport(name, status, result)
         },

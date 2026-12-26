@@ -419,7 +419,8 @@ type Backend = Vk(VkState) | Closed
 pub opaque resource type Context grant bytes 65536 {
     backend: Backend,
     owner_id: Unique,
-    upload_frame: Option[u64]
+    upload_frame: Option[u64],
+    destinations: List[Destination]
 } drop(c) {
     shutdown(replace(mut c.backend, Closed))
 }
@@ -439,11 +440,8 @@ pub opaque resource type Buffer {
     owner_id: Unique,
     id: u32,
     size_bytes: u64,
-    frame_slot: Option[u64],
     usage: u32,
-    alive: Cell[bool]
-} drop(b) {
-    cell.set(b.alive, false)
+    destination: Option[BufferDestination]
 }
 
 pub opaque resource type Texture {
@@ -654,9 +652,14 @@ pub fn create(
         Linux => open_vulkan(vulkan.open_service(f) ?=> map_failure, width, height, flags, title)?,
         _ => return Error(unsupported()),
     }
-    match Context(backend: take backend, owner_id: unique.new(), upload_frame: None) {
+    match Context(
+        backend: take backend,
+        owner_id: unique.new(),
+        upload_frame: None,
+        destinations: [],
+    ) {
         Ok(take ctx) => Ok(take ctx),
-        Error((_, (take state, _, _))) => {
+        Error((_, (take state, _, _, _))) => {
             shutdown(take state)
             Error(error_for_code(ERR_OOM))
         },
@@ -1050,7 +1053,11 @@ fn make_buffer(
         Vk(mut v) => vulkan.create_buffer(v.os, mut v.gpu, size_bytes, usage) ?=> map_failure,
         Closed => return Error(invalid()),
     }
-    match Buffer(owner_id: ctx.owner_id, id, size_bytes, frame_slot, usage, alive: cell.new(true)) {
+    let destination: Option[BufferDestination] = match frame_slot {
+        None => None,
+        Some(slot) => Some(register_destination(mut ctx, slot)),
+    }
+    match Buffer(owner_id: ctx.owner_id, id, size_bytes, usage, destination: take destination) {
         Ok(take b) => Ok(take b),
         Error(_) => Error(error_for_code(ERR_OOM)),
     }
@@ -1187,9 +1194,45 @@ pub const MAX_SCATTER_SPANS: u64 = 64
 
 pub type ScatterSource = SourceA | SourceB | SourceC | SourceU32
 
+type Destination {
+    generation: Unique,
+    live: Rc[()]
+}
+
+type DestinationKey {
+    index: u64,
+    generation: Unique,
+    slot: u64
+}
+
+type BufferDestination {
+    key: DestinationKey,
+    live: Rc[()]
+}
+
+fn expired(mut destination: Destination) -> bool {
+    option.is_some(rc.with_unique(mut destination.live, scoped fn(mut _: ()) {}))
+}
+
+fn register_destination(mut ctx: Context, slot: u64) -> BufferDestination {
+    let mut index = 0u64
+    while index < list.len(ctx.destinations) && !expired(mut ctx.destinations[index]) {
+        index += 1
+    }
+    let generation = unique.new()
+    let live = rc.new(())
+    let entry = Destination(generation, live: rc.share(live))
+    if index == list.len(ctx.destinations) {
+        list.push(mut ctx.destinations, take entry)
+    } else {
+        ctx.destinations[index] = take entry
+    }
+    BufferDestination(key: DestinationKey(index, generation, slot), live: take live)
+}
+
 type Span {
     id: u32,
-    slot: u64,
+    key: DestinationKey,
     off: u64,
     space: u64,
     source: ScatterSource,
@@ -1246,10 +1289,11 @@ pub fn scatter_span(
     first: u64,
     count: u64,
 ) -> Result[(), GfxError] {
-    if scatter.frame == None
-        || dst.owner_id != scatter.owner_id
-        || dst.frame_slot == None
-        || dst_off > dst.size_bytes {
+    let Some(destination) = dst.destination else {
+        scatter.frame = None
+        return Error(invalid())
+    }
+    if scatter.frame == None || dst.owner_id != scatter.owner_id || dst_off > dst.size_bytes {
         scatter.frame = None
         return Error(invalid())
     }
@@ -1264,7 +1308,7 @@ pub fn scatter_span(
         mut scatter.spans,
         Span(
             id: dst.id,
-            slot: option.unwrap(dst.frame_slot),
+            key: destination.key,
             off: dst_off,
             space: dst.size_bytes - dst_off,
             source,
@@ -1296,7 +1340,10 @@ pub fn upload_scatter(
             SourceC => (list.len(c), 1u64),
             SourceU32 => (list.len(words), 4u64),
         }
-        if s.slot != (frame - 1) % FRAME_SLOTS
+        if s.key.slot != (frame - 1) % FRAME_SLOTS
+            || s.key.index >= list.len(ctx.destinations)
+            || ctx.destinations[s.key.index].generation != s.key.generation
+            || expired(mut ctx.destinations[s.key.index])
             || s.first > n
             || s.count > n - s.first
             || s.count > s.space / width {

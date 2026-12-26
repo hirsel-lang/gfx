@@ -220,12 +220,12 @@ fn rendering_packet(p: Packet) -> bool {
         return false
     }
     if color == 0 {
-        return u64_at(b, 48) == 0 && links(p, [(56, 144)])
+        return u64_at(b, 48) == 0 && links(p, inline.as_list([(56u64, 144u64)]))
     }
     if depth == 0 {
-        return links(p, [(48, 72)])
+        return links(p, inline.as_list([(48u64, 72u64)]))
     }
-    links(p, [(48, 72), (56, 144)])
+    links(p, inline.as_list([(48u64, 72u64), (56u64, 144u64)]))
 }
 
 fn dependency(p: Packet) -> bool {
@@ -238,14 +238,47 @@ fn dependency(p: Packet) -> bool {
             && u32_at(b, 48) == 0
             && u64_at(b, 56) == 0
             && header(b, 64, 1000314000)
-            && links(p, [(24, 64)])
+            && links(p, inline.as_list([(24u64, 64u64)]))
     }
     list.len(b) == 160
         && u32_at(b, 20) == 0
         && u64_at(b, 24) == 0
         && u32_at(b, 48) == 1
         && header(b, 64, 1000314002)
-        && links(p, [(56, 64)])
+        && links(p, inline.as_list([(56u64, 64u64)]))
+}
+
+fn submit_packet(p: Packet) -> bool {
+    let b = view p.data
+    if list.len(b) != 104 || u64_at(b, 0) != 4 || u64_at(b, 8) != 0 || u64_at(b, 40) != 1 {
+        return false
+    }
+    if u64_at(b, 80) == 0 {
+        return links(p, inline.as_list([(48u64, 72u64)]))
+            && u64_at(b, 16) == 0
+            && u64_at(b, 24) == 0
+            && u64_at(b, 32) == 0
+            && u64_at(b, 56) == 0
+            && u64_at(b, 64) == 0
+            && u64_at(b, 88) == 0
+            && u64_at(b, 96) == 0
+    }
+    links(p, inline.as_list([(48u64, 72u64), (24u64, 80u64), (32u64, 88u64), (64u64, 96u64)]))
+        && u64_at(b, 16) == 1
+        && u64_at(b, 56) == 1
+        && u64_at(b, 88) == 0x10000
+}
+
+fn present_packet(p: Packet) -> bool {
+    let b = view p.data
+    list.len(b) == 88
+        && u64_at(b, 0) == 1000001001
+        && u64_at(b, 8) == 0
+        && u64_at(b, 16) == 1
+        && u64_at(b, 32) == 1
+        && u64_at(b, 56) == 0
+        && u32_at(b, 84) == 0
+        && links(p, inline.as_list([(24u64, 64u64), (40u64, 72u64), (48u64, 80u64)]))
 }
 
 fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
@@ -359,10 +392,8 @@ fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
             && a[3] % 4 == 0
             && a[4] % 4 == 0
             && a[3] + a[4] <= 128,
-        "vkQueueSubmit" => n == 104
-            && canonical(p, submit_info(u64_at(b, 72), u64_at(b, 80), u64_at(b, 96)), 0),
-        "vkQueuePresentKHR" => n == 88
-            && canonical(p, present_info(u64_at(b, 72), arg(b, 80), u64_at(b, 64)), 0),
+        "vkQueueSubmit" => submit_packet(p),
+        "vkQueuePresentKHR" => present_packet(p),
         "memcpy" => a[2] == n
             && n != 0
             && (list.is_empty(p.pointers) || canonical(p, protocol_tables(), 0))

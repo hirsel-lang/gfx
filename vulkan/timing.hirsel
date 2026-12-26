@@ -80,23 +80,29 @@ fn unpack_queries(id: u64, marks: u64, data: Bytes) -> Timestamps {
     times
 }
 
-fn read_queries(os: Service, c: Context, slot: u64) -> Result[Timestamps, Failure] waits {
-    let f = c.frames[slot]
-    if c.queries == 0 || f.marks == 0 {
+fn read_queries(
+    os: Service,
+    device: u64,
+    queries: u64,
+    f: Frame,
+    slot: u64,
+    mut w: PacketScratch,
+) -> Result[Timestamps, Failure] waits {
+    if queries == 0 || f.marks == 0 {
         return Ok(no_timestamps(f.submitted, f.marks))
     }
-    let mut data = block(1024)
-    let rc = call(
+    reset_block(mut w.packet, 1024)
+    let rc = frame_call(
         os,
         "vkGetQueryPoolResults",
-        [c.device, c.queries, slot * 64, 64, 1024, 0, 16, 5],
+        inline.as_list([device, queries, slot * 64, 64u64, 1024u64, 0u64, 16u64, 5u64]),
         32,
-        mut data,
+        mut w,
     )?
     if rc != 1 {
         check("vkGetQueryPoolResults", rc)?
     }
-    Ok(unpack_queries(f.submitted, f.marks, data.data))
+    Ok(unpack_queries(f.submitted, f.marks, w.packet.data))
 }
 
 pub fn duration(a: Adapter, sample: Timestamps, frame_id: u64, first: u32, last: u32) -> Duration {
@@ -146,11 +152,30 @@ pub fn gpu_time(
     if f.submitted != frame_id {
         return Ok(duration(c.adapter, f.retired, frame_id, first, last))
     }
-    let mut p = block(0)
-    let status = call(os, "vkGetFenceStatus", [c.device, f.fence], 0, mut p)?
+    let Some(take mut w) = cell.replace(c.polling, None) else {
+        return Error(Busy)
+    }
+    let outcome = poll_time(os, c, slot, frame_id, first, last, mut w)
+    cell.set(c.polling, Some(take w))
+    outcome
+}
+
+fn poll_time(
+    os: Service,
+    c: Context,
+    slot: u64,
+    frame_id: u64,
+    first: u32,
+    last: u32,
+    mut w: PacketScratch,
+) -> Result[Duration, Failure] waits {
+    let f = c.frames[slot]
+    reset_block(mut w.packet, 0)
+    let status = frame_call(os, "vkGetFenceStatus", inline.as_list([c.device, f.fence]), 0, mut w)?
     if status == 1 {
         return Ok(NotReady)
     }
     check("vkGetFenceStatus", status)?
-    Ok(duration(c.adapter, read_queries(os, c, slot)?, frame_id, first, last))
+    let sample = read_queries(os, c.device, c.queries, f, slot, mut w)?
+    Ok(duration(c.adapter, sample, frame_id, first, last))
 }

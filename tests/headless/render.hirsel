@@ -469,6 +469,16 @@ fn scatter_boundaries(f: Foreign[gpu.Gfx], mut ctx: gpu.Context) -> Result[(), g
         gpu.download_u8(mut ctx, dst, 0, mut got)?
         assert(list.compare_bytes(got, seed) == Equal)
     }
+    gpu.begin_scatter(ctx, mut writes)?
+    gpu.scatter_span(mut writes, dst, 0, gpu.SourceA, 1, 4)?
+    dropped_destination(mut ctx, mut writes)?
+    let replacement = gpu.create_scatter_buffer(mut ctx, 12, gpu.USAGE_READBACK, 0)?
+    gpu.upload_u8(mut ctx, replacement, 0, seed)?
+    refused(gpu.upload_scatter(mut ctx, mut writes, src, empty, empty, words), gpu.ERR_INVALID_ARG)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    assert(list.compare_bytes(got, seed) == Equal)
+    gpu.download_u8(mut ctx, replacement, 0, mut got)?
+    assert(list.compare_bytes(got, seed) == Equal)
     gpu.download_u8(mut ctx, next, 0, mut got)?
     assert(list.compare_bytes(got, seed) == Equal)
     gpu.begin_scatter(ctx, mut writes)?
@@ -588,6 +598,68 @@ fn scatter_frames(
     Ok(())
 }
 
+fn reuse_packets(
+    mut ctx: gpu.Context,
+    camera: gpu.Buffer,
+    target: gpu.Texture,
+    output: gpu.Buffer,
+    mut enc: gpu.cmd.Encoder,
+) -> Result[(), gpu.GfxError] waits {
+    for frame in 0u64 .. 3 {
+        let Ready(t) = gpu.frame_begin(mut ctx)? else {
+            fail("missing frame")
+        }
+        gpu.cmd.reset(mut enc)
+        gpu.cmd.timestamp(mut enc, 0)
+        gpu.cmd.begin_render(
+            mut enc,
+            gpu.texture_id(target),
+            gpu.TEX_ID_NONE,
+            gpu.TEX_ID_NONE,
+            gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            0.0,
+            1,
+            1,
+        )
+        gpu.cmd.end_render(mut enc)
+        gpu.cmd.timestamp(mut enc, 63)
+        gpu.cmd.copy_texture_to_buffer(
+            mut enc,
+            gpu.texture_id(target),
+            gpu.buffer_id(output),
+            0,
+            0,
+            1,
+            1,
+        )
+        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(camera), gpu.buffer_id(output), 0, 4, 4)
+        let valid = list.len(enc.buf)
+        gpu.cmd.timestamp(mut enc, 63)
+        refused(gpu.frame_encode(mut ctx, enc.buf), gpu.ERR_INVALID_ARG)
+        list.truncate(mut enc.buf, valid)
+        gpu.frame_encode(mut ctx, enc.buf)?
+        gpu.frame_latch_and_submit(
+            mut ctx,
+            camera,
+            0,
+            inline.as_list([(float.from_int(frame + 1) : f32)]),
+        )?
+        let _ = gpu.gpu_time(mut ctx, t.frame_id, 0, 63)?
+        if frame == 2 {
+            match gpu.gpu_time(mut ctx, t.frame_id - 2, 0, 63)? {
+                gpu.Nanoseconds(ns) => assert(float.ge(ns, 0.0)),
+                gpu.Unsupported => (),
+                _ => fail("missing retired timestamps"),
+            }
+        }
+    }
+    Ok(())
+}
+
 @test
 fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", list.new())?
@@ -620,6 +692,31 @@ fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
         assert(list.compare_bytes(direct, actual) == Equal)
         assert(actual[CARDS + 1000 * 64] == int.narrow(0x5a + slot))
     }
+    let target = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 1,
+            height: 1,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_RT | gpu.TEX_TRANSFER_SRC,
+            sample_count: 1,
+        ),
+    )?
+    let camera = gpu.create_buffer(mut ctx, 4, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
+    let output = gpu.create_buffer(mut ctx, 8, gpu.USAGE_READBACK)?
+    let packets = bound bytes 0 {
+        reuse_packets(mut ctx, camera, target, output, mut enc)
+    }
+    match take packets {
+        Ok(take rendered) => rendered?,
+        Error(_) => fail("render or query path allocated"),
+    }
+    let mut result = filled(8, 0)
+    gpu.download_u8(mut ctx, output, 0, mut result)?
+    assert((list.word_le(result, 0) : u32) == 0xffff00ff)
+    assert((list.word_le(result, 4) : u32) == float.to_bits32(3.0))
     assert_no_validation_errors(ctx)
     Ok(())
 }

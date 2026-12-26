@@ -16,11 +16,11 @@ fn alloc_command(os: Service, c: Context) -> Result[u64, Failure] waits {
     Ok(u64_at(p.data, 32))
 }
 
-fn begin_command(os: Service, cmd: u64) -> Result[(), Failure] waits {
-    let mut p = block(32)
-    word(mut p, 0, 42)
-    word(mut p, 16, 1)
-    issue(os, "vkBeginCommandBuffer", [cmd, 0], 2, mut p)
+fn begin_command(os: Service, cmd: u64, mut w: PacketScratch) -> Result[(), Failure] waits {
+    reset_block(mut w.packet, 32)
+    word(mut w.packet, 0, 42)
+    word(mut w.packet, 16, 1)
+    frame_issue(os, "vkBeginCommandBuffer", inline.as_list([cmd, 0u64]), 2, mut w)
 }
 
 fn semaphore(os: Service, dev: u64) -> Result[u64, Failure] waits {
@@ -249,29 +249,35 @@ pub fn frame_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64
         0xffffffffffffffff
     }
     let slot = c.serial % 2
-    let mut fence = block(8)
-    wide(mut fence, 0, c.frames[slot].fence)
-    issue(os, "vkWaitForFences", [c.device, 1, 0, 1, timeout], 4, mut fence)?
+    reset_block(mut c.scratch.packet, 8)
+    wide(mut c.scratch.packet, 0, c.frames[slot].fence)
+    frame_issue(
+        os,
+        "vkWaitForFences",
+        inline.as_list([c.device, 1u64, 0u64, 1u64, timeout]),
+        4,
+        mut c.scratch,
+    )?
     if c.frames[slot].submitted != 0 {
-        let retired = read_queries(os, c, slot)?
+        let retired = read_queries(os, c.device, c.queries, c.frames[slot], slot, mut c.scratch)?
         c.frames[slot].retired = retired
         c.frames[slot].submitted = 0
     }
     if c.chain != 0 {
-        let mut index = block(4)
-        let rc = call(
+        reset_block(mut c.scratch.packet, 4)
+        let rc = frame_call(
             os,
             "vkAcquireNextImageKHR",
-            [c.device, c.chain, timeout, c.frames[slot].acquire, 0, 0],
+            inline.as_list([c.device, c.chain, timeout, c.frames[slot].acquire, 0u64, 0u64]),
             32,
-            mut index,
+            mut c.scratch,
         )?
         if rc == 1000001003 {
             c.resize = true
         } else {
             check("vkAcquireNextImageKHR", rc)?
         }
-        c.image = arg(index.data, 0)
+        c.image = arg(c.scratch.packet.data, 0)
         if c.image >= list.len(c.images) {
             return Error(Invalid)
         }
@@ -281,7 +287,13 @@ pub fn frame_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64
 }
 
 fn submit_info(cmd: u64, wait: u64, signal: u64) -> Packet {
-    let mut p = block(104)
+    let mut p = block(0)
+    fill_submit_info(mut p, cmd, wait, signal)
+    p
+}
+
+fn fill_submit_info(mut p: Packet, cmd: u64, wait: u64, signal: u64) {
+    reset_block(mut p, 104)
     word(mut p, 0, 4)
     word(mut p, 40, 1)
     ptr(mut p, 48, 72)
@@ -296,11 +308,16 @@ fn submit_info(cmd: u64, wait: u64, signal: u64) -> Packet {
         ptr(mut p, 64, 96)
         wide(mut p, 96, signal)
     }
-    p
 }
 
 fn present_info(chain: u64, image: u64, ready: u64) -> Packet {
-    let mut p = block(88)
+    let mut p = block(0)
+    fill_present_info(mut p, chain, image, ready)
+    p
+}
+
+fn fill_present_info(mut p: Packet, chain: u64, image: u64, ready: u64) {
+    reset_block(mut p, 88)
     word(mut p, 0, 1000001001)
     word(mut p, 16, 1)
     ptr(mut p, 24, 64)
@@ -310,7 +327,6 @@ fn present_info(chain: u64, image: u64, ready: u64) -> Packet {
     wide(mut p, 64, ready)
     wide(mut p, 72, chain)
     word(mut p, 80, int.narrow(image))
-    p
 }
 
 pub fn frame_latch_and_submit(
@@ -332,11 +348,17 @@ pub fn frame_latch_and_submit(
     } else {
         c.present[c.image]
     }
-    let mut submit = submit_info(f.cmd, f.acquire, ready)
-    let mut fence = block(8)
-    wide(mut fence, 0, f.fence)
-    issue(os, "vkResetFences", [c.device, 1, 0], 4, mut fence)?
-    issue(os, "vkQueueSubmit", [c.queue, 1, 0, f.fence], 4, mut submit)?
+    reset_block(mut c.scratch.packet, 8)
+    wide(mut c.scratch.packet, 0, f.fence)
+    frame_issue(os, "vkResetFences", inline.as_list([c.device, 1u64, 0u64]), 4, mut c.scratch)?
+    fill_submit_info(mut c.scratch.packet, f.cmd, f.acquire, ready)
+    frame_issue(
+        os,
+        "vkQueueSubmit",
+        inline.as_list([c.queue, 1u64, 0u64, f.fence]),
+        4,
+        mut c.scratch,
+    )?
     c.phase = 0
     c.synced = false
     let slot = c.serial % 2
@@ -344,8 +366,14 @@ pub fn frame_latch_and_submit(
     c.frames[slot].submitted = c.serial
     c.frames[slot].marks = c.encoded_marks
     if c.chain != 0 {
-        let mut info = present_info(c.chain, c.image, ready)
-        let rc = call(os, "vkQueuePresentKHR", [c.queue, 0], 2, mut info)?
+        fill_present_info(mut c.scratch.packet, c.chain, c.image, ready)
+        let rc = frame_call(
+            os,
+            "vkQueuePresentKHR",
+            inline.as_list([c.queue, 0u64]),
+            2,
+            mut c.scratch,
+        )?
         present_result(mut c, rc)?
     }
     Ok(())

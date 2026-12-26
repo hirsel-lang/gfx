@@ -26,6 +26,28 @@ fn block(size: u64) -> Packet {
     Packet(data: take b, pointers: [])
 }
 
+const TRANSFER_BYTES: u64 = 65536
+
+type PacketScratch {
+    packet: Packet,
+    saved: List[(u64, u64)],
+    result: List[u64]
+}
+
+fn packet_scratch(size: u64) -> PacketScratch {
+    PacketScratch(
+        packet: Packet(data: list.with_capacity_aligned(size, 8), pointers: list.with_capacity(4)),
+        saved: list.with_capacity(4),
+        result: [0],
+    )
+}
+
+fn reset_block(mut p: Packet, size: u64) {
+    list.clear(mut p.data)
+    list.clear(mut p.pointers)
+    list.fill(mut p.data, size, 0)
+}
+
 fn word(mut p: Packet, at: u64, value: u32) {
     list.set_word_le(mut p.data, at, value)
 }
@@ -71,13 +93,57 @@ fn call(
     mask: u64,
     mut p: Packet,
 ) -> Result[u64, Failure] waits {
+    let mut result: List[u64] = [0]
+    let mut saved: List[(u64, u64)] = []
+    invoke_packet(os, name, args, mask, mut p, mut saved, mut result)
+}
+
+fn frame_call(
+    os: Service,
+    name: String,
+    args: List[u64],
+    mask: u64,
+    mut w: PacketScratch,
+) -> Result[u64, Failure] waits {
+    invoke_packet(os, name, args, mask, mut w.packet, mut w.saved, mut w.result)
+}
+
+fn frame_issue(
+    os: Service,
+    name: String,
+    args: List[u64],
+    mask: u64,
+    mut w: PacketScratch,
+) -> Result[(), Failure] waits {
+    check(name, frame_call(os, name, args, mask, mut w)?)
+}
+
+fn frame_simple(
+    os: Service,
+    name: String,
+    args: List[u64],
+    mut w: PacketScratch,
+) -> Result[(), Failure] waits {
+    reset_block(mut w.packet, 0)
+    frame_issue(os, name, args, 0, mut w)
+}
+
+fn invoke_packet(
+    os: Service,
+    name: String,
+    args: List[u64],
+    mask: u64,
+    mut p: Packet,
+    mut saved: List[(u64, u64)],
+    mut out: List[u64],
+) -> Result[u64, Failure] waits {
     let plan = project(name, args, mask, p)?
     let capacity = list.len(p.data)
-    let mut saved: List[(u64, u64)] = list.with_capacity(list.len(p.pointers))
+    list.clear(mut saved)
     for at in p.pointers {
         list.push(mut saved, (at, u64_at(p.data, at)))
     }
-    let outcome = dispatch(os, plan, name, args, mask, mut p)
+    let outcome = dispatch(os, plan, name, args, mask, mut p, mut out)
     if list.len(p.data) != capacity {
         return Error(Invalid)
     }
