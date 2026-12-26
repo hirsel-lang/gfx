@@ -72,6 +72,7 @@ fn valid_math(n: Node) -> bool {
     let fp = a.kind == Float
     let integer = a.kind == Uint || a.kind == Sint
     match n.code {
+        Invalid => false,
         One(op) => match op {
             Not => a.kind == Truth,
             Any | All => a.kind == Truth && a.lanes > 1,
@@ -130,6 +131,7 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
             | End
             | BeginLoop
             | BreakIf
+            | ContinueIf
             | LocalVar
             | LocalSet
             | SharedVar
@@ -272,7 +274,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                     ),
                 )
             },
-            BreakIf => {
+            BreakIf | ContinueIf => {
                 if a != B {
                     return Error(bad)
                 }
@@ -283,7 +285,9 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                 if enclosing == 0 {
                     return Error(control)
                 }
-                scopes[enclosing - 1].has_exit = true
+                if n.code == BreakIf {
+                    scopes[enclosing - 1].has_exit = true
+                }
             },
             Otherwise => {
                 if depth == 0 || scopes[depth - 1].alternate || scopes[depth - 1].looping {

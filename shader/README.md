@@ -28,11 +28,13 @@ For in-memory use, `let asset = shader.embed(textured())` freezes the same data 
 * Vulkan set 0 binds 4096 storage buffers at 0, 4096 sampled float textures at 1 and 32 samplers at 2. Metal uses the same arrays in that order at buffer 1 and push data at buffer 0. Indices may vary per invocation.
 * Use `shader.link(vertex, fragment)` to check the interface. Vertex shaders emit `Position`, fragments emit `Color`. `Smooth(n)` and `Flat(n)` share locations 0 through 15. Use flat interpolation for integers. Declare each port once at top level. `VertexId` and `InstanceId` include the draw base.
 * Values are local to the program that created them. Use equal shapes for arithmetic, `splat` for scalar broadcast and `scale` for vector times scalar. `Choose` selects already evaluated operands. Use `begin_if`, optional `otherwise` and `end` to guard memory operations. Validation errors identify the one-based instruction, or zero for the stage as a whole.
+* `read_vector` reads consecutive 32-bit words. `read_mat4` reads four float4 columns. Feed these and a float4 into `transform`. For short tables such as a palette, `lookup` selects an already evaluated value and clamps the unsigned index to the last element.
+* `sample` uses implicit derivatives in a fragment stage. `sample_lod` accepts a float level and `fetch` reads a texel by int2 coordinate and unsigned mip. Keep derivative operations in uniform control flow where their values matter. The validator checks stages, types and lexical scope, without proving uniformity or runtime address bounds.
 
 ## Compute and control flow
 
 * `Compute(x: 64, y: 1, z: 1)` matches the gfx Metal dispatch size. SPIR-V records the local size in the entry execution mode. Metal dispatch dimensions come from the host. Read `GridId` as `shader.U3` and `LocalIndex` as `shader.U`.
-* Use `local` with an initial value and `get` and `set` to carry values across branches and loop iterations. `begin_loop` repeats through `end`. Include a `break_if` for the innermost loop. A value defined in a branch or loop expires at its end.
+* Use `local` with an initial value and `get` and `set` to carry values across branches and loop iterations. `begin_loop` repeats through `end`. Include a `break_if` for the innermost loop. `continue_if` jumps to its next iteration. A value defined in a branch or loop expires at its end.
 * `shared_word` allocates an uninitialized atomic uint. Initialize it with `shared_store` from a designated invocation, then call `group_barrier` at entry scope before other invocations read it. The barrier synchronizes workgroup memory. `shared_add` and storage-buffer `atomic_add` are relaxed and return the previous value.
 
 ## Backend law
@@ -44,10 +46,12 @@ set -eo pipefail
 out=$(mktemp -d)
 hirsel test . --all --exact hirsel.ai/gfx/shader@1/laws/shader_contract --grant Stdout --test-outputs "$out"
 while read -r entry words metal; do
-    printf %s "$words" | base64 -d > "$out/$entry.spv"
-    printf %s "$metal" | base64 -d > "$out/$entry.metal"
+    printf %s "$words" | base64 -d | gzip -dc > "$out/$entry.spv"
+    printf %s "$metal" | base64 -d | gzip -dc > "$out/$entry.metal"
     spirv-val --target-env vulkan1.3 "$out/$entry.spv"
 done < "$out/hirsel.ai/gfx/shader@1/laws/shader_contract.stdout"
 ```
 
 On Apple hardware, pass each emitted source to `MTLDevice.makeLibrary(source:options:)` and look up its entry by name. Pair `vs_ui` with `fs_ui_srgb` on a BGRA8 sRGB target. The [compute example](cull_law.hirsel) compacts 48-byte block descriptors into 32-byte visible blocks and updates indirect draw arguments. It uses six frustum planes, face culling, a workgroup prefix allocation and a global atomic reservation.
+
+The [graphics examples](graphics_law.hirsel) also cover a full-screen triangle and display grade, a water vertex transform, a depth fragment and a filtered atlas fragment. The last combines a shadow texel read with a bit-mask loop and explicit-LOD distance-field sampling. It exercises shader operations in isolation from the full material and lighting passes.

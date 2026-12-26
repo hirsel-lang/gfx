@@ -185,6 +185,7 @@ fn metal_source(p: Program) -> String {
                 depth += 1
             },
             BreakIf => string.push(mut out, "if (v\(a)) break;\n"),
+            ContinueIf => string.push(mut out, "if (v\(a)) continue;\n"),
             BeginIf => {
                 string.push(mut out, "if (v\(a)) {\n");
                 depth += 1

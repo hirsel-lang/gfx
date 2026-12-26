@@ -136,6 +136,12 @@ fn ui_fragment() -> P {
     take p
 }
 
+fn artifact(mut row: String, data: Bytes) {
+    let mut gzip: Bytes = list.new()
+    std.flate.encode(mut gzip, Gzip, data, option.unwrap(std.flate.checked_level(1)))
+    string.push_base64(mut row, gzip)
+}
+
 fn report(p: P, out: Stdout) -> Result[(), WriteError] waits {
     let c = result.unwrap(shader.compile(p))
     let embedded = shader.embed(p)
@@ -143,9 +149,9 @@ fn report(p: P, out: Stdout) -> Result[(), WriteError] waits {
     assert(string.as_bytes(c.entry) == bytebuf.as_bytes(embedded.entry))
     assert(c.metal == embedded.metal)
     let mut row = "\(c.entry) "
-    string.push_base64(mut row, bytebuf.as_bytes(embedded.spirv))
+    artifact(mut row, bytebuf.as_bytes(embedded.spirv))
     string.push(mut row, " ")
-    string.push_base64(mut row, string.as_bytes(c.metal))
+    artifact(mut row, string.as_bytes(c.metal))
     stdout.write_line(out, row)
 }
 
@@ -171,6 +177,17 @@ fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
     assert(!result.is_ok(shader.hirsel_source(vertex, "ui vs")))
     assert(source == result.unwrap(shader.hirsel_source(vertex, "ui_vs")))
     report(cull(), out)?
+    let screen = fullscreen()
+    let grade = post()
+    result.unwrap(shader.link(screen, grade))
+    report(screen, out)?
+    report(grade, out)?
+    let water = water_vertex()
+    let atlas = filtered()
+    result.unwrap(shader.link(water, atlas))
+    report(water, out)?
+    report(atlas, out)?
+    report(depth(), out)?
     reject_control()
     for width in 1u32 .. 5u32 {
         let mut p = shader.program("invalid", Fragment, 0)

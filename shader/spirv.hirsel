@@ -287,6 +287,7 @@ fn lower(n: Node, id: u32, mut m: Module) {
     let ty = tid(n.ty)
     let kind = n.args[0].ty.kind
     match n.code {
+        Invalid => fail("invalid instruction"),
         Literal(word) => inst(mut m.globals, 43, [ty, id, word]),
         Input(port) => {
             let ptr = port_variable(port, n.ty, false, mut m)
@@ -359,12 +360,17 @@ fn lower(n: Node, id: u32, mut m: Module) {
             branch_to(mut m, body, body)
             list.push(mut m.branches, Branch(merge, other, header))
         },
-        BreakIf => {
+        BreakIf | ContinueIf => {
             let mut k = list.len(m.branches)
             while m.branches[k - 1].header == 0 {
                 k -= 1
             }
-            let target = m.branches[k - 1].merge
+            let loop_branch = m.branches[k - 1]
+            let target = if n.code == BreakIf {
+                loop_branch.merge
+            } else {
+                loop_branch.other
+            }
             let next = fresh(mut m)
             inst(mut m.body, 247, [next, 0])
             inst(mut m.body, 250, [a, target, next])

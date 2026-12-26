@@ -1,0 +1,197 @@
+//! Fullscreen grading, column-major camera transforms, depth and filtered atlas passes.
+
+fn f(x: f32, mut p: P) -> V {
+    shader.real(x, mut p)
+}
+
+fn add(a: V, b: V, mut p: P) -> V {
+    shader.binary(Add, a, b, mut p)
+}
+
+fn sub(a: V, b: V, mut p: P) -> V {
+    shader.binary(Sub, a, b, mut p)
+}
+
+fn mul(a: V, b: V, mut p: P) -> V {
+    shader.binary(Mul, a, b, mut p)
+}
+
+fn times(a: V, x: f32, mut p: P) -> V {
+    shader.scale(a, f(x, mut p), mut p)
+}
+
+fn rgb(r: f32, g: f32, b: f32, mut p: P) -> V {
+    shader.vec3(f(r, mut p), f(g, mut p), f(b, mut p), mut p)
+}
+
+fn pushed_float(i: u32, mut p: P) -> V {
+    shader.bits(Float, shader.push(i, mut p), mut p)
+}
+
+fn fullscreen() -> P {
+    let mut p = shader.program("vs_post", Vertex, 0)
+    let id = shader.input(VertexId, shader.U, mut p)
+    let three = f(3.0, mut p)
+    let minus_one = f(-1.0, mut p)
+    let right = shader.binary(Eq, id, shader.uint(1, mut p), mut p)
+    let top = shader.binary(Eq, id, shader.uint(2, mut p), mut p)
+    let x = shader.ternary(Choose, right, three, minus_one, mut p)
+    let y = shader.ternary(Choose, top, three, minus_one, mut p)
+    let half = f(0.5, mut p)
+    let u = add(half, mul(half, x, mut p), mut p)
+    let v = sub(half, mul(half, y, mut p), mut p)
+    shader.output(Position, shader.vec4(x, y, f(0.0, mut p), f(1.0, mut p), mut p), mut p)
+    shader.output(Smooth(0), shader.vec2(u, v, mut p), mut p)
+    take p
+}
+
+fn post() -> P {
+    let mut p = shader.program("fs_post", Fragment, 8)
+    let uv = shader.input(Smooth(0), shader.F2, mut p)
+    let texture = shader.push(2, mut p)
+    let sampler = shader.push(6, mut p)
+    let scene = shader.xyz(shader.sample(texture, sampler, uv, mut p), mut p)
+    let gamma = shader.splat(pushed_float(7, mut p), 3, mut p)
+    let display = shader.binary(Pow, shader.srgb_encode(scene, mut p), gamma, mut p)
+    let c = shader.srgb_decode(display, mut p)
+    let result_color = shader.local(c, mut p)
+    let strength = pushed_float(3, mut p)
+    let pulse = pushed_float(4, mut p)
+    let luma = shader.binary(Dot, c, rgb(0.2126, 0.7152, 0.0722, mut p), mut p)
+    let gray = shader.splat(luma, 3, mut p)
+    let delta = sub(uv, shader.splat(f(0.5, mut p), 2, mut p), mut p)
+    let d = times(delta, 2.0, mut p)
+    let r = shader.unary(Length, d, mut p)
+    let one = f(1.0, mut p)
+    shader.begin_if(shader.binary(Gt, strength, f(0.0, mut p), mut p), mut p)
+    let drained = shader.mix(c, gray, times(strength, 0.85, mut p), mut p)
+    let dim = shader.scale(drained, shader.mix(one, f(0.62, mut p), strength, mut p), mut p)
+    let start = sub(f(0.35, mut p), times(pulse, 0.12, mut p), mut p)
+    let edge = shader.ternary(Smoothstep, start, f(1.3, mut p), r, mut p)
+    let beat = add(f(0.78, mut p), times(pulse, 0.22, mut p), mut p)
+    let close = mul(mul(strength, edge, mut p), beat, mut p)
+    shader.set(result_color, shader.mix(dim, rgb(0.045, 0.004, 0.004, mut p), close, mut p), mut p)
+    shader.otherwise(mut p)
+    let mode = shader.push(5, mut p)
+    let frame = shader.push(1, mut p)
+    let active = shader.binary(BitOr, mode, frame, mut p)
+    shader.begin_if(shader.binary(Ne, active, shader.uint(0, mut p), mut p), mut p)
+    let amounts = shader.unpack_rgba8(mode, mut p)
+    let flash = shader.lane(amounts, 0, mut p)
+    let low = shader.lane(amounts, 1, mut p)
+    let pressure = shader.lane(amounts, 2, mut p)
+    let smoke = shader.lane(amounts, 3, mut p)
+    let dust = shader.binary(Div, shader.cast(Float, frame, mut p), f(255.0, mut p), mut p)
+    let edge = shader.ternary(Smoothstep, f(0.38, mut p), f(1.18, mut p), r, mut p)
+    let tunnel = mul(pressure, edge, mut p)
+    let fade = add(times(low, 0.22, mut p), times(tunnel, 0.17, mut p), mut p)
+    let washed = shader.mix(c, gray, fade, mut p)
+    let dark = shader.scale(washed, sub(one, times(tunnel, 0.35, mut p), mut p), mut p)
+    let bearing = pushed_float(0, mut p)
+    let dir = shader.vec2(
+        shader.unary(Sin, bearing, mut p),
+        shader.unary(Neg, shader.unary(Cos, bearing, mut p), mut p),
+        mut p,
+    )
+    let dot = shader.binary(Dot, d, dir, mut p)
+    let radius = shader.binary(Max, r, f(0.001, mut p), mut p)
+    let facing = shader.saturate(shader.binary(Div, dot, radius, mut p), mut p)
+    let gain = mul(times(facing, 0.52, mut p), facing, mut p)
+    let hurt = mul(flash, add(f(0.08, mut p), gain, mut p), mut p)
+    let beat = mul(low, add(f(0.10, mut p), times(pulse, 0.19, mut p), mut p), mut p)
+    let tint = mul(edge, add(hurt, beat, mut p), mut p)
+    let red = shader.mix(dark, rgb(0.38, 0.004, 0.012, mut p), tint, mut p)
+    let dirt = shader.mix(red, rgb(0.42, 0.34, 0.25, mut p), times(dust, 0.38, mut p), mut p)
+    let fog = shader.mix(dirt, rgb(0.40, 0.42, 0.44, mut p), times(smoke, 0.56, mut p), mut p)
+    shader.set(result_color, fog, mut p)
+    shader.end(mut p)
+    shader.end(mut p)
+    shader.output(Color, shader.with_w(shader.get(result_color, mut p), one, mut p), mut p)
+    take p
+}
+
+fn water_vertex() -> P {
+    let mut p = shader.program("vs_water", Vertex, 8)
+    let camera = shader.push(0, mut p)
+    let frame = shader.push(1, mut p)
+    let vertex = shader.input(VertexId, shader.U, mut p)
+    let origin = shader.read_vector(frame, shader.uint(16, mut p), shader.F3, mut p)
+    let width = shader.bits(Float, shader.load(frame, shader.uint(28, mut p), mut p), mut p)
+    let zero = f(0.0, mut p)
+    let x = shader.lookup([zero, width, width, zero], vertex, mut p)
+    let z = shader.ternary(
+        Choose,
+        shader.binary(Ge, vertex, shader.uint(2, mut p), mut p),
+        f(71.0, mut p),
+        f(57.0, mut p),
+        mut p,
+    )
+    let relative = sub(shader.vec3(x, f(2.2, mut p), z, mut p), origin, mut p)
+    let matrix = shader.read_mat4(camera, shader.uint(0, mut p), mut p)
+    let clip = shader.transform(matrix, shader.with_w(relative, f(1.0, mut p), mut p), mut p)
+    shader.output(Position, clip, mut p)
+    shader.output(Smooth(0), relative, mut p)
+    take p
+}
+
+fn depth() -> P {
+    let mut p = shader.program("fs_sun_depth", Fragment, 0)
+    let coord = shader.input(Position, shader.F4, mut p)
+    let zero = f(0.0, mut p)
+    let z = shader.lane(coord, 2, mut p)
+    shader.output(Color, shader.vec4(z, zero, zero, f(1.0, mut p), mut p), mut p)
+    take p
+}
+
+fn filtered() -> P {
+    let mut p = shader.program("fs_filtered", Fragment, 8)
+    let pos = shader.input(Smooth(0), shader.F3, mut p)
+    let frame = shader.push(1, mut p)
+    let shadow = shader.load(frame, shader.uint(32, mut p), mut p)
+    let atlas = shader.load(frame, shader.uint(35, mut p), mut p)
+    let sampler = shader.push(6, mut p)
+    let light = shader.read_vector(frame, shader.uint(20, mut p), shader.F3, mut p)
+    let dx = shader.unary(Ddx, pos, mut p)
+    let dy = shader.unary(Ddy, pos, mut p)
+    let n = shader.unary(Normalize, shader.binary(Cross, dx, dy, mut p), mut p)
+    let ray = shader.unary(Normalize, pos, mut p)
+    let reflected = shader.binary(Reflect, ray, n, mut p)
+    let uv = shader.swizzle2(pos, 0, 2, mut p)
+    let cell = shader.cast(Sint, shader.unary(Floor, uv, mut p), mut p)
+    let outside = shader.binary(Lt, cell, shader.splat(shader.sint(0, mut p), 2, mut p), mut p)
+    let one = f(1.0, mut p)
+    let visibility = shader.local(one, mut p)
+    shader.begin_if(shader.unary(Not, shader.unary(Any, outside, mut p), mut p), mut p)
+    let z = shader.fetch(shadow, cell, shader.uint(0, mut p), mut p)
+    let lit = shader.binary(Le, shader.lane(pos, 1, mut p), shader.lane(z, 0, mut p), mut p)
+    shader.set(visibility, shader.cast(Float, lit, mut p), mut p)
+    shader.end(mut p)
+    let mask = shader.local(shader.push(5, mut p), mut p)
+    let coverage = shader.local(f(0.0, mut p), mut p)
+    shader.begin_loop(mut p)
+    let bits = shader.get(mask, mut p)
+    shader.break_if(shader.binary(Eq, bits, shader.uint(0, mut p), mut p), mut p)
+    let index = shader.unary(FirstBitLow, bits, mut p)
+    let rest = shader.binary(BitAnd, bits, sub(bits, shader.uint(1, mut p), mut p), mut p)
+    shader.set(mask, rest, mut p)
+    shader.continue_if(shader.binary(Ge, index, shader.uint(16, mut p), mut p), mut p)
+    let tile = shader.vec2(shader.cast(Float, index, mut p), f(0.0, mut p), mut p)
+    let coords = times(add(tile, shader.unary(Fract, uv, mut p), mut p), 0.0625, mut p)
+    let texel = shader.sample_lod(atlas, sampler, coords, f(0.0, mut p), mut p)
+    let sdf = shader.lane(texel, 0, mut p)
+    let w = shader.binary(
+        Max,
+        times(shader.unary(Fwidth, sdf, mut p), 0.75, mut p),
+        f(1.0 / 255.0, mut p),
+        mut p,
+    )
+    let half = f(0.5, mut p)
+    let alpha = shader.ternary(Smoothstep, sub(half, w, mut p), add(half, w, mut p), sdf, mut p)
+    shader.set(coverage, shader.binary(Max, shader.get(coverage, mut p), alpha, mut p), mut p)
+    shader.end(mut p)
+    let glare = shader.saturate(shader.binary(Dot, reflected, light, mut p), mut p)
+    let brightness = mul(glare, shader.get(visibility, mut p), mut p)
+    let out = shader.splat(brightness, 3, mut p)
+    shader.output(Color, shader.with_w(out, shader.get(coverage, mut p), mut p), mut p)
+    take p
+}

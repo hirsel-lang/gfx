@@ -47,7 +47,7 @@ pub fn read_vector(buffer: Value, base: Value, ty: Ty, mut p: Program) -> Value 
             load_at(buffer, base, 3, mut p),
             mut p,
         ),
-        _ => leaf(Pack, ty, mut p),
+        _ => leaf(Invalid, ty, mut p),
     }
     if ty.kind == Uint {
         raw
@@ -58,6 +58,9 @@ pub fn read_vector(buffer: Value, base: Value, ty: Ty, mut p: Program) -> Value 
 
 /// Multiply a column-major 4x4 matrix by a column vector.
 pub fn transform(columns: Inline[Value, 4], v: Value, mut p: Program) -> Value {
+    if v.ty != F4 || columns[0].ty != F4 {
+        return leaf(Invalid, F4, mut p)
+    }
     let mut sum = scale(columns[0], lane(v, 0, mut p), mut p)
     for i in 1u64 .. 4u64 {
         let term = scale(columns[i], lane(v, int.narrow(i), mut p), mut p)
@@ -82,4 +85,42 @@ pub fn srgb_decode(rgb: Value, mut p: Program) -> Value {
     let normalized = binary(Div, offset, splat(real(1.055, mut p), count, mut p), mut p)
     let curved = binary(Pow, normalized, splat(real(2.4, mut p), count, mut p), mut p)
     ternary(Choose, low, linear, curved, mut p)
+}
+
+pub fn read_mat4(buffer: Value, base: Value, mut p: Program) -> Inline[Value, 4] {
+    [
+        read_vector(buffer, base, F4, mut p),
+        read_vector(buffer, binary(Add, base, uint(4, mut p), mut p), F4, mut p),
+        read_vector(buffer, binary(Add, base, uint(8, mut p), mut p), F4, mut p),
+        read_vector(buffer, binary(Add, base, uint(12, mut p), mut p), F4, mut p),
+    ]
+}
+
+pub fn mix(a: Value, b: Value, amount: Value, mut p: Program) -> Value {
+    ternary(Mix, a, b, splat(amount, a.ty.lanes, mut p), mut p)
+}
+
+/// Select from a small palette. Unsigned indices past the end select the last entry.
+pub fn lookup(values: List[Value], index: Value, mut p: Program) -> Value {
+    let count = list.len(values)
+    if count == 0 || index.ty != U {
+        return leaf(Invalid, U, mut p)
+    }
+    let mut selected = values[count - 1]
+    for i in 0u64 .. (count - 1) {
+        let matches = binary(Eq, index, uint(int.narrow(i), mut p), mut p)
+        selected = ternary(Choose, matches, values[i], selected, mut p)
+    }
+    selected
+}
+
+pub fn srgb_encode(rgb: Value, mut p: Program) -> Value {
+    let x = saturate(rgb, mut p)
+    let count = rgb.ty.lanes
+    let low = binary(Le, x, splat(real(0.0031308, mut p), count, mut p), mut p)
+    let linear = scale(x, real(12.92, mut p), mut p)
+    let exponent = splat(real(1.0 / 2.4, mut p), count, mut p)
+    let curve = scale(binary(Pow, x, exponent, mut p), real(1.055, mut p), mut p)
+    let encoded = binary(Sub, curve, splat(real(0.055, mut p), count, mut p), mut p)
+    ternary(Choose, low, linear, encoded, mut p)
 }

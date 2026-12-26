@@ -14,7 +14,11 @@ pkg_v1.Package(
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "laws"), ("cull_law.hirsel", "laws")],
+        sources: [
+            ("laws.hirsel", "laws"),
+            ("cull_law.hirsel", "laws"),
+            ("graphics_law.hirsel", "laws"),
+        ],
         root_limit: Some(67108864),
         grants: [Stdout],
         runs: [],

@@ -105,6 +105,7 @@ pub opaque type Program {
 
 type Code: key =
     Literal(u32)
+    | Invalid
     | Input(Port)
     | Output(Port)
     | Push(u32)
@@ -124,6 +125,7 @@ type Code: key =
     | Otherwise
     | BeginLoop
     | BreakIf
+    | ContinueIf
     | LocalVar
     | LocalGet
     | LocalSet
@@ -162,6 +164,15 @@ fn leaf(code: Code, ty: Ty, mut p: Program) -> Value {
 
 pub fn uint(x: u32, mut p: Program) -> Value {
     leaf(Literal(x), U, mut p)
+}
+
+pub fn sint(x: i32, mut p: Program) -> Value {
+    let word: u32 = if x < 0 {
+        0xffffffffu32 - (int.narrow(-(x + 1)) : u32)
+    } else {
+        int.narrow(x)
+    }
+    bits(Sint, uint(word, mut p), mut p)
 }
 
 pub fn real(x: f32, mut p: Program) -> Value {
@@ -208,6 +219,19 @@ pub fn ternary(op: Ternary, x: Value, y: Value, z: Value, mut p: Program) -> Val
 }
 
 pub fn cast(kind: Scalar, x: Value, mut p: Program) -> Value {
+    if kind == x.ty.kind {
+        return x
+    }
+    if x.ty.kind == Truth {
+        let one = splat(uint(1, mut p), x.ty.lanes, mut p)
+        let zero = splat(uint(0, mut p), x.ty.lanes, mut p)
+        let numeric = ternary(Choose, x, one, zero, mut p)
+        return emit(Cast, Ty(kind, lanes: x.ty.lanes), numeric, NONE, NONE, NONE, mut p)
+    }
+    if kind == Truth {
+        let zero = bits(x.ty.kind, splat(uint(0, mut p), x.ty.lanes, mut p), mut p)
+        return binary(Ne, x, zero, mut p)
+    }
     emit(Cast, Ty(kind, lanes: x.ty.lanes), x, NONE, NONE, NONE, mut p)
 }
 
@@ -232,12 +256,15 @@ pub fn vec4(x: Value, y: Value, z: Value, w: Value, mut p: Program) -> Value {
 }
 
 pub fn splat(x: Value, count: u32, mut p: Program) -> Value {
+    if x.ty.lanes != 1 {
+        return leaf(Invalid, x.ty, mut p)
+    }
     match count {
         1 => x,
         2 => vec2(x, x, mut p),
         3 => vec3(x, x, x, mut p),
         4 => vec4(x, x, x, x, mut p),
-        _ => leaf(Pack, Ty(kind: x.ty.kind, lanes: count), mut p),
+        _ => leaf(Invalid, x.ty, mut p),
     }
 }
 
@@ -344,6 +371,10 @@ pub fn begin_loop(mut p: Program) {
 
 pub fn break_if(condition: Value, mut p: Program) {
     let _ = emit(BreakIf, B, condition, NONE, NONE, NONE, mut p)
+}
+
+pub fn continue_if(condition: Value, mut p: Program) {
+    let _ = emit(ContinueIf, B, condition, NONE, NONE, NONE, mut p)
 }
 
 /// Allocate one uninitialized atomic word per workgroup. Declare at entry scope.
