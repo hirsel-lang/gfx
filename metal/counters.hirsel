@@ -23,6 +23,8 @@ pub type TimestampQuery = NotReady | Unsupported | Expired | Available(GpuTimest
 
 const SKIP: u64 = 0xffffffffffffffff
 
+const STAGE_BOUNDARY: u64 = 0
+
 const HISTORY: u64 = 4
 
 type Samples {
@@ -145,7 +147,7 @@ fn empty_counters() -> Counters {
 }
 
 fn init_counters(os: Gfx, gpu: u64, mut c: Counters) -> Result[(), GfxError] waits {
-    if invoke(os, gpu, "supportsCounterSampling:", Boolean, [Word(0)], b"")? == 0 {
+    if invoke(os, gpu, "supportsCounterSampling:", Boolean, [Word(STAGE_BOUNDARY)], b"")? == 0 {
         return Ok(())
     }
     let sets = get(os, gpu, "counterSets", [])?

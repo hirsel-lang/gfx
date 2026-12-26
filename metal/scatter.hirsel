@@ -1,0 +1,125 @@
+pub const FRAME_SLOTS: u64 = 2
+
+pub const MAX_SCATTER_SPANS: u64 = 64
+
+pub type ScatterSource = SourceA | SourceB | SourceC | SourceU32
+
+type Span {
+    dst: Buffer,
+    off: u64,
+    source: ScatterSource,
+    first: u64,
+    count: u64
+}
+
+pub opaque type Scatter {
+    owner: Unique,
+    frame: u64,
+    limit: u64,
+    spans: List[Span]
+}
+
+pub fn create_scatter_buffer(
+    mut ctx: Context,
+    size_bytes: u64,
+    usage_flags: u32,
+    frame_slot: u64,
+) -> Result[Buffer, GfxError] waits {
+    if frame_slot >= FRAME_SLOTS || usage_flags & USAGE_DEVICE_ONLY != 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let mut dst = create_buffer(mut ctx, size_bytes, usage_flags | USAGE_HOST_RING)?
+    dst.frame_slot = Some(frame_slot)
+    Ok(dst)
+}
+
+pub fn new_scatter(ctx: Context, capacity: u64) -> Result[Scatter, GfxError] {
+    if capacity == 0 || capacity > MAX_SCATTER_SPANS {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(Scatter(
+        owner: ctx.d.identity,
+        frame: 0,
+        limit: capacity,
+        spans: list.with_capacity(capacity),
+    ))
+}
+
+fn writable_frame(ctx: Context, owner: Unique) -> bool noalloc {
+    ctx.d.identity == owner && ctx.d.active && ctx.d.encoded == 0
+}
+
+pub fn begin_scatter(ctx: Context, mut scatter: Scatter) -> Result[(), GfxError] {
+    scatter.frame = 0
+    if !writable_frame(ctx, scatter.owner) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    list.clear(mut scatter.spans)
+    scatter.frame = ctx.d.frame
+    Ok(())
+}
+
+pub fn scatter_span(
+    mut scatter: Scatter,
+    dst: Buffer,
+    dst_off: u64,
+    source: ScatterSource,
+    first: u64,
+    count: u64,
+) -> Result[(), GfxError] {
+    if scatter.frame == 0
+        || dst.owner != scatter.owner
+        || dst.frame_slot == None
+        || dst_off > dst.size {
+        scatter.frame = 0
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if count == 0 {
+        return Ok(())
+    }
+    if list.len(scatter.spans) == scatter.limit {
+        scatter.frame = 0
+        return Error(error_for_code(ERR_OOM))
+    }
+    list.push(mut scatter.spans, Span(dst, off: dst_off, source, first, count))
+    Ok(())
+}
+
+pub fn upload_scatter(
+    mut ctx: Context,
+    mut scatter: Scatter,
+    a: Bytes,
+    b: Bytes,
+    c: Bytes,
+    words: List[u32],
+) -> Result[(), GfxError] waits {
+    let frame = scatter.frame
+    scatter.frame = 0
+    if frame == 0 || frame != ctx.d.frame || !writable_frame(ctx, scatter.owner) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    for s in scatter.spans {
+        let (length, width) = match s.source {
+            SourceA => (list.len(a), 1u64),
+            SourceB => (list.len(b), 1u64),
+            SourceC => (list.len(c), 1u64),
+            SourceU32 => (list.len(words), 4u64),
+        }
+        let dst = checked_buffer(ctx.d.resources, s.dst, s.off, 0)?
+        if s.dst.frame_slot != Some((frame - 1) % FRAME_SLOTS)
+            || !inside(length, s.first, s.count)
+            || s.count > (dst.size - s.off) / width {
+            return Error(error_for_code(ERR_INVALID_ARG))
+        }
+    }
+    for s in scatter.spans {
+        let end = s.first + s.count
+        match s.source {
+            SourceA => upload_u8(mut ctx, s.dst, s.off, list.slice(a, s.first, end))?,
+            SourceB => upload_u8(mut ctx, s.dst, s.off, list.slice(b, s.first, end))?,
+            SourceC => upload_u8(mut ctx, s.dst, s.off, list.slice(c, s.first, end))?,
+            SourceU32 => upload_u32(mut ctx, s.dst, s.off, list.slice(words, s.first, end))?,
+        }
+    }
+    Ok(())
+}

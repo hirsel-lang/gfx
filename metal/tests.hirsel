@@ -9,9 +9,18 @@ fn fixture(words: List[u32]) -> Bytes {
 fn scene() -> Tables {
     let mut t = tables()
     t.heap = 100
-    list.push(mut t.buffers, Storage(obj: 101, size: 256, options: 1, usage: 2))
-    list.push(mut t.buffers, Storage(obj: 102, size: 128, options: 32, usage: 5))
-    list.push(mut t.buffers, Storage(obj: 103, size: 128, options: 0, usage: 64))
+    list.push(
+        mut t.buffers,
+        Storage(token: unique.new(), obj: 101, size: 256, options: 1, usage: 2),
+    )
+    list.push(
+        mut t.buffers,
+        Storage(token: unique.new(), obj: 102, size: 128, options: 32, usage: 5),
+    )
+    list.push(
+        mut t.buffers,
+        Storage(token: unique.new(), obj: 103, size: 128, options: 0, usage: 64),
+    )
     list.push(mut t.pipelines, StateObject(obj: 201, depth: 0, cull: 0, compute: true))
     list.push(mut t.pipelines, StateObject(obj: 202, depth: 203, cull: 2, compute: false))
     list.push(

@@ -98,7 +98,6 @@ fn headless_service(
             | "argumentBuffersSupport"
             | "hasUnifiedMemory"
             | "supportsTextureSampleCount:"
-            | "supportsCounterSampling:"
             | "count"
             | "isEqualToString:" => 1,
         "clock_gettime_nsec_np" => {
@@ -107,6 +106,10 @@ fn headless_service(
         },
         "MTLCreateSystemDefaultDevice" => 11,
         "newCommandQueue" => 12,
+        "supportsCounterSampling:" => {
+            assert(call.words == [0u64])
+            1
+        },
         "counterSets" => 13,
         "MTLCommonCounterSetTimestamp" => {
             assert(call.receiver == 0 && call.kind == ExportedObject)
@@ -239,12 +242,34 @@ fn completed_service(
 
 fn dispatch_law() -> Result[(), GfxError] waits {
     let mut ctx = create(virtual_service(headless_service), 8, 4, FLAG_HEADLESS, "test", b"")?
-    let buf = create_buffer(mut ctx, 64, USAGE_HOST_RING)?
+    let old = create_scatter_buffer(mut ctx, 64, USAGE_STORAGE, 0)?
+    let stale = clone(old)
+    destroy_buffer(mut ctx, take old)?
+    let buf = create_scatter_buffer(mut ctx, 64, USAGE_STORAGE, 0)?
+    assert(buffer_id(stale) == buffer_id(buf))
+    let Error(_) = upload_u8(mut ctx, stale, 16, [0, 0, 128, 63]) else {
+        fail("reused slot and native handle revived an old buffer")
+    }
+    let next = create_scatter_buffer(mut ctx, 64, USAGE_STORAGE, 1)?
+    let mut batch = new_scatter(ctx, 1)?
+    let Error(_) = begin_scatter(ctx, mut batch) else {
+        fail("scatter before acquisition")
+    }
     let Ready(timing) = frame_begin(mut ctx)? else {
         fail("headless frame")
     }
     assert(timing.now_ns == 7000 && timing.frame_id == 1 && buffer_id(buf) == 1)
+    scatter_contract(mut ctx, buf, next)?
+    begin_scatter(ctx, mut batch)?
+    scatter_span(mut batch, stale, 16, SourceU32, 0, 1)?
+    let Error(_) = upload_scatter(mut ctx, mut batch, [], [], [], [0x3f800000]) else {
+        fail("scatter revived a destroyed buffer")
+    }
+    begin_scatter(ctx, mut batch)?
     frame_encode(mut ctx, fixture([0x00080010, 0, 0x00180003, 1, 8, 0, 20, 0, 0x00080010, 63]))?
+    let Error(_) = upload_scatter(mut ctx, mut batch, [], [], [], []) else {
+        fail("scatter after encode")
+    }
     frame_latch_and_submit(mut ctx, buf, 16, [1.0])?
     let NotReady = poll_timestamp(mut ctx, 1, 63)? else {
         fail("premature GPU result")
@@ -261,5 +286,34 @@ fn dispatch_law() -> Result[(), GfxError] waits {
     }
     assert(start.ticks == 0 && stop.ticks == 64 && float.eq(ns, 160.0))
     assert(retire(mut ctx.d, true)?)
+    Ok(())
+}
+
+fn scatter_contract(mut ctx: Context, dst: Buffer, next: Buffer) -> Result[(), GfxError] waits {
+    let mut batch = new_scatter(ctx, 2)?
+    let payload: Bytes = [0xaa, 0, 0, 128, 63]
+    for i in 0u64 .. 6 {
+        begin_scatter(ctx, mut batch)?
+        scatter_span(mut batch, dst, 0, SourceA, 1, 4)?
+        match i {
+            0 => scatter_span(mut batch, dst, 0, SourceA, int.U64_MAX, 1)?,
+            1 => scatter_span(mut batch, dst, 0, SourceB, 0, 1)?,
+            2 => scatter_span(mut batch, dst, 0, SourceC, 1, int.U64_MAX)?,
+            3 => scatter_span(mut batch, dst, 61, SourceU32, 0, 1)?,
+            4 => scatter_span(mut batch, dst, 0, SourceU32, 1, 1)?,
+            _ => scatter_span(mut batch, next, 0, SourceA, 1, 4)?,
+        }
+        let Error(err) = upload_scatter(mut ctx, mut batch, payload, [], payload, [0]) else {
+            fail("accepted invalid scatter")
+        }
+        assert(err.code == ERR_INVALID_ARG)
+    }
+    begin_scatter(ctx, mut batch)?
+    scatter_span(mut batch, dst, 16, SourceA, 1, 4)?
+    scatter_span(mut batch, dst, 16, SourceU32, 1, 1)?
+    upload_scatter(mut ctx, mut batch, payload, [], [], [0, 0x3f800000])?
+    let Error(_) = upload_scatter(mut ctx, mut batch, payload, [], [], []) else {
+        fail("replayed consumed scatter")
+    }
     Ok(())
 }

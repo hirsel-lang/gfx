@@ -1,6 +1,9 @@
 pub opaque type Buffer {
     slot: u32,
-    obj: u64
+    owner: Unique,
+    token: Unique,
+    size: u64,
+    frame_slot: Option[u64]
 }
 
 pub opaque type Texture {
@@ -70,13 +73,20 @@ pub fn create_buffer(
         release(ctx.d.os, obj)
         return Error(take err)
     }
-    let b = Storage(obj: obj, size: size_bytes, usage: usage_flags, options: options)
+    let token = unique.new()
+    let b = Storage(token: token, obj: obj, size: size_bytes, usage: usage_flags, options: options)
     if slot == list.len(ctx.d.resources.buffers) {
         list.push(mut ctx.d.resources.buffers, b)
     } else {
         ctx.d.resources.buffers[slot] = b
     }
-    Ok(Buffer(slot: int.narrow(slot), obj: obj))
+    Ok(Buffer(
+        slot: int.narrow(slot),
+        owner: ctx.d.identity,
+        token,
+        size: size_bytes,
+        frame_slot: None,
+    ))
 }
 
 fn checked_buffer(t: Tables, buf: Buffer, off: u64, size: u64) -> Result[Storage, GfxError] {
@@ -84,7 +94,7 @@ fn checked_buffer(t: Tables, buf: Buffer, off: u64, size: u64) -> Result[Storage
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     let b = t.buffers[buf.slot]
-    if b.obj != buf.obj || !inside(b.size, off, size) || b.options == 32 {
+    if b.obj == 0 || b.token != buf.token || !inside(b.size, off, size) || b.options == 32 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     Ok(b)
@@ -519,13 +529,14 @@ pub fn create_graphics_pipeline(
 pub fn destroy_buffer(mut ctx: Context, take b: Buffer) -> Result[(), GfxError] waits {
     if ctx.d.active
         || (int.widen(b.slot) : u64) >= list.len(ctx.d.resources.buffers)
-        || ctx.d.resources.buffers[b.slot].obj != b.obj {
+        || ctx.d.resources.buffers[b.slot].obj == 0
+        || ctx.d.resources.buffers[b.slot].token != b.token {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     wait_idle(mut ctx)?
     bind(ctx.d.os, ctx.d.resources.heap, int.widen(b.slot), 0)?
+    release(ctx.d.os, ctx.d.resources.buffers[b.slot].obj)
     ctx.d.resources.buffers[b.slot].obj = 0
-    release(ctx.d.os, b.obj)
     Ok(())
 }
 

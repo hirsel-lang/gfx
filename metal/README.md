@@ -47,8 +47,17 @@ let first = gfx.poll_timestamp(mut ctx, timing.frame_id, 0)?
 * The context owns all resources. Explicitly call `destroy_texture`,
   `destroy_buffer` or `destroy_pipeline` between frames when replacing a resource.
   Context drop drains the last submission and releases surviving objects. The
-  single upload slot retires before reuse. Call `wait_idle` before overwriting
+  previous submission retires before the next Ready frame. Call `wait_idle` before overwriting
   world data outside a frame.
+* For sparse uploads, allocate mapped destinations with `create_scatter_buffer`
+  for slot `(frame_id - 1) % FRAME_SLOTS`. The two logical slots alternate even
+  though only one submission is outstanding. Reuse a `new_scatter` batch of
+  up to 64 spans. Between Ready and encode, call `begin_scatter`, append
+  `scatter_span` entries and call `upload_scatter` once. Destination offsets
+  are bytes. Source ranges count bytes for A/B/C and words for SourceU32.
+  The backend checks the entire batch before writing in order, so later spans
+  can overwrite earlier spans. Each byte slice goes directly to the mapped
+  buffer through one System copy. Word slices are packed little-endian first.
 * `try_frame_begin` stages `nextDrawable` on an NSOperationQueue and returns
   `Busy` until ready. On `NeedsRecreate`, call `frame_begin` to acknowledge the
   resize, fetch the new surface and rebuild targets. A live resize commits,
@@ -102,7 +111,9 @@ start and end. A marker inside a pass with work remaining has no stage
 boundary and yields `Unsupported`. Hardware without stage-boundary timestamp
 sampling, such as Apple's paravirtual device, reports zero valid bits. A
 counter error, an unsampled slot or invalid calibration also yields
-`Unsupported`.
+`Unsupported`. The Metal SDK defines stage boundary as sampling point 0 and
+draw boundary as 1. Draw support alone cannot enable pass attachments.
+The device must also expose the timestamp counter set and allocate its buffer.
 
 Poll `poll_timestamp(mut ctx, frame_id, slot)` on a later iteration. It checks
 command-buffer status without waiting. `NotReady` and `Expired` distinguish
@@ -189,6 +200,7 @@ The law compares independent wire fixtures with Metal argument shapes and
 flattened words, including signed base vertices, FP bits and grouped copies.
 It rejects malformed projections and tests truncation, delayed input, mixed
 polls, time and queue wrap, overflow alignment, clock conversion and stale
-slots. A virtual headless frame exercises bootstrap,
+slots. It checks scatter range failures before the first write, slot reuse,
+batch replay and frame boundaries. A virtual headless frame exercises bootstrap,
 blit, late camera upload, submission and delayed counter resolution through
 the checked dispatch path. This law does not exercise a physical GPU.
