@@ -248,7 +248,11 @@ fn listener_tokens(os: Service) -> Result[(u64, u64), Failure] waits {
 }
 
 fn valid_header(meta: List[u64]) -> bool {
-    list.len(meta) == 5 && meta[0] != 0 && meta[1] <= 0xffffffff && meta[3] <= 6 && meta[4] <= 65535
+    list.len(meta) == 5
+        && meta[0] != 0
+        && meta[1] <= 0xffffffff
+        && (meta[3] <= 6 || meta[3] == 8)
+        && meta[4] <= 65535
 }
 
 fn next_event(os: Service) -> Result[Option[Event], Failure] waits {
@@ -264,6 +268,12 @@ fn next_event(os: Service) -> Result[Option[Event], Failure] waits {
         return Error(Invalid)
     }
     let head = clone(meta)
+    if head[3] > 8 || head[4] > 65535 {
+        return Error(Invalid)
+    }
+    if head[3] > list.len(args) {
+        list.fill(mut args, head[3] - list.len(args), 0)
+    }
     list.fill(mut text, head[4], 0)
     let retry = read_event(os, queue, mut meta, mut args, mut text)?
     if retry == -1 {

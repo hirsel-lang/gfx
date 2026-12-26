@@ -287,16 +287,47 @@ fn clipboard_law() -> Result[(), Failure] waits {
     w.input.focused = true
     w.data_manager = 10
     w.data_device = 11
-    w.clipboard_offer = 12
-    w.clipboard_mime = true
-    let os = Virtual(refuse_call, Some(queued_input([])))
+    let invoke = fn(
+        name: String,
+        args: List[u64],
+        mask: u64,
+        mut p: Packet,
+    ) -> Result[u64, Failure] waits {
+        if name == "wl_proxy_add_dispatcher" || name == "wl_proxy_destroy" {
+            return Ok(0)
+        }
+        fail("unexpected clipboard call")
+    }
+    let os = Virtual(take invoke, Some(queued_input([])))
     let mut out: Bytes = [7, 8, 9]
     let mut len: List[u64] = [99]
+    event(os, mut w, Event(proxy: 11, opcode: 0, args: [12], text: "", now_ns: 1))?
+    event(os, mut w, Event(proxy: 12, opcode: 0, args: [0], text: "text/plain", now_ns: 2))?
+    event(os, mut w, Event(proxy: 11, opcode: 5, args: [12], text: "", now_ns: 3))?
     match get_clipboard_text(os, mut w, mut out, mut len) {
         Error(Unavailable(name)) => assert(name == "pipe2/read"),
         _ => fail("clipboard read must refuse without bounded fd I/O"),
     }
     assert(list.is_empty(out) && len[0] == 99)
+    event(os, mut w, Event(proxy: 11, opcode: 5, args: [12], text: "", now_ns: 4))?
+    event(os, mut w, Event(proxy: 12, opcode: 2, args: [1], text: "", now_ns: 5))?
+    match get_clipboard_text(os, mut w, mut out, mut len) {
+        Error(Unavailable(name)) => assert(name == "pipe2/read"),
+        _ => fail("drag action must not cancel the active selection"),
+    }
+    event(os, mut w, Event(proxy: 11, opcode: 0, args: [13], text: "", now_ns: 6))?
+    event(
+        os,
+        mut w,
+        Event(proxy: 13, opcode: 0, args: [0], text: "text/plain;charset=utf-8", now_ns: 7),
+    )?
+    event(os, mut w, Event(proxy: 11, opcode: 5, args: [13], text: "", now_ns: 8))?
+    match get_clipboard_text(os, mut w, mut out, mut len) {
+        Error(Unavailable(name)) => assert(name == "pipe2/read"),
+        _ => fail("replacement selection lost its advertised MIME"),
+    }
+    event(os, mut w, Event(proxy: 11, opcode: 5, args: [0], text: "", now_ns: 9))?
+    assert(get_clipboard_text(os, mut w, mut out, mut len)? == 5 && len[0] == 0)
     match set_clipboard_text(os, mut w, b"synthetic") {
         Error(Unavailable(name)) => assert(name == "write"),
         _ => fail("clipboard source must refuse without write"),
@@ -569,6 +600,7 @@ fn native_frame() -> Result[(), Failure] waits {
     output_law()?
     clipboard_law()?
     loan_law()?
+    wide_loan_law()?
     poll_law()?
     catalog_law()?
     projection_law()?
@@ -686,7 +718,7 @@ fn law_symbol(name: String) -> Result[u64, Failure] waits {
 }
 
 fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Bytes) -> i32 waits {
-    assert(list.len(meta) == 5 && list.len(args) == 6)
+    assert(list.len(meta) == 5 && (list.len(args) == 6 || list.len(args) == 8))
     if queue == 73 {
         return -1
     }
@@ -698,6 +730,8 @@ fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Byte
     meta[2] = 3009
     meta[3] = if queue == 75 {
         7
+    } else if queue == 84 {
+        8
     } else {
         3
     }
@@ -711,6 +745,9 @@ fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Byte
     }
     assert(list.len(text) == 7)
     if queue == 77 {
+        return -3
+    }
+    if queue == 84 && list.len(args) == 6 {
         return -3
     }
     if queue == 78 {
@@ -738,6 +775,18 @@ fn loan_law() -> Result[(), Failure] waits {
             _ => fail("event retry accepted a lost or malformed FIFO head"),
         }
     }
+    Ok(())
+}
+
+fn wide_loan_law() -> Result[(), Failure] waits {
+    let os = Virtual(
+        refuse_call,
+        Some(Wayland(symbol: law_symbol, dispatcher: 71, queue: 84, next: law_next)),
+    )
+    let Some(e) = next_event(os)? else {
+        fail("missing short-loan retry event")
+    }
+    assert(e.proxy == 81 && e.opcode == 0 && list.len(e.args) == 8 && e.args[2] == 1)
     Ok(())
 }
 
