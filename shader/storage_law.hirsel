@@ -1,0 +1,199 @@
+//! Decode the emitted SPIR-V independently of the compiler's ID allocation.
+
+type Access: key {
+    load: bool,
+    store: bool,
+    atomic: bool
+}
+
+const NO_BUFFER: Access = Access(load: false, store: false, atomic: false)
+
+const READER: Access = Access(load: true, store: false, atomic: false)
+
+const CULL_ACCESS: Access = Access(load: true, store: true, atomic: true)
+
+fn storage_contract(words: List[u32], model: u32, expected: Access) {
+    assert(words[0] == 0x07230203)
+    let bound: u64 = int.widen(words[3])
+    let mut set_zero: List[bool] = list.new()
+    list.fill(mut set_zero, bound, false)
+    let mut binding_zero = 0u32
+    let mut readonly = 0u32
+    let mut entry = false
+    let mut at = 5u64
+    while at < list.len(words) {
+        let count: u64 = int.widen(words[at] >> 16)
+        assert(count > 0 && at + count <= list.len(words))
+        match words[at] & 65535 {
+            15 => {
+                assert(!entry && words[at + 1] == model)
+                entry = true
+            },
+            71 => {
+                let target = words[at + 1]
+                match words[at + 2] {
+                    34 => if words[at + 3] == 0 {
+                        set_zero[int.widen(target)] = true
+                    },
+                    33 => if words[at + 3] == 0 {
+                        assert(binding_zero == 0)
+                        binding_zero = target
+                    },
+                    24 => {
+                        assert(readonly == 0 && count == 3)
+                        readonly = target
+                    },
+                    _ => (),
+                }
+            },
+            72 => assert(words[at + 3] != 24),
+            _ => (),
+        }
+        at += count
+    }
+    assert(entry)
+    if expected == NO_BUFFER {
+        assert(binding_zero == 0 && readonly == 0)
+        return
+    }
+    assert(binding_zero != 0 && set_zero[int.widen(binding_zero)])
+    assert(
+        readonly
+            == (
+                if expected == READER {
+                    binding_zero
+                } else {
+                    0
+                }
+            ),
+    )
+    let mut pointers: List[bool] = list.new()
+    list.fill(mut pointers, bound, false)
+    let mut variable = false
+    let mut access = NO_BUFFER
+    at = 5
+    while at < list.len(words) {
+        match words[at] & 65535 {
+            59 => if words[at + 2] == binding_zero {
+                assert(words[at + 3] == 12)
+                variable = true
+            },
+            65 => if words[at + 3] == binding_zero {
+                pointers[int.widen(words[at + 2])] = true
+            },
+            61 => if pointers[int.widen(words[at + 3])] {
+                access.load = true
+            },
+            62 => if pointers[int.widen(words[at + 1])] {
+                access.store = true
+            },
+            234 => if pointers[int.widen(words[at + 3])] {
+                access.atomic = true
+            },
+            _ => (),
+        }
+        at += int.widen(words[at] >> 16)
+    }
+    assert(variable && access == expected)
+}
+
+fn storage_case(p: P, model: u32, expected: Access, out: Stdout) -> Result[(), WriteError] waits {
+    let c = result.unwrap(shader.compile(p))
+    storage_contract(c.words, model, expected)
+    write_module(c, out)
+}
+
+fn storage_cases(out: Stdout) -> Result[(), WriteError] waits {
+    let stages: Inline[shader.Stage, 2] = [Vertex, Fragment]
+    for stage in stages {
+        let vertex = stage == Vertex
+        let model: u32 = if vertex {
+            0
+        } else {
+            4
+        }
+        for width in 1u32 .. 5u32 {
+            let mut p = shader.program("read_\(model)_\(width)", stage, 1)
+            let slot = shader.push(0, mut p)
+            let index = shader.input(
+                if vertex {
+                    VertexId
+                } else {
+                    Flat(0)
+                },
+                shader.U,
+                mut p,
+            )
+            let ty = shader.Ty(kind: Float, lanes: width)
+            let data = shader.read_vector(slot, index, ty, mut p)
+            let sum = if width == 1 {
+                data
+            } else {
+                shader.unary(Length, data, mut p)
+            }
+            shader.output(
+                if vertex {
+                    Position
+                } else {
+                    Color
+                },
+                shader.splat(sum, 4, mut p),
+                mut p,
+            )
+            storage_case(p, model, READER, out)?
+        }
+    }
+    for signed in [true, false] {
+        let mut p = shader.program(
+            if signed {
+                "read_signed"
+            } else {
+                "read_unsigned"
+            },
+            Fragment,
+            0,
+        )
+        let slot = shader.input(Flat(0), shader.U, mut p)
+        let ty = if signed {
+            shader.I
+        } else {
+            shader.U
+        }
+        let x = shader.read_vector(slot, shader.uint(0, mut p), ty, mut p)
+        shader.output(Color, shader.splat(shader.cast(Float, x, mut p), 4, mut p), mut p)
+        storage_case(p, 4, READER, out)?
+    }
+    let stage: shader.Stage = Compute(x: 64, y: 1, z: 1)
+    let mut reader = shader.program("cs_read", stage, 1)
+    let group = shader.shared_word(mut reader)
+    let index = shader.input(LocalIndex, shader.U, mut reader)
+    let zero = shader.uint(0, mut reader)
+    shader.begin_if(shader.binary(Eq, index, zero, mut reader), mut reader)
+    shader.shared_store(group, zero, mut reader)
+    shader.end(mut reader)
+    shader.group_barrier(mut reader)
+    let value = shader.load(shader.push(0, mut reader), index, mut reader)
+    let _ = shader.shared_add(group, value, mut reader)
+    storage_case(reader, 5, READER, out)?
+    for atomic in [true, false] {
+        let mut p = shader.program(
+            if atomic {
+                "cs_add"
+            } else {
+                "cs_store"
+            },
+            stage,
+            1,
+        )
+        let slot = shader.push(0, mut p)
+        let index = shader.input(LocalIndex, shader.U, mut p)
+        let one = shader.uint(1, mut p)
+        if atomic {
+            let _ = shader.atomic_add(slot, index, one, mut p)
+        } else {
+            shader.store(slot, index, one, mut p)
+        }
+        storage_case(p, 5, Access(load: false, store: !atomic, atomic), out)?
+    }
+    Ok(())
+}

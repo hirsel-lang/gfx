@@ -129,17 +129,27 @@ fn descriptor(mut m: Module, id: u32, binding: u32, kind: u32, count: u32, stora
 
 type Resources {
     buffers: bool,
+    writes_buffers: bool,
     textures: bool,
     samplers: bool,
     push: bool
 }
 
 fn resources(p: Program) -> Resources {
-    let mut r = Resources(buffers: false, textures: false, samplers: false, push: false)
+    let mut r = Resources(
+        buffers: false,
+        writes_buffers: false,
+        textures: false,
+        samplers: false,
+        push: false,
+    )
     for n in p.nodes {
         match n.code {
             Load | Store | AtomicAdd => {
                 r.buffers = true
+                if n.code != Load {
+                    r.writes_buffers = true
+                }
             },
             Sample | SampleLod => {
                 r.textures = true;
@@ -187,6 +197,9 @@ fn declarations(mut m: Module, r: Resources, words: u32) {
         block_layout(mut m, BUFFER_BLOCK, BUFFER_WORDS)
         inst(mut m.globals, 32, [STORAGE_WORD_PTR, 12, tid(U)])
         descriptor(mut m, BUFFERS, 0, BUFFER_BLOCK, HEAP_LEN, 12)
+        if !r.writes_buffers {
+            inst(mut m.annotations, 71, [BUFFERS, 24])
+        }
     }
     if r.textures {
         inst(mut m.globals, 25, [IMAGE, tid(F), 1, 0, 0, 0, 1, 0])
