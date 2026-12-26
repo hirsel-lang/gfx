@@ -52,7 +52,9 @@ buffer that also accepts scatter spans. Allocate one per slot and select
 buffers in their own slot, including bindless shader reads. Vulkan waits for
 the slot fence at acquisition, so direct and scatter uploads before
 `frame_encode` and the camera write in `frame_latch_and_submit` can overlap
-the previous frame. Shared buffers and readback still synchronize.
+the previous frame. Vulkan stages small shared writes made between acquisition
+and encoding in the retired slot and orders them on the GPU. Readback,
+late shared writes and overflow still drain outstanding work.
 `idle_wait_count(ctx)` reports cumulative Vulkan device-wide waits.
 
 Call `begin_scatter`, add spans, and consume them with `upload_scatter` before

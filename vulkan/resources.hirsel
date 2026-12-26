@@ -207,6 +207,7 @@ pub fn create_buffer(
         slot += 1
     }
     let id: u32 = int.narrow(slot)
+    invalidate_commands(mut c)
     let mut b = new_buffer(os, c, size, usage, id)?
     b.frame_slot = frame_slot
     if slot == list.len(c.buffers) {
@@ -244,10 +245,61 @@ fn frame_buffer(
     Ok(b)
 }
 
+const TRANSFER_COUNT: u64 = 64
+
+type Transfer {
+    buffer: u64,
+    src: u64,
+    dst: u64,
+    size: u64
+}
+
+fn flush_transfers(os: Service, mut c: Context) -> Result[(), Failure] waits {
+    if list.is_empty(c.pending) {
+        return Ok(())
+    }
+    let f = c.frames[c.serial % 2]
+    let cmd = f.copy_cmd
+    frame_simple(os, "vkResetCommandBuffer", inline.as_list([cmd, 0u64]), mut c.scratch)?
+    begin_command(os, cmd, mut c.scratch)?
+    for i in 0u64 .. list.len(c.pending) {
+        let part = c.pending[i]
+        // The first copy waits for prior readers, later copies also order overlapping writes.
+        memory_barrier(os, mut c, cmd, 0x10000, 0x18000, 0x1000, 0x1000)?
+        reset_block(mut c.scratch.packet, 24)
+        wide(mut c.scratch.packet, 0, part.src)
+        wide(mut c.scratch.packet, 8, part.dst)
+        wide(mut c.scratch.packet, 16, part.size)
+        frame_issue(
+            os,
+            "vkCmdCopyBuffer",
+            inline.as_list([cmd, f.upload.handle, part.buffer, 1u64, 0u64]),
+            16,
+            mut c.scratch,
+        )?
+    }
+    memory_barrier(os, mut c, cmd, 0x1000, 0x1000, 0x10000, 0x18000)?
+    frame_simple(os, "vkEndCommandBuffer", inline.as_list([cmd]), mut c.scratch)?
+    fill_submit_info(mut c.scratch.packet, cmd, 0, 0)
+    frame_issue(os, "vkQueueSubmit", inline.as_list([c.queue, 1u64, 0u64, 0u64]), 4, mut c.scratch)?
+    // This slot's subsequent frame fence covers both submissions on the same queue.
+    c.flushed = true
+    c.synced = false
+    c.staged = 0
+    list.clear(mut c.pending)
+    Ok(())
+}
+
+pub fn wait_idle(os: Service, mut c: Context) -> Result[(), Failure] waits {
+    flush_transfers(os, mut c)?
+    drain_device(os, c)?
+    c.synced = true
+    Ok(())
+}
+
 fn synchronize(os: Service, mut c: Context) -> Result[(), Failure] waits {
     if !c.synced {
-        wait_idle(os, c)?
-        c.synced = true
+        wait_idle(os, mut c)?
     }
     Ok(())
 }
@@ -258,6 +310,7 @@ pub fn destroy_buffer(os: Service, mut c: Context, id: u32) -> Result[(), Failur
     }
     let b = buffer(c, int.widen(id), 0, 0, 0)?
     synchronize(os, mut c)?
+    invalidate_commands(mut c)
     free_buffer(os, c.device, b)
     c.buffers[int.widen(id)] = empty_buffer()
     Ok(())
@@ -265,7 +318,15 @@ pub fn destroy_buffer(os: Service, mut c: Context, id: u32) -> Result[(), Failur
 
 type MappedWrite {
     address: u64,
-    fence: Option[u64]
+    fence: Option[u64],
+    transfer: Option[Transfer]
+}
+
+fn commit_transfer(mut c: Context, dst: MappedWrite) {
+    if let Some(part) = dst.transfer {
+        list.push(mut c.pending, part)
+        c.staged += part.size
+    }
 }
 
 fn write_chunk(
@@ -317,11 +378,31 @@ fn mapped_write(
     // Acquisition retired this fence. Late latch still precedes its reset and submit.
     if c.phase != 0 {
         if let Some(slot) = b.frame_slot {
-            return Ok(MappedWrite(address: address, fence: Some(c.frames[slot].fence)))
+            return Ok(MappedWrite(
+                address: address,
+                fence: Some(c.frames[slot].fence),
+                transfer: None,
+            ))
+        }
+        if c.phase == 1
+            && !c.synced
+            && !c.flushed
+            && size > 0
+            && size <= TRANSFER_BYTES - c.staged
+            && list.len(c.pending) < TRANSFER_COUNT {
+            let f = c.frames[c.serial % 2]
+            let pos = checked_range(f.upload.mapped, f.upload.size, c.staged, size)?
+            return Ok(MappedWrite(
+                address: pos,
+                fence: Some(f.fence),
+                transfer: Some(Transfer(buffer: b.handle, src: c.staged, dst: offset, size)),
+            ))
         }
     }
-    synchronize(os, mut c)?
-    Ok(MappedWrite(address: address, fence: None))
+    if size != 0 {
+        synchronize(os, mut c)?
+    }
+    Ok(MappedWrite(address: address, fence: None, transfer: None))
 }
 
 pub fn upload_u8(
@@ -332,7 +413,9 @@ pub fn upload_u8(
     src: Bytes,
 ) -> Result[(), Failure] waits {
     let dst = mapped_write(os, mut c, id, offset, list.len(src))?
-    write_mapped(os, mut c.scratch, dst, src)
+    write_mapped(os, mut c.scratch, dst, src)?
+    commit_transfer(mut c, dst)
+    Ok(())
 }
 
 pub fn upload_u32(
@@ -353,6 +436,7 @@ pub fn upload_u32(
         write_chunk(os, mut c.scratch, dst, 4 * at)?
         at += n
     }
+    commit_transfer(mut c, dst)
     Ok(())
 }
 
@@ -374,6 +458,7 @@ pub fn upload_f32(
         write_chunk(os, mut c.scratch, dst, 4 * at)?
         at += n
     }
+    commit_transfer(mut c, dst)
     Ok(())
 }
 
@@ -479,6 +564,7 @@ pub fn create_texture(os: Service, mut c: Context, desc: Bytes) -> Result[u32, F
         return Error(Unsupported)
     }
     let id: u32 = int.narrow(slot)
+    invalidate_commands(mut c)
     match init_texture(os, c, mut t, id) {
         Ok(()) => {
             if slot == list.len(c.textures) {
@@ -501,6 +587,7 @@ pub fn destroy_texture(os: Service, mut c: Context, id: u32) -> Result[(), Failu
         return Error(Invalid)
     }
     synchronize(os, mut c)?
+    invalidate_commands(mut c)
     free_texture(os, c.device, c.textures[slot])
     c.textures[slot] = empty_texture()
     Ok(())
@@ -521,7 +608,12 @@ fn stage_texture(
     staging: Buffer,
     src: Bytes,
 ) -> Result[(), Failure] waits {
-    write_mapped(os, mut c.scratch, MappedWrite(address: staging.mapped, fence: None), src)?
+    write_mapped(
+        os,
+        mut c.scratch,
+        MappedWrite(address: staging.mapped, fence: None, transfer: None),
+        src,
+    )?
     begin_command(os, cmd, mut c.scratch)?
     image_barrier(os, mut c, cmd, t, 7)?
     let mut copy_info = block(0)
@@ -533,7 +625,7 @@ fn stage_texture(
     simple(os, "vkEndCommandBuffer", [cmd])?
     let mut submit = submit_info(cmd, 0, 0)
     issue(os, "vkQueueSubmit", [c.queue, 1, 0, 0], 4, mut submit)?
-    wait_idle(os, c)
+    wait_idle(os, mut c)
 }
 
 pub fn upload_texture_u8(
@@ -558,6 +650,7 @@ pub fn upload_texture_u8(
         || list.len(src) != width * height * texel_size(t.format) {
         return Error(Invalid)
     }
+    synchronize(os, mut c)?
     let staging = new_buffer(os, c, list.len(src), 0, 0)?
     let result = match alloc_command(os, c) {
         Error(e) => Error(e),

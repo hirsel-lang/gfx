@@ -1,5 +1,7 @@
 type Frame {
     cmd: u64,
+    copy_cmd: u64,
+    upload: Buffer,
     fence: u64,
     acquire: u64,
     submitted: u64,
@@ -19,7 +21,6 @@ fn alloc_command(os: Service, c: Context) -> Result[u64, Failure] waits {
 fn begin_command(os: Service, cmd: u64, mut w: PacketScratch) -> Result[(), Failure] waits {
     reset_block(mut w.packet, 32)
     word(mut w.packet, 0, 42)
-    word(mut w.packet, 16, 1)
     frame_issue(os, "vkBeginCommandBuffer", inline.as_list([cmd, 0u64]), 2, mut w)
 }
 
@@ -50,6 +51,8 @@ fn setup_frames(os: Service, mut c: Context) -> Result[(), Failure] waits {
             mut c.frames,
             Frame(
                 cmd: cmd,
+                copy_cmd: 0,
+                upload: empty_buffer(),
                 fence: fence,
                 acquire: 0,
                 submitted: 0,
@@ -57,6 +60,10 @@ fn setup_frames(os: Service, mut c: Context) -> Result[(), Failure] waits {
                 retired: no_timestamps(0, 0),
             ),
         )
+        let copy_cmd = alloc_command(os, c)?
+        c.frames[i].copy_cmd = copy_cmd
+        let upload = new_buffer(os, c, 2 * TRANSFER_BYTES, 4, 0)?
+        c.frames[i].upload = upload
         if c.surface != 0 {
             c.frames[i].acquire = semaphore(os, c.device)?
         }
@@ -118,6 +125,7 @@ fn swapchain_info(c: Context, caps: Bytes, mode: u32) -> Result[Packet, Failure]
 }
 
 fn recreate(os: Service, mut c: Context, preference: u32) -> Result[(), Failure] waits {
+    invalidate_commands(mut c)
     let mut caps = block(52)
     issue(os, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", [c.physical, c.surface, 0], 4, mut caps)?
     let mut formats = block(8 + 256 * 8)
@@ -155,7 +163,7 @@ fn recreate(os: Service, mut c: Context, preference: u32) -> Result[(), Failure]
         }
     }
     let mut info = swapchain_info(c, caps.data, mode)?
-    wait_idle(os, c)?
+    wait_idle(os, mut c)?
     let chain = create_handle(os, "vkCreateSwapchainKHR", c.device, mut info)?
     destroy_chain(os, c)
     list.clear(mut c.images)
@@ -307,6 +315,7 @@ pub fn frame_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64
             return Error(Invalid)
         }
     }
+    c.flushed = false
     c.phase = 1
     Ok(c.serial + 1)
 }

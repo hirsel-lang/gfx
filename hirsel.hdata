@@ -35,6 +35,7 @@ pkg_v1.Package(
         ("vulkan/resources.hirsel", "vulkan"),
         ("vulkan/pipeline.hirsel", "vulkan"),
         ("vulkan/commands.hirsel", "vulkan"),
+        ("vulkan/replay.hirsel", "vulkan"),
         ("vulkan/wayland.hirsel", "vulkan"),
         ("vulkan/input.hirsel", "vulkan"),
     ],

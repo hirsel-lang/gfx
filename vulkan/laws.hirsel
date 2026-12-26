@@ -785,6 +785,8 @@ fn command_law() -> Result[(), Failure] waits {
     c.resize = false
     let f = Frame(
         cmd: 99,
+        copy_cmd: 0,
+        upload: empty_buffer(),
         fence: 55,
         acquire: 0,
         submitted: 0,
@@ -814,7 +816,15 @@ fn command_law() -> Result[(), Failure] waits {
     )
     list.push(
         mut c.pipelines,
-        Pipeline(handle: 555, compute: false, cull: 0, color: 43, depth: 0, samples: 1),
+        Pipeline(
+            handle: 555,
+            draw_index: false,
+            compute: false,
+            cull: 0,
+            color: 43,
+            depth: 0,
+            samples: 1,
+        ),
     )
     match frame_encode(os, mut c, stream) {
         Error(Unavailable(s)) => assert(s == "observed draw"),
@@ -936,7 +946,7 @@ fn observe_probe(
             word(mut p, 16, 1)
         },
         "vkMapMemory" => {
-            assert(args[3] == 364)
+            assert(args[3] == 364 || args[3] == 2 * TRANSFER_BYTES)
             wide(mut p, 0, 0x6200000000)
         },
         "vkCmdBeginRendering" => {

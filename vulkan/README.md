@@ -109,10 +109,23 @@ operations (201–213), the six interface tokens (214–219), dispatcher (220),
 queue (221) and xkbcommon (301–308). The remaining restricted libc cases
 101–103 and 105–107 and persistent protocol upload (109) use Wayland.
 
-Mapped reads and shared writes require a retired device. A slot-owned write
+Direct mapped reads and direct shared writes require a retired device. A slot-owned write
 uses case 108 with mask 2 and four words `[address, 0, size, fence]`. Use the
 acquired slot's fence for every chunk of the mapping, through late latch and
 before resetting that fence. The other slot may still have work in flight.
+
+Each slot also owns 64 KiB for shared buffer updates and 64 KiB for indexed
+draw arguments. While another frame is running, up to 64 updates between
+acquisition and encoding use ordered buffer copies on the same queue.
+Readback, overflow and late shared writes flush and synchronize first.
+The frame fence covers the copies and all command buffers in that submission.
+
+An executable command buffer can be reused after its slot retires. The
+backend checks the command bytes, incoming texture layouts and acquired
+image, then checks each new indexed draw against its index buffer. Those
+draw arguments live in slot memory. Resource destruction, descriptor updates
+and swapchain replacement invalidate recordings. Adjacent draws share one
+indirect command when the shaders do not observe the draw index.
 
 The argument list holds up to eight words. A set bit i in the mask changes argument i
 from an offset to a pointer into the same mutable 8-byte-aligned packet.
@@ -232,7 +245,7 @@ Its virtual probe stops at the 364-byte mapped readback request. Only the
 live probe can verify the returned pixels.
 
 The backend currently uses coherent host-visible buffers even for
-device-only requests, conservative idle waits for shared uploads, one mip
+device-only requests, one mip
 and layer per texture and one sample or 4x MSAA. The window path uses
 versioned output and data-device proxies, reports logical and pixel geometry,
 and supports bounded focused clipboard transfers. Restoring a visible cursor

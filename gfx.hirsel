@@ -1798,7 +1798,7 @@ pub fn frame_latch_and_submit(
 pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
     match ctx.backend {
         Mac(mut m) => metal.wait_idle(mut m) ?=> apple_error,
-        Vk(v) => vulkan.wait_idle(v.os, v.gpu) ?=> map_failure,
+        Vk(mut v) => vulkan.wait_idle(v.os, mut v.gpu) ?=> map_failure,
         Closed => return Error(invalid()),
     }
     Ok(())

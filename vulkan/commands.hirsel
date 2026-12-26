@@ -188,6 +188,7 @@ fn transition(
 }
 
 type Recording {
+    batch: u64,
     cmd: u64,
     dynamic: u32,
     viewport: (u64, u64, u64),
@@ -553,6 +554,11 @@ fn bind_pipeline(
         inline.as_list([r.cmd, point, pipe.handle]),
         mut c.scratch,
     )?
+    r.batch = if pipe.draw_index {
+        1u64
+    } else {
+        c.max_draws
+    }
     if !compute && r.dynamic & 4 == 0 {
         frame_simple(os, "vkCmdSetCullMode", inline.as_list([r.cmd, pipe.cull]), mut c.scratch)?
     }
@@ -845,8 +851,13 @@ fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), 
     }
 }
 
-fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] waits {
-    let cmd = c.frames[c.serial % 2].cmd
+fn record_commands(
+    os: Service,
+    mut c: Context,
+    stream: Bytes,
+    cmd: u64,
+    indirect_offset: u64,
+) -> Result[u64, Failure] waits {
     frame_simple(os, "vkResetCommandBuffer", inline.as_list([cmd, 0u64]), mut c.scratch)?
     begin_command(os, cmd, mut c.scratch)?
     if c.queries != 0 {
@@ -861,6 +872,7 @@ fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] wai
     frame_simple(os, "vkCmdSetDepthBias", inline.as_list([cmd, 0u64, 0u64, 0u64]), mut c.scratch)?
     let mut r = Recording(
         cmd: cmd,
+        batch: 1,
         dynamic: 0,
         viewport: (0, 0, 0),
         scissor: (0, 0),
@@ -875,7 +887,24 @@ fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] wai
         timestamps: 0,
     )
     let mut at = 0u64
+    let mut offset = indirect_offset
     while at < list.len(stream) {
+        if offset != 0 && short(stream, at) == 12 {
+            let mut count = 1u64
+            at += 24
+            while count < r.batch && at < list.len(stream) && short(stream, at) == 12 {
+                count += 1
+                at += 24
+            }
+            frame_simple(
+                os,
+                "vkCmdDrawIndexedIndirect",
+                inline.as_list([cmd, c.frames[c.serial % 2].upload.handle, offset, count, 20u64]),
+                mut c.scratch,
+            )?
+            offset += count * 20
+            continue
+        }
         let next = at + short(stream, at + 2)
         lower(os, mut c, mut r, list.slice(stream, at, next))?
         at = next
@@ -883,8 +912,8 @@ fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] wai
     if c.chain != 0 {
         let _ = transition(os, mut c, cmd, SWAP, 4, 1000001002)?
     }
-    c.encoded_marks = r.timestamps
-    frame_simple(os, "vkEndCommandBuffer", inline.as_list([cmd]), mut c.scratch)
+    frame_simple(os, "vkEndCommandBuffer", inline.as_list([cmd]), mut c.scratch)?
+    Ok(r.timestamps)
 }
 
 pub fn frame_encode(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] waits {
@@ -892,6 +921,7 @@ pub fn frame_encode(os: Service, mut c: Context, stream: Bytes) -> Result[(), Fa
         return Error(Invalid)
     }
     validate(stream)?
+    flush_transfers(os, mut c)?
     list.clear(mut c.layouts)
     for t in c.textures {
         list.push(mut c.layouts, t.layout)

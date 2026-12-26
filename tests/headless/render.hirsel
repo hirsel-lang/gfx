@@ -1067,6 +1067,160 @@ fn ui_pipeline(
     )
 }
 
+@test
+fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.GfxError] waits {
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
+    let pipeline = ui_pipeline(
+        mut ctx,
+        shader(shaders, "ui_vs.spv"),
+        shader(shaders, "ui_fs.spv"),
+        0,
+    )?
+    let target = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 8,
+            height: 8,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_RT | gpu.TEX_TRANSFER_SRC,
+            sample_count: 1,
+        ),
+    )?
+    let white = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 1,
+            height: 1,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_SAMPLED,
+            sample_count: 1,
+        ),
+    )?
+    gpu.upload_texture_u8(mut ctx, white, 0, 0, filled(4, 0xff))?
+    let mut quad: Bytes = list.with_capacity(96)
+    put_quad(mut quad, 0.0, 0.0, 8.0, 8.0, 0xffffffff)
+    let vertices = gpu.create_buffer(mut ctx, 96, gpu.USAGE_STORAGE)?
+    gpu.upload_u8(mut ctx, vertices, 0, quad)?
+    let indices = gpu.create_buffer(mut ctx, 24, gpu.USAGE_INDEX)?
+    let dst = gpu.create_buffer(mut ctx, 256, gpu.USAGE_READBACK)?
+    let depth = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 8,
+            height: 8,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_D32_FLOAT,
+            usage: gpu.TEX_DEPTH,
+            sample_count: 1,
+        ),
+    )?
+    let mut enc = gpu.cmd.new_encoder(1024)
+    let none = gpu.TEX_ID_NONE
+    let clear = gpu.cmd.pack_render_flags(
+        gpu.cmd.LOAD_CLEAR,
+        gpu.cmd.STORE_STORE,
+        gpu.cmd.LOAD_CLEAR,
+        0,
+        1,
+    )
+    gpu.cmd.timestamp(mut enc, 0)
+    gpu.cmd.begin_render(
+        mut enc,
+        none,
+        none,
+        gpu.texture_id(depth),
+        clear,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        8,
+        8,
+    )
+    gpu.cmd.end_render(mut enc)
+    let mut push: Bytes = list.with_capacity(20)
+    list.put_word_le(mut push, gpu.buffer_id(vertices))
+    list.put_word_le(mut push, gpu.texture_id(white))
+    list.put_word_le(mut push, 1u32)
+    std.codec.put_f32(mut push, 0.125)
+    std.codec.put_f32(mut push, 0.125)
+    gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_VERTEX | gpu.cmd.STAGE_FRAGMENT, 0, push)?
+    gpu.cmd.begin_render(
+        mut enc,
+        gpu.texture_id(target),
+        none,
+        none,
+        clear,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        8,
+        8,
+    )
+    gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
+    gpu.cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.cmd.INDEX_U32)
+    gpu.cmd.set_dynamic_state(mut enc, 7, 0.0, 0.0, 8.0, 8.0, 0, 0, 8, 8, 0, 0.0)
+    for _ in 0u64 .. 12 {
+        gpu.cmd.draw_indexed(mut enc, 0, 1, 0, 0, 0)
+    }
+    let count_at = list.len(enc.buf) + 4
+    gpu.cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
+    gpu.cmd.end_render(mut enc)
+    gpu.cmd.timestamp(mut enc, 1)
+    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
+    gpu.cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
+    let mut pixels = filled(256, 0)
+    let visible: List[u32] = [0, 1, 2, 0, 2, 3]
+    let hidden: List[u32] = [0, 0, 0, 0, 0, 0]
+    for mode in 0u64 .. 3 {
+        let waits_before = gpu.idle_wait_count(ctx)?
+        for frame in 0u64 .. 6 {
+            begin(mut ctx)?
+            let last = frame == 5
+            let work = bound bytes 0 {
+                gpu.upload_u32(mut ctx, indices, 0, hidden)?
+                if last && mode != 2 {
+                    gpu.upload_u32(mut ctx, indices, 0, visible)?
+                }
+                if last {
+                    list.set_word_le(mut enc.buf, count_at, 7u32)
+                    refused(gpu.frame_encode(mut ctx, enc.buf), gpu.ERR_INVALID_ARG)
+                }
+                let count = if last && mode == 1 {
+                    0u32
+                } else {
+                    6u32
+                }
+                list.set_word_le(mut enc.buf, count_at, count)
+                submit(mut ctx, dst, enc.buf)
+            }
+            match take work {
+                Ok(take result) => result?,
+                Error(_) => fail("replaying a frame allocated"),
+            }
+        }
+        assert(gpu.idle_wait_count(ctx)? == waits_before)
+        gpu.download_u8(mut ctx, dst, 0, mut pixels)?
+        let expected = if mode == 0 {
+            0xffffffffu32
+        } else {
+            0xff000000u32
+        }
+        for i in 0u64 .. 64 {
+            assert(read_word(pixels, i * 4) == expected)
+        }
+    }
+    Ok(())
+}
+
 // Draws an 8x8 image through the pipeline, texture, push constant and indexed draw calls and
 // compares every pixel with the image above, one 8-bit step per channel allowed for the backend's
 // UNORM rounding. Nothing sets dynamic state, so the viewport is the whole target. The quads wind

@@ -1,4 +1,5 @@
 type Pipeline {
+    draw_index: bool,
     handle: u64,
     compute: bool,
     cull: u64,
@@ -8,7 +9,7 @@ type Pipeline {
 }
 
 fn empty_pipeline() -> Pipeline {
-    Pipeline(handle: 0, compute: false, cull: 0, color: 0, depth: 0, samples: 1)
+    Pipeline(draw_index: false, handle: 0, compute: false, cull: 0, color: 0, depth: 0, samples: 1)
 }
 
 fn pipeline_slot(mut c: Context, requested: u32) -> Result[u64, Failure] {
@@ -59,6 +60,17 @@ fn entry(spv: Bytes, model: u32) -> Result[Bytes, Failure] {
         at = end
     }
     Error(Invalid)
+}
+
+// A shader observing SPIR-V BuiltIn DrawIndex must see zero for every
+// original direct draw. A coincident literal also conservatively disables batching.
+fn uses_draw_index(code: Bytes) -> bool {
+    for i in 5u64 .. list.len(code) / 4 {
+        if u32_at(code, 4 * i) == 4426 {
+            return true
+        }
+    }
+    false
 }
 
 fn shader(os: Service, c: Context, spv: Bytes) -> Result[u64, Failure] waits {
@@ -215,6 +227,7 @@ pub fn create_graphics_pipeline(
     }
     let vs_name = entry(vertex, 0)?
     let fs_name = entry(fragment, 4)?
+    pipe.draw_index = uses_draw_index(vertex) || uses_draw_index(fragment)
     let vs = shader(os, c, vertex)?
     let result = match shader(os, c, fragment) {
         Error(e) => Error(e),
@@ -239,6 +252,7 @@ pub fn destroy_pipeline(os: Service, mut c: Context, id: u32) -> Result[(), Fail
         return Error(Invalid)
     }
     synchronize(os, mut c)?
+    invalidate_commands(mut c)
     dispose(os, "vkDestroyPipeline", c.device, c.pipelines[slot].handle)
     c.pipelines[slot] = empty_pipeline()
     Ok(())

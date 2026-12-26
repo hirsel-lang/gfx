@@ -18,6 +18,13 @@ pub opaque type Context {
     layout: u64,
     samplers: List[u64],
     frames: List[Frame],
+    pending: List[Transfer],
+    staged: u64,
+    flushed: bool,
+    recordings: List[CachedCommands],
+    draws: Bytes,
+    signature: Bytes,
+    max_draws: u64,
     serial: u64,
     phase: u32,
     chain: u64,
@@ -79,6 +86,13 @@ fn empty_context(width: u32, height: u32) -> Context {
         layout: 0,
         samplers: [],
         frames: [],
+        pending: list.with_capacity(TRANSFER_COUNT),
+        staged: 0,
+        flushed: false,
+        recordings: [command_cache(), command_cache()],
+        draws: list.with_capacity(TRANSFER_BYTES),
+        signature: list.with_capacity(TRANSFER_BYTES + 12),
+        max_draws: 1,
         serial: 0,
         phase: 0,
         chain: 0,
@@ -243,6 +257,7 @@ fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] waits {
                 Error(e) => return Error(e),
                 Ok(dev) => {
                     c.device = dev
+                    c.max_draws = arg(props.data, 560)
                     c.physical = gpu
                     c.family = int.narrow(j)
                     c.adapter = adapter_properties(props.data, u32_at(families.data, 16 + j * 24))
@@ -457,7 +472,7 @@ pub fn owner_id(c: Context) -> u64 {
     c.device
 }
 
-pub fn wait_idle(os: Service, c: Context) -> Result[(), Failure] waits {
+fn drain_device(os: Service, c: Context) -> Result[(), Failure] waits {
     let Some(take mut w) = cell.replace(c.polling, None) else {
         return Error(Busy)
     }
@@ -473,9 +488,10 @@ pub fn idle_wait_count(c: Context) -> u64 {
 
 pub fn destroy(os: Service, take c: Context) waits {
     if c.device != 0 {
-        let _ = wait_idle(os, c)
+        let _ = drain_device(os, c)
         destroy_chain(os, c)
         for f in c.frames {
+            free_buffer(os, c.device, f.upload)
             dispose(os, "vkDestroySemaphore", c.device, f.acquire)
             dispose(os, "vkDestroyFence", c.device, f.fence)
         }

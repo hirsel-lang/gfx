@@ -1,0 +1,120 @@
+//! A retired slot can submit its executable commands again. Only the indexed
+//! draw operands live in mapped memory. All other packet bytes must match.
+
+type CachedCommands {
+    valid: bool,
+    signature: Bytes,
+    before: List[u32],
+    after: List[u32],
+    marks: u64
+}
+
+fn command_cache() -> CachedCommands {
+    CachedCommands(
+        valid: false,
+        signature: list.with_capacity(TRANSFER_BYTES + 12),
+        before: list.with_capacity(TEXTURE_SLOTS),
+        after: list.with_capacity(TEXTURE_SLOTS),
+        marks: 0,
+    )
+}
+
+fn invalidate_commands(mut c: Context) {
+    for i in 0u64 .. list.len(c.recordings) {
+        c.recordings[i].valid = false
+    }
+}
+
+fn prepare_draws(mut c: Context, stream: Bytes) -> Result[bool, Failure] {
+    list.clear(mut c.draws)
+    list.clear(mut c.signature)
+    if c.chain != 0 {
+        list.put_word_le(mut c.signature, c.image)
+        list.put_word_le(mut c.signature, c.images[c.image].layout)
+    }
+    let mut indices = 0u64
+    let mut at = 0u64
+    let mut start = 0u64
+    while at < list.len(stream) {
+        let op = short(stream, at)
+        let next = at + short(stream, at + 2)
+        if op == 18 {
+            return Ok(false)
+        }
+        if op == 11 {
+            let off = u64_at(stream, at + 8)
+            let width = 2 + 2 * arg(stream, at + 16)
+            let ib = frame_buffer(c, arg(stream, at + 4), 2, off, width)?
+            indices = (ib.size - off) / width
+        } else if op == 12 {
+            if arg(stream, at + 12) + arg(stream, at + 4) > indices {
+                return Error(Invalid)
+            }
+            list.append(mut c.signature, list.slice(stream, start, at + 4))
+            list.append(mut c.draws, list.slice(stream, at + 4, next))
+            start = next
+        }
+        at = next
+    }
+    list.append(mut c.signature, list.slice(stream, start, at))
+    Ok(true)
+}
+
+fn reusable(c: Context, index: u64) -> bool {
+    let entry = view c.recordings[index]
+    if !entry.valid
+        || list.len(entry.before) != list.len(c.textures)
+        || entry.signature != c.signature {
+        return false
+    }
+    for i in 0u64 .. list.len(c.textures) {
+        if entry.before[i] != c.textures[i].layout {
+            return false
+        }
+    }
+    true
+}
+
+fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] waits {
+    let index = c.serial % 2
+    let f = c.frames[index]
+    let n = list.len(stream)
+    if n < 512 || n > TRANSFER_BYTES || !prepare_draws(mut c, stream)? {
+        c.recordings[index].valid = false
+        let marks = record_commands(os, mut c, stream, f.cmd, 0)?
+        c.encoded_marks = marks
+        return Ok(())
+    }
+    let draws = MappedWrite(
+        address: f.upload.mapped + TRANSFER_BYTES,
+        fence: Some(f.fence),
+        transfer: None,
+    )
+    write_mapped(os, mut c.scratch, draws, c.draws)?
+    if reusable(c, index) {
+        for i in 0u64 .. list.len(c.textures) {
+            c.textures[i].layout = c.recordings[index].after[i]
+        }
+        if c.chain != 0 {
+            c.images[c.image].layout = 1000001002
+        }
+        c.encoded_marks = c.recordings[index].marks
+        return Ok(())
+    }
+    c.recordings[index].valid = false
+    list.clear(mut c.recordings[index].before)
+    for t in c.textures {
+        list.push(mut c.recordings[index].before, t.layout)
+    }
+    let marks = record_commands(os, mut c, stream, f.cmd, TRANSFER_BYTES)?
+    list.clear(mut c.recordings[index].after)
+    for t in c.textures {
+        list.push(mut c.recordings[index].after, t.layout)
+    }
+    list.clear(mut c.recordings[index].signature)
+    list.append(mut c.recordings[index].signature, c.signature)
+    c.recordings[index].marks = marks
+    c.recordings[index].valid = true
+    c.encoded_marks = marks
+    Ok(())
+}
