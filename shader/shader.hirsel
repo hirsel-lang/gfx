@@ -122,6 +122,17 @@ type Code: key =
     | Fetch
     | BeginIf
     | Otherwise
+    | BeginLoop
+    | BreakIf
+    | LocalVar
+    | LocalGet
+    | LocalSet
+    | SharedVar
+    | SharedLoad
+    | SharedStore
+    | SharedAdd
+    | AtomicAdd
+    | Barrier
     | End
 
 type Node {
@@ -294,7 +305,7 @@ pub fn bytes_le(compiled: Compiled) -> Bytes {
     take data
 }
 
-/// Suitable for a Hirsel computed constant. An invalid shader fails constant evaluation.
+/// Freeze a program at initialization. Use hirsel_source for generated static assets.
 pub fn embed(p: Program) -> Embedded {
     let take compiled = result.unwrap(compile(p))
     let spirv_bytes = bytebuf.freeze(bytes_le(compiled))
@@ -304,4 +315,74 @@ pub fn embed(p: Program) -> Embedded {
         spirv: take spirv_bytes,
         metal: take metal,
     )
+}
+
+pub opaque type Local {
+    slot: Value
+}
+
+pub opaque type Shared {
+    slot: Value
+}
+
+/// Define an invocation-local variable. Each get snapshots its value at that point.
+pub fn local(initial: Value, mut p: Program) -> Local {
+    Local(slot: emit(LocalVar, initial.ty, initial, NONE, NONE, NONE, mut p))
+}
+
+pub fn get(variable: Local, mut p: Program) -> Value {
+    emit(LocalGet, variable.slot.ty, variable.slot, NONE, NONE, NONE, mut p)
+}
+
+pub fn set(variable: Local, value: Value, mut p: Program) {
+    let _ = emit(LocalSet, variable.slot.ty, variable.slot, value, NONE, NONE, mut p)
+}
+
+pub fn begin_loop(mut p: Program) {
+    let _ = leaf(BeginLoop, B, mut p)
+}
+
+pub fn break_if(condition: Value, mut p: Program) {
+    let _ = emit(BreakIf, B, condition, NONE, NONE, NONE, mut p)
+}
+
+/// Allocate one uninitialized atomic word per workgroup. Declare at entry scope.
+pub fn shared_word(mut p: Program) -> Shared {
+    Shared(slot: leaf(SharedVar, U, mut p))
+}
+
+pub fn shared_load(word: Shared, mut p: Program) -> Value {
+    emit(SharedLoad, U, word.slot, NONE, NONE, NONE, mut p)
+}
+
+pub fn shared_store(word: Shared, value: Value, mut p: Program) {
+    let _ = emit(SharedStore, U, word.slot, value, NONE, NONE, mut p)
+}
+
+pub fn shared_add(word: Shared, delta: Value, mut p: Program) -> Value {
+    emit(SharedAdd, U, word.slot, delta, NONE, NONE, mut p)
+}
+
+pub fn atomic_add(buffer: Value, word: Value, delta: Value, mut p: Program) -> Value {
+    emit(AtomicAdd, U, buffer, word, delta, NONE, mut p)
+}
+
+pub fn group_barrier(mut p: Program) {
+    let _ = leaf(Barrier, U, mut p)
+}
+
+/// Produce standalone Hirsel accessors for a stage. The generated module only needs std.
+pub fn hirsel_source(p: Program, suffix: String) -> Result[String, Diagnostic] {
+    if !identifier(suffix) {
+        return Error(Diagnostic(instruction: 0, reason: BadName))
+    }
+    let c = compile(p)?
+    let mut source = "pub fn shader_\(suffix)(metal: bool) -> Bytes {\n    if metal {\n        return b\"\(c.entry)\"\n    }\n    result.unwrap(std.base64.decode_to_bytes(\""
+    string.push_base64(mut source, bytes_le(c))
+    string.push(
+        mut source, "\"))\n}\n\npub fn msl_\(suffix)() -> String {\n    result.unwrap(string.from_utf8(result.unwrap(std.base64.decode_to_bytes(\"",
+    )
+    string.push_base64(mut source, string.as_bytes(c.metal))
+    string.push(mut source, "\"))))\n}\n")
+    Ok(take source)
 }

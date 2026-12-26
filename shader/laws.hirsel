@@ -163,6 +163,15 @@ fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
     result.unwrap(shader.link(vertex, fragment))
     report(vertex, out)?
     report(fragment, out)?
+    let source = result.unwrap(shader.hirsel_source(vertex, "ui_vs"))
+    assert(string.starts_with(
+        source,
+        "pub fn shader_ui_vs(metal: bool) -> Bytes {\n    if metal {\n        return b\"vs_ui\"",
+    ))
+    assert(!result.is_ok(shader.hirsel_source(vertex, "ui vs")))
+    assert(source == result.unwrap(shader.hirsel_source(vertex, "ui_vs")))
+    report(cull(), out)?
+    reject_control()
     for width in 1u32 .. 5u32 {
         let mut p = shader.program("invalid", Fragment, 0)
         let x = shader.splat(shader.real(1.0, mut p), width, mut p)

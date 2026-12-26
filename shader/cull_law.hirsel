@@ -1,0 +1,141 @@
+//! Threadgroup compaction into VisibleBlock and DrawIndexedIndirectArgs.
+
+fn visible_face(direction: V, lo: V, hi: V, eye: V, mut p: P) -> V {
+    let mut visible = shader.binary(Ge, direction, shader.uint(6, mut p), mut p)
+    let axes = [1u32, 0u32, 2u32]
+    for i in 0u64 .. 6u64 {
+        let axis = axes[i / 2]
+        let camera = shader.lane(eye, axis, mut p)
+        let facing = if i % 2 == 0 {
+            shader.binary(Ge, camera, shader.lane(lo, axis, mut p), mut p)
+        } else {
+            shader.binary(Le, camera, shader.lane(hi, axis, mut p), mut p)
+        }
+        let matches = shader.binary(Eq, direction, shader.uint(int.narrow(i), mut p), mut p)
+        visible = shader.ternary(Choose, matches, facing, visible, mut p)
+    }
+    visible
+}
+
+fn visible_block(blocks: V, base: V, uniforms: V, count: V, direction: V, mut p: P) -> V {
+    let lo = shader.read_vector(blocks, base, shader.F3, mut p)
+    let upper = shader.binary(Add, base, shader.uint(4, mut p), mut p)
+    let hi = shader.read_vector(blocks, upper, shader.F3, mut p)
+    let eye = shader.read_vector(uniforms, shader.uint(24, mut p), shader.F3, mut p)
+    let face = visible_face(direction, lo, hi, eye, mut p)
+    let zero = shader.uint(0, mut p)
+    let nonempty = shader.binary(Gt, count, zero, mut p)
+    let keep = shader.local(shader.binary(And, nonempty, face, mut p), mut p)
+    let plane = shader.local(zero, mut p)
+    let limit = shader.uint(6, mut p)
+    let origin = shader.real(0.0, mut p)
+    shader.begin_loop(mut p)
+    let k = shader.get(plane, mut p)
+    shader.break_if(shader.binary(Ge, k, limit, mut p), mut p)
+    shader.break_if(shader.unary(Not, shader.get(keep, mut p), mut p), mut p)
+    let index = shader.binary(Mul, k, shader.uint(4, mut p), mut p)
+    let equation = shader.read_vector(uniforms, index, shader.F4, mut p)
+    let normal = shader.xyz(equation, mut p)
+    let positive = shader.binary(Ge, normal, shader.splat(origin, 3, mut p), mut p)
+    let point = shader.ternary(Choose, positive, hi, lo, mut p)
+    let dist = shader.binary(Dot, normal, point, mut p)
+    let signed = shader.binary(Add, dist, shader.lane(equation, 3, mut p), mut p)
+    shader.set(keep, shader.binary(Ge, signed, origin, mut p), mut p)
+    shader.set(plane, shader.binary(Add, k, shader.uint(1, mut p), mut p), mut p)
+    shader.end(mut p)
+    shader.get(keep, mut p)
+}
+
+fn cull() -> P {
+    let mut p = shader.program("cs_voxel_cull", Compute(x: 64, y: 1, z: 1), 8)
+    let index = shader.lane(shader.input(GridId, shader.U3, mut p), 0, mut p)
+    let local_id = shader.input(LocalIndex, shader.U, mut p)
+    let blocks = shader.push(0, mut p)
+    let uniforms = shader.push(1, mut p)
+    let visible = shader.push(2, mut p)
+    let indirect = shader.push(3, mut p)
+    let block_count = shader.push(4, mut p)
+    let zero = shader.uint(0, mut p)
+    let one = shader.uint(1, mut p)
+    let leader = shader.binary(Eq, local_id, zero, mut p)
+    let total = shader.shared_word(mut p)
+    let first = shader.shared_word(mut p)
+    shader.begin_if(leader, mut p)
+    shader.shared_store(total, zero, mut p)
+    shader.end(mut p)
+    shader.group_barrier(mut p)
+    let base = shader.binary(Mul, index, shader.uint(12, mut p), mut p)
+    let slot = shader.local(zero, mut p)
+    let keep = shader.local(shader.binary(Ne, zero, zero, mut p), mut p)
+    let count = shader.local(zero, mut p)
+    let direction = shader.local(zero, mut p)
+    shader.begin_if(shader.binary(Lt, index, block_count, mut p), mut p)
+    let flags = shader.load_at(blocks, base, 7, mut p)
+    let quads = shader.binary(BitAnd, flags, shader.uint(255, mut p), mut p)
+    let shifted = shader.binary(Shr, flags, shader.uint(8, mut p), mut p)
+    let face = shader.binary(BitAnd, shifted, shader.uint(7, mut p), mut p)
+    let survives = visible_block(blocks, base, uniforms, quads, face, mut p)
+    shader.set(keep, survives, mut p)
+    shader.begin_if(survives, mut p)
+    shader.set(count, quads, mut p)
+    shader.set(direction, face, mut p)
+    shader.set(slot, shader.shared_add(total, one, mut p), mut p)
+    shader.end(mut p)
+    shader.end(mut p)
+    shader.group_barrier(mut p)
+    let size = shader.shared_load(total, mut p)
+    let nonempty = shader.binary(Gt, size, zero, mut p)
+    shader.begin_if(shader.binary(And, leader, nonempty, mut p), mut p)
+    let instances = shader.binary(Mul, size, shader.uint(64, mut p), mut p)
+    let previous = shader.atomic_add(indirect, one, instances, mut p)
+    shader.store(indirect, zero, shader.uint(6, mut p), mut p)
+    shader.shared_store(first, shader.binary(Shr, previous, shader.uint(6, mut p), mut p), mut p)
+    shader.end(mut p)
+    shader.group_barrier(mut p)
+    shader.begin_if(shader.get(keep, mut p), mut p)
+    let dest = shader.binary(Add, shader.shared_load(first, mut p), shader.get(slot, mut p), mut p)
+    let address = shader.binary(Mul, dest, shader.uint(8, mut p), mut p)
+    let words = [
+        shader.load_at(blocks, base, 3, mut p),
+        shader.get(count, mut p),
+        shader.load_at(blocks, base, 8, mut p),
+        shader.load_at(blocks, base, 9, mut p),
+        shader.load_at(blocks, base, 10, mut p),
+        shader.get(direction, mut p),
+        zero,
+        zero,
+    ]
+    for j in 0u64 .. 8u64 {
+        let offset = shader.binary(Add, address, shader.uint(int.narrow(j), mut p), mut p)
+        shader.store(visible, offset, words[j], mut p)
+    }
+    shader.end(mut p)
+    take p
+}
+
+fn reject_control() {
+    let stage: shader.Stage = Compute(x: 64, y: 1, z: 1)
+    let mut divergent = shader.program("divergent", stage, 0)
+    let id = shader.input(LocalIndex, shader.U, mut divergent)
+    let zero = shader.uint(0, mut divergent)
+    shader.begin_if(shader.binary(Eq, id, zero, mut divergent), mut divergent)
+    shader.group_barrier(mut divergent)
+    shader.end(mut divergent)
+    rejects(divergent, BadControl)
+    let mut unbounded = shader.program("unbounded", stage, 0)
+    shader.begin_loop(mut unbounded)
+    shader.end(mut unbounded)
+    rejects(unbounded, BadControl)
+    let mut escape = shader.program("escape", stage, 0)
+    let n = shader.uint(1, mut escape)
+    shader.begin_if(shader.binary(Eq, n, n, mut escape), mut escape)
+    let slot = shader.local(n, mut escape)
+    shader.otherwise(mut escape)
+    shader.set(slot, n, mut escape)
+    shader.end(mut escape)
+    rejects(escape, BadReference)
+    let mut graphics = shader.program("atomic", Fragment, 0)
+    let x = shader.uint(0, mut graphics)
+    let _ = shader.atomic_add(x, x, x, mut graphics)
+    rejects(graphics, BadStage)
+}

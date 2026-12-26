@@ -109,7 +109,34 @@ fn valid_math(n: Node) -> bool {
 
 type Scope {
     start: u64,
-    alternate: bool
+    alternate: bool,
+    looping: bool,
+    has_exit: bool,
+}
+
+fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
+    if argument == 0 {
+        match use_code {
+            LocalGet | LocalSet => return definition == LocalVar,
+            SharedStore | SharedAdd | SharedLoad => return definition == SharedVar,
+            _ => (),
+        }
+    }
+    match definition {
+        Output(_)
+            | Store
+            | BeginIf
+            | Otherwise
+            | End
+            | BeginLoop
+            | BreakIf
+            | LocalVar
+            | LocalSet
+            | SharedVar
+            | SharedStore
+            | Barrier => false,
+        _ => true,
+    }
 }
 
 fn invalidate(mut live: List[bool], start: u64) {
@@ -135,6 +162,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
         false
     }
     let mut complete = compute
+    let mut shared_count = 0u32
     let mut ports: List[Port] = list.new()
     let mut live: List[bool] = list.new()
     let mut scopes: List[Scope] = list.new()
@@ -146,10 +174,14 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
         if n.ty.lanes == 0 || n.ty.lanes > 4 {
             return Error(bad)
         }
-        for arg in n.args {
+        for arg_index in 0u64 .. 4u64 {
+            let arg = n.args[arg_index]
             if arg.id != 0 {
                 let j: u64 = int.widen(arg.id - 1)
-                if j >= i || !live[j] || p.nodes[j].ty != arg.ty {
+                if j >= i
+                    || !live[j]
+                    || p.nodes[j].ty != arg.ty
+                    || !reference_ok(n.code, arg_index, p.nodes[j].code) {
                     return Error(Diagnostic(instruction: i + 1, reason: BadReference))
                 }
             }
@@ -184,7 +216,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
             Load => if a != U || b != U {
                 return Error(bad)
             },
-            Store => {
+            Store | AtomicAdd => {
                 if !compute {
                     return Error(stage)
                 }
@@ -203,21 +235,70 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
             Fetch => if a != U || b != I2 || c != U {
                 return Error(bad)
             },
-            BeginIf => {
+            LocalSet => if a != b {
+                return Error(bad)
+            },
+            SharedVar | SharedLoad | SharedStore | SharedAdd | Barrier => {
+                if !compute {
+                    return Error(stage)
+                }
+                if (n.code == Barrier || n.code == SharedVar) && depth != 0 {
+                    return Error(control)
+                }
+                if n.code == SharedVar {
+                    shared_count += 1
+                    if shared_count > 4096 {
+                        return Error(layout)
+                    }
+                }
+                if (n.code == SharedStore || n.code == SharedAdd) && b != U {
+                    return Error(bad)
+                }
+            },
+            BeginIf | BeginLoop => {
+                if n.code == BeginIf && a != B {
+                    return Error(bad)
+                }
+                if depth >= 128 {
+                    return Error(control)
+                }
+                list.push(
+                    mut scopes,
+                    Scope(
+                        start: i + 1,
+                        alternate: false,
+                        looping: n.code == BeginLoop,
+                        has_exit: false,
+                    ),
+                )
+            },
+            BreakIf => {
                 if a != B {
                     return Error(bad)
                 }
-                list.push(mut scopes, Scope(start: i + 1, alternate: false))
+                let mut enclosing = depth
+                while enclosing > 0 && !scopes[enclosing - 1].looping {
+                    enclosing -= 1
+                }
+                if enclosing == 0 {
+                    return Error(control)
+                }
+                scopes[enclosing - 1].has_exit = true
             },
             Otherwise => {
-                if depth == 0 || scopes[depth - 1].alternate {
+                if depth == 0 || scopes[depth - 1].alternate || scopes[depth - 1].looping {
                     return Error(control)
                 }
                 invalidate(mut live, scopes[depth - 1].start)
-                scopes[depth - 1] = Scope(start: i + 1, alternate: true)
+                scopes[
+                    depth - 1
+                ] = Scope(start: i + 1, alternate: true, looping: false, has_exit: false)
             },
             End => {
                 let Some(scope) = list.pop(mut scopes) else {
+                    return Error(control)
+                }
+                if scope.looping && !scope.has_exit {
                     return Error(control)
                 }
                 invalidate(mut live, scope.start)

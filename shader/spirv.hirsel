@@ -45,11 +45,20 @@ const PUSH_WORD_PTR: u32 = 94
 
 const PUSH_DATA: u32 = 95
 
+const GROUP_PTR: u32 = 96
+
+const DEVICE_SCOPE: u32 = 97
+
+const GROUP_SCOPE: u32 = 98
+
+const GROUP_ACQUIRE_RELEASE: u32 = 99
+
 const VALUE_BASE: u32 = 100
 
 type Branch {
     merge: u32,
-    other: u32
+    other: u32,
+    header: u32,
 }
 
 type Module {
@@ -129,7 +138,7 @@ fn resources(p: Program) -> Resources {
     let mut r = Resources(buffers: false, textures: false, samplers: false, push: false)
     for n in p.nodes {
         match n.code {
-            Load | Store => {
+            Load | Store | AtomicAdd => {
                 r.buffers = true
             },
             Sample | SampleLod => {
@@ -164,8 +173,13 @@ fn declarations(mut m: Module, r: Resources, words: u32) {
     for id in 5u32 .. 21u32 {
         inst(mut m.globals, 32, [id + 16, 1, id])
         inst(mut m.globals, 32, [id + 32, 3, id])
+        inst(mut m.globals, 32, [id + 48, 7, id])
     }
     inst(mut m.globals, 43, [tid(U), ZERO_ID, 0])
+    inst(mut m.globals, 43, [tid(U), DEVICE_SCOPE, 1])
+    inst(mut m.globals, 43, [tid(U), GROUP_SCOPE, 2])
+    inst(mut m.globals, 43, [tid(U), GROUP_ACQUIRE_RELEASE, 0x108])
+    inst(mut m.globals, 32, [GROUP_PTR, 4, tid(U)])
     inst(mut m.globals, 43, [tid(U), HEAP_LEN, 4096])
     if r.buffers {
         inst(mut m.globals, 29, [BUFFER_WORDS, tid(U)])
@@ -314,17 +328,48 @@ fn lower(n: Node, id: u32, mut m: Module) {
         One(op) => calc(unary_op(op, kind), ty, id, [a], mut m),
         Two(op) => calc(binary_op(op, kind), ty, id, [a, b], mut m),
         Three(op) => calc(ternary_op(op, kind), ty, id, [a, b, c], mut m),
-        Load | Store => {
+        Load | Store | AtomicAdd => {
             let ptr = fresh(mut m)
             inst(mut m.body, 65, [STORAGE_WORD_PTR, ptr, BUFFERS, a, ZERO_ID, b])
             nonuniform(mut m, ptr)
             if n.code == Load {
                 inst(mut m.body, 61, [ty, id, ptr])
+            } else if n.code == AtomicAdd {
+                inst(mut m.body, 234, [ty, id, ptr, DEVICE_SCOPE, ZERO_ID, c])
             } else {
                 inst(mut m.body, 62, [ptr, c])
             }
         },
         Sample | SampleLod | Fetch => texture_op(n.code, id, a, b, c, d, mut m),
+        LocalVar => inst(mut m.body, 62, [id, a]),
+        LocalGet => inst(mut m.body, 61, [ty, id, a]),
+        LocalSet => inst(mut m.body, 62, [a, b]),
+        SharedVar => variable(mut m, GROUP_PTR, id, 4),
+        SharedStore => inst(mut m.body, 228, [a, GROUP_SCOPE, ZERO_ID, b]),
+        SharedLoad => inst(mut m.body, 227, [ty, id, a, GROUP_SCOPE, ZERO_ID]),
+        SharedAdd => inst(mut m.body, 234, [ty, id, a, GROUP_SCOPE, ZERO_ID, b]),
+        Barrier => inst(mut m.body, 224, [GROUP_SCOPE, GROUP_SCOPE, GROUP_ACQUIRE_RELEASE]),
+        BeginLoop => {
+            let header = fresh(mut m)
+            let body = fresh(mut m)
+            let other = fresh(mut m)
+            let merge = fresh(mut m)
+            branch_to(mut m, header, header)
+            inst(mut m.body, 246, [merge, other, 0])
+            branch_to(mut m, body, body)
+            list.push(mut m.branches, Branch(merge, other, header))
+        },
+        BreakIf => {
+            let mut k = list.len(m.branches)
+            while m.branches[k - 1].header == 0 {
+                k -= 1
+            }
+            let target = m.branches[k - 1].merge
+            let next = fresh(mut m)
+            inst(mut m.body, 247, [next, 0])
+            inst(mut m.body, 250, [a, target, next])
+            inst(mut m.body, 248, [next])
+        },
         BeginIf => {
             let yes = fresh(mut m)
             let other = fresh(mut m)
@@ -332,19 +377,24 @@ fn lower(n: Node, id: u32, mut m: Module) {
             inst(mut m.body, 247, [merge, 0])
             inst(mut m.body, 250, [a, yes, other])
             inst(mut m.body, 248, [yes])
-            list.push(mut m.branches, Branch(merge, other))
+            list.push(mut m.branches, Branch(merge, other, header: 0))
         },
         Otherwise => {
             let br = option.unwrap(list.pop(mut m.branches))
             branch_to(mut m, br.merge, br.other)
-            list.push(mut m.branches, Branch(merge: br.merge, other: 0))
+            list.push(mut m.branches, Branch(merge: br.merge, other: 0, header: 0))
         },
         End => {
             let br = option.unwrap(list.pop(mut m.branches))
-            if br.other != 0 {
-                branch_to(mut m, br.merge, br.other)
+            if br.header != 0 {
+                branch_to(mut m, br.other, br.other)
+                branch_to(mut m, br.header, br.merge)
+            } else {
+                if br.other != 0 {
+                    branch_to(mut m, br.merge, br.other)
+                }
+                branch_to(mut m, br.merge, br.merge)
             }
-            branch_to(mut m, br.merge, br.merge)
         },
     }
 }
@@ -364,6 +414,12 @@ fn spirv(p: Program) -> Words {
     inst(mut m.body, 54, [VOID_ID, ENTRY_ID, 0, FN_TYPE])
     let label = fresh(mut m)
     inst(mut m.body, 248, [label])
+    for i in 0u64 .. list.len(p.nodes) {
+        if p.nodes[i].code == LocalVar {
+            let index: u32 = int.narrow(i)
+            inst(mut m.body, 59, [tid(p.nodes[i].ty) + 48, VALUE_BASE + index + 1, 7])
+        }
+    }
     for i in 0u64 .. list.len(p.nodes) {
         let index: u32 = int.narrow(i)
         lower(p.nodes[i], VALUE_BASE + index + 1, mut m)

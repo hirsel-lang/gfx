@@ -146,6 +146,10 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
             "\(f.token)(v\(a), v\(b), v\(c))"
         },
         Load => "heap.buffers[v\(a)][v\(b)]",
+        LocalVar | LocalGet => "v\(a)",
+        SharedLoad => "atomic_load_explicit(&v\(a), memory_order_relaxed)",
+        SharedAdd => "atomic_fetch_add_explicit(&v\(a), v\(b), memory_order_relaxed)",
+        AtomicAdd => "atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(&heap.buffers[v\(a)][v\(b)]), v\(c), memory_order_relaxed)",
         Sample => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c))",
         SampleLod => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c), level(v\(d)))",
         Fetch => "heap.textures[v\(a)].read(uint2(v\(b)), v\(c))",
@@ -170,6 +174,17 @@ fn metal_source(p: Program) -> String {
         match n.code {
             Output(_) => string.push(mut out, "dst.a\(id) = v\(a);\n"),
             Store => string.push(mut out, "heap.buffers[v\(a)][v\(b)] = v\(c);\n"),
+            LocalSet => string.push(mut out, "v\(a) = v\(b);\n"),
+            SharedVar => string.push(mut out, "threadgroup atomic_uint v\(id);\n"),
+            SharedStore => string.push(
+                mut out, "atomic_store_explicit(&v\(a), v\(b), memory_order_relaxed);\n",
+            ),
+            Barrier => string.push(mut out, "threadgroup_barrier(mem_flags::mem_threadgroup);\n"),
+            BeginLoop => {
+                string.push(mut out, "while (true) {\n")
+                depth += 1
+            },
+            BreakIf => string.push(mut out, "if (v\(a)) break;\n"),
             BeginIf => {
                 string.push(mut out, "if (v\(a)) {\n");
                 depth += 1
