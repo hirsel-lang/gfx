@@ -34,6 +34,15 @@ pub type AppleCall {
     words: List[u64]
 }
 
+type CallScratch {
+    words: List[u64],
+    result: List[u64]
+}
+
+fn call_scratch() -> Cell[CallScratch] {
+    cell.new(CallScratch(words: list.with_capacity(13), result: [0]))
+}
+
 fn dispatch(
     session: Gfx,
     obj: u64,
@@ -43,21 +52,37 @@ fn dispatch(
     input: Bytes,
     mut out: Bytes,
 ) -> Result[u64, GfxError] waits {
+    let mut scratch = cell.replace(session.scratch, CallScratch(words: [], result: []))
+    let response = dispatch_into(session, obj, name, kind, args, input, mut out, mut scratch)
+    cell.set(session.scratch, take scratch)
+    take response
+}
+
+fn dispatch_into(
+    session: Gfx,
+    obj: u64,
+    name: String,
+    kind: Returns,
+    args: List[Argument],
+    input: Bytes,
+    mut out: Bytes,
+    mut scratch: CallScratch,
+) -> Result[u64, GfxError] waits {
     let size = list.len(out)
-    let call = project(obj, name, kind, args, input, size)
+    let p = project_into(obj, name, kind, args, input, size, mut scratch.words)
         ?=> |e| GfxError(code: e.code, message: "projection \(name)")
-    let mut result: List[u64] = [0]
-    let status = transport(session, call, input, mut out, mut result)
+    scratch.result[0] = 0
+    let status = transport(session, p, obj, name, scratch.words, input, mut out, mut scratch.result)
     if status == -1 {
         return Error(GfxError(code: ERR_UNSUPPORTED, message: clone(name)))
     }
     if status == -2 {
         return Error(GfxError(code: ERR_INVALID_ARG, message: "System \(name)"))
     }
-    if status != 0 || list.len(result) != 1 || list.len(out) != size {
+    if status != 0 || list.len(scratch.result) != 1 || list.len(out) != size {
         return Error(error_for_code(ERR_DEVICE_LOST))
     }
-    let word = result[0]
+    let word = scratch.result[0]
     if (kind == Boolean && word > 1) || (kind == Short && word > 65535) {
         return Error(GfxError(code: ERR_INVALID_ARG, message: "result \(name) \(word)"))
     }
@@ -87,9 +112,26 @@ fn required(value: u64, name: String) -> Result[u64, GfxError] {
 }
 
 fn cls(os: Gfx, name: String) -> Result[u64, GfxError] waits {
-    let mut data = clone(string.as_bytes(name))
-    list.push(mut data, 0)
-    required(invoke(os, 0, "objc_getClass", Integer, [Input], data)?, name)
+    let raw = string.as_bytes(name)
+    let n = list.len(raw)
+    if n >= 64 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let mut data = [0u8; 64]
+    for i in 0 .. n {
+        data[i] = raw[i]
+    }
+    required(
+        invoke(
+            os,
+            0,
+            "objc_getClass",
+            Integer,
+            inline.as_list([Input]),
+            list.slice(inline.as_list(data), 0, n + 1),
+        )?,
+        name,
+    )
 }
 
 fn get(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[u64, GfxError] waits {
@@ -112,7 +154,7 @@ fn send(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[(), Gfx
 }
 
 fn set(os: Gfx, obj: u64, name: String, value: u64) -> Result[(), GfxError] waits {
-    send(os, obj, name, [Word(value)])
+    send(os, obj, name, inline.as_list([Word(value)]))
 }
 
 fn flag(os: Gfx, obj: u64, name: String) -> Result[bool, GfxError] waits {
@@ -195,7 +237,7 @@ fn release(os: Gfx, obj: u64) waits {
 
 fn write_buffer(os: Gfx, obj: u64, off: u64, data: Bytes) -> Result[(), GfxError] waits {
     if list.len(data) != 0 {
-        let _ = invoke(os, obj, "contents", CopyIn, [Word(off)], data)?
+        let _ = invoke(os, obj, "contents", CopyIn, inline.as_list([Word(off)]), data)?
     }
     Ok(())
 }
@@ -208,13 +250,13 @@ fn read_object(
     mut out: Bytes,
 ) -> Result[(), GfxError] waits {
     if list.len(out) != 0 {
-        let _ = dispatch(os, obj, selector, CopyOut, [Word(off)], b"", mut out)?
+        let _ = dispatch(os, obj, selector, CopyOut, inline.as_list([Word(off)]), b"", mut out)?
     }
     Ok(())
 }
 
 fn now(os: Gfx) -> Result[u64, GfxError] waits {
-    let ns = invoke(os, 0, "clock_gettime_nsec_np", Integer, [Word(8)], b"")?
+    let ns = invoke(os, 0, "clock_gettime_nsec_np", Integer, inline.as_list([Word(8u64)]), b"")?
     if ns == 0xffffffffffffffff {
         return Error(error_for_code(ERR_DEVICE_LOST))
     }

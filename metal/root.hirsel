@@ -1,4 +1,5 @@
 pub opaque resource type Gfx {
+    scratch: Cell[CallScratch],
     grant: Foreign[gfx.Gfx],
     handle: foreign.Ptr[vulkan.SessionKind]
 } drop(s) {
@@ -9,12 +10,13 @@ pub opaque resource type Gfx {
 }
 
 pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Gfx, GfxError] waits {
+    let take scratch = call_scratch()
     match target.os {
         Macos => match native.vk_open(grant) {
             None => Error(error_for_code(ERR_UNSUPPORTED)),
-            Some(handle) => match Gfx(grant, handle) {
+            Some(handle) => match Gfx(take scratch, grant, handle) {
                 Ok(take session) => Ok(take session),
-                Error((_, (f, p))) => {
+                Error((_, (_, f, p))) => {
                     native.vk_close(f, p)
                     Error(error_for_code(ERR_OOM))
                 },
@@ -26,7 +28,10 @@ pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Gfx, GfxError] waits {
 
 fn transport(
     session: Gfx,
-    call: AppleCall,
+    p: Prototype,
+    receiver: u64,
+    name: String,
+    words: List[u64],
     input: Bytes,
     mut out: Bytes,
     mut result: List[u64],
@@ -35,9 +40,9 @@ fn transport(
         Macos => native.apple_call(
             session.grant,
             session.handle,
-            call.op,
-            call.receiver,
-            call.words,
+            p.op,
+            receiver,
+            words,
             input,
             mut out,
             mut result,

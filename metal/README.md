@@ -40,7 +40,9 @@ let first = gfx.poll_timestamp(mut ctx, timing.frame_id, 0)?
   IDs and 32 sampler IDs. Samplers 0 and 1 select linear and nearest filtering.
 * The four-byte little-endian packet header contains the u16 opcode and u16
   padded length. The backend accepts both 48- and 56-byte dynamic state.
-  It resolves all resource references before executing the plan. Use
+  A first pass validates the full stream and records the sampled pass boundaries.
+  A second pass sends each command with borrowed arguments. This keeps command
+  storage independent of the number of draws, buffers and passes. Use
   `TEX_ID_SWAPCHAIN` for the drawable and `TEX_ID_NONE` for an absent attachment.
   A render-to-sampled barrier publishes the stored color or resolve target.
   Indirect-count draws and binary pipeline caches return `ERR_UNSUPPORTED`.
@@ -57,7 +59,8 @@ let first = gfx.poll_timestamp(mut ctx, timing.frame_id, 0)?
   are bytes. Source ranges count bytes for A/B/C and words for SourceU32.
   The backend checks the entire batch before writing in order, so later spans
   can overwrite earlier spans. Each byte slice goes directly to the mapped
-  buffer through one System copy. Word slices are packed little-endian first.
+  buffer through one System copy. Word and camera uploads use 4 KiB
+  little-endian chunks after validating the full destination range.
 * `try_frame_begin` stages `nextDrawable` on an NSOperationQueue and returns
   `Busy` until ready. On `NeedsRecreate`, call `frame_begin` to acknowledge the
   resize, fetch the new surface and rebuild targets. A live resize commits,
@@ -204,3 +207,18 @@ slots. It checks scatter range failures before the first write, slot reuse,
 batch replay and frame boundaries. A virtual headless frame exercises bootstrap,
 blit, late camera upload, submission and delayed counter resolution through
 the checked dispatch path. This law does not exercise a physical GPU.
+
+On Apple Silicon, stage the root graphics package and `tests/metal` as sibling
+workspace members named `gfx` and `metal`. Point `shaders` at the directory
+containing `hgfx_shaders.metallib` built from `shaders/out/*.metal`.
+
+```sh
+hirsel test metal --all --exact local/gfx_metal_law@0/frame/metal_frame_zero_bytes \
+  --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --grant Fs --rebind-dir shaders="$SHADER_DIR"
+```
+
+This law runs eight headless frames under `bound bytes 0`, including acquisition,
+scatter, command encoding, late camera writes, submission and retirement.
+GPU readback checks both halves of each image drawn by direct and indirect
+indexed calls, plus the first and last camera values and the final scatter word.
+The bound measures Hirsel allocations. Metal still owns its native objects.

@@ -1,5 +1,5 @@
-//! Validate an entire gfx stream before touching the command buffer. The plan
-//! contains resolved Metal objects, byte offsets and arm64 argument shapes.
+//! Walk the same stream twice. Validation and timestamp planning finish before
+//! encoding, and each Metal call borrows its arguments only for that step.
 type Pass {
     color: u64,
     resolve: u64,
@@ -9,21 +9,22 @@ type Pass {
     z: f64
 }
 
-type Step =
+scoped type Step =
     Compute
     | Blit
     | Render(Pass)
-    | Issue(String, List[Argument], Bytes)
+    | Issue(View[String], View[List[Argument]], View[Bytes])
     | Finish
     | Stamp(u32)
 
 type Mode: key = Idle | Computing | Rendering
 
-type Encoder {
-    steps: List[Step],
+scoped type Encoder {
+    emit: scoped fn(Step) -> Result[(), GfxError] waits,
     mode: Mode,
-    push: Bytes,
-    hidden: Bytes,
+    push: Inline[u8, 128],
+    pushed: u64,
+    hidden: Inline[u8, 4096],
     stored: u32,
     dynamic: bool,
     bound: bool,
@@ -119,28 +120,38 @@ fn target(t: Tables, id: u32, drawable: u64) -> Result[u64, GfxError] {
     image_object(t, id)
 }
 
-fn issue(mut e: Encoder, take name: String, take args: List[Argument]) {
-    list.push(mut e.steps, Issue(take name, take args, b""))
+fn command(
+    e: Encoder,
+    name: String,
+    args: List[Argument],
+    data: Bytes,
+) -> Result[(), GfxError] waits {
+    (e.emit)(Issue(view name, view args, view data))
 }
 
-fn end(mut e: Encoder) {
+fn issue(e: Encoder, name: String, args: List[Argument]) -> Result[(), GfxError] waits {
+    command(e, name, args, b"")
+}
+
+fn end(mut e: Encoder) -> Result[(), GfxError] waits {
     if e.mode != Idle {
-        list.push(mut e.steps, Finish)
+        (e.emit)(Finish)?
     }
     e.mode = Idle
     e.bound = false
+    Ok(())
 }
 
-fn resident(mut e: Encoder, t: Tables) {
+fn resident(e: Encoder, t: Tables) -> Result[(), GfxError] waits {
     for i in 1 .. list.len(t.buffers) {
         let obj = t.buffers[i].obj
         if obj == 0 {
             continue
         }
         if e.mode == Computing {
-            issue(mut e, "useResource:usage:", [Word(obj), Word(3)])
+            issue(e, "useResource:usage:", inline.as_list([Word(obj), Word(3)]))?
         } else {
-            issue(mut e, "useResource:usage:stages:", [Word(obj), Word(1), Word(3)])
+            issue(e, "useResource:usage:stages:", inline.as_list([Word(obj), Word(1), Word(3)]))?
         }
     }
     for i in 1 .. list.len(t.textures) {
@@ -150,9 +161,9 @@ fn resident(mut e: Encoder, t: Tables) {
         }
         if e.mode == Computing {
             issue(
-                mut e,
+                e,
                 "useResource:usage:",
-                [
+                inline.as_list([
                     Word(tex.obj),
                     Word(
                         if (tex.desc.usage & TEX_STORAGE) != 0 {
@@ -161,12 +172,17 @@ fn resident(mut e: Encoder, t: Tables) {
                             1
                         },
                     ),
-                ],
-            )
+                ]),
+            )?
         } else if (tex.desc.usage & TEX_SAMPLED) != 0 && e.hidden[i] == 0 {
-            issue(mut e, "useResource:usage:stages:", [Word(tex.obj), Word(1), Word(2)])
+            issue(
+                e,
+                "useResource:usage:stages:",
+                inline.as_list([Word(tex.obj), Word(1), Word(2)]),
+            )?
         }
     }
+    Ok(())
 }
 
 fn begin_render(
@@ -175,11 +191,11 @@ fn begin_render(
     drawable: u64,
     b: Bytes,
     i: u64,
-) -> Result[(), GfxError] {
+) -> Result[(), GfxError] waits {
     if e.mode == Rendering {
         return Error(invalid())
     }
-    end(mut e)
+    end(mut e)?
     let id = u(b, i + 4)
     let dst = u(b, i + 8)
     let flags = u(b, i + 16)
@@ -194,10 +210,10 @@ fn begin_render(
     if (color == 0 && depth == 0) || (store == 2 && (color == 0 || resolve == 0)) {
         return Error(invalid())
     }
-    if (int.widen(id) : u64) < list.len(e.hidden) {
+    if (int.widen(id) : u64) < list.len(t.textures) {
         e.hidden[id] = 1
     }
-    if resolve != 0 && (int.widen(dst) : u64) < list.len(e.hidden) {
+    if resolve != 0 && (int.widen(dst) : u64) < list.len(t.textures) {
         e.hidden[dst] = 1
     }
     e.stored = if store == 2 {
@@ -207,8 +223,7 @@ fn begin_render(
     } else {
         TEX_ID_NONE
     }
-    list.push(
-        mut e.steps,
+    (e.emit)(
         Render(Pass(
             color: color,
             resolve: resolve,
@@ -217,17 +232,17 @@ fn begin_render(
             clear: [fp(b, i + 20), fp(b, i + 24), fp(b, i + 28), fp(b, i + 32)],
             z: fp(b, i + 36),
         )),
-    )
+    )?
     e.mode = Rendering
     e.dynamic = false
-    resident(mut e, t)
-    issue(mut e, "setFrontFacingWinding:", [Word(1)])
-    issue(mut e, "setVertexBuffer:offset:atIndex:", [Word(t.heap), Word(0), Word(1)])
-    issue(mut e, "setFragmentBuffer:offset:atIndex:", [Word(t.heap), Word(0), Word(1)])
+    resident(e, t)?
+    issue(e, "setFrontFacingWinding:", inline.as_list([Word(1)]))?
+    issue(e, "setVertexBuffer:offset:atIndex:", inline.as_list([Word(t.heap), Word(0), Word(1)]))?
+    issue(e, "setFragmentBuffer:offset:atIndex:", inline.as_list([Word(t.heap), Word(0), Word(1)]))?
     Ok(())
 }
 
-fn pipeline(mut e: Encoder, t: Tables, id: u32, compute: bool) -> Result[(), GfxError] {
+fn pipeline(mut e: Encoder, t: Tables, id: u32, compute: bool) -> Result[(), GfxError] waits {
     if (int.widen(id) : u64) >= list.len(t.pipelines) {
         return Error(invalid())
     }
@@ -241,48 +256,41 @@ fn pipeline(mut e: Encoder, t: Tables, id: u32, compute: bool) -> Result[(), Gfx
         }
         if e.mode == Idle {
             e.mode = Computing
-            list.push(mut e.steps, Compute)
-            resident(mut e, t)
+            (e.emit)(Compute)?
+            resident(e, t)?
         }
-        issue(mut e, "setComputePipelineState:", [Word(p.obj)])
-        issue(mut e, "setBuffer:offset:atIndex:", [Word(t.heap), Word(0), Word(1)])
+        issue(e, "setComputePipelineState:", inline.as_list([Word(p.obj)]))?
+        issue(e, "setBuffer:offset:atIndex:", inline.as_list([Word(t.heap), Word(0), Word(1)]))?
     } else {
         if e.mode != Rendering {
             return Error(invalid())
         }
-        issue(mut e, "setRenderPipelineState:", [Word(p.obj)])
+        issue(e, "setRenderPipelineState:", inline.as_list([Word(p.obj)]))?
         if !e.dynamic {
-            issue(mut e, "setCullMode:", [Word(p.cull)])
+            issue(e, "setCullMode:", inline.as_list([Word(p.cull)]))?
         }
-        issue(mut e, "setDepthStencilState:", [Word(p.depth)])
+        issue(e, "setDepthStencilState:", inline.as_list([Word(p.depth)]))?
     }
     e.bound = true
     Ok(())
 }
 
-fn constants(mut e: Encoder, data: Bytes) {
+fn constants(e: Encoder, data: Bytes) -> Result[(), GfxError] waits {
     let n = list.len(data)
     if n == 0 {
-        return
+        return Ok(())
     }
+    let args: Inline[Argument, 3] = [Input, Word(n), Word(0)]
     if e.mode == Computing {
-        list.push(
-            mut e.steps,
-            Issue("setBytes:length:atIndex:", [Input, Word(n), Word(0)], clone(data)),
-        )
+        command(e, "setBytes:length:atIndex:", inline.as_list(args), data)?
     } else if e.mode == Rendering {
-        list.push(
-            mut e.steps,
-            Issue("setVertexBytes:length:atIndex:", [Input, Word(n), Word(0)], clone(data)),
-        )
-        list.push(
-            mut e.steps,
-            Issue("setFragmentBytes:length:atIndex:", [Input, Word(n), Word(0)], clone(data)),
-        )
+        command(e, "setVertexBytes:length:atIndex:", inline.as_list(args), data)?
+        command(e, "setFragmentBytes:length:atIndex:", inline.as_list(args), data)?
     }
+    Ok(())
 }
 
-fn dynamic_state(mut e: Encoder, b: Bytes, i: u64, size: u64) -> Result[(), GfxError] {
+fn dynamic_state(mut e: Encoder, b: Bytes, i: u64, size: u64) -> Result[(), GfxError] waits {
     if e.mode != Rendering {
         return Error(invalid())
     }
@@ -305,33 +313,37 @@ fn dynamic_state(mut e: Encoder, b: Bytes, i: u64, size: u64) -> Result[(), GfxE
             return Error(invalid())
         }
         issue(
-            mut e,
+            e,
             "setViewport:",
-            [Viewport(fp(b, i + 8), fp(b, i + 12), fp(b, i + 16), fp(b, i + 20), lo, hi)],
-        )
+            inline
+                .as_list([
+                Viewport(fp(b, i + 8), fp(b, i + 12), fp(b, i + 16), fp(b, i + 20), lo, hi),
+            ]),
+        )?
     }
     if (mask & 2) != 0 {
         issue(
-            mut e,
+            e,
             "setScissorRect:",
-            [
+            inline
+                .as_list([
                 Scissor(
                     nonnegative(u(b, i + 24)),
                     nonnegative(u(b, i + 28)),
                     int.widen(u(b, i + 32)),
                     int.widen(u(b, i + 36)),
                 ),
-            ],
-        )
+            ]),
+        )?
     }
     if (mask & 4) != 0 {
         let flags = u(b, i + 40)
         let mode = flags & 3
         e.dynamic = true
         issue(
-            mut e,
+            e,
             "setCullMode:",
-            [
+            inline.as_list([
                 Word(
                     if mode == 3 {
                         0
@@ -339,22 +351,22 @@ fn dynamic_state(mut e: Encoder, b: Bytes, i: u64, size: u64) -> Result[(), GfxE
                         int.widen(mode)
                     },
                 ),
-            ],
-        )
-        issue(mut e, "setFrontFacingWinding:", [Word(bit((flags & 4) == 0))])
+            ]),
+        )?
+        issue(e, "setFrontFacingWinding:", inline.as_list([Word(bit((flags & 4) == 0))]))?
     }
     if (mask & 8) != 0 {
         issue(
-            mut e,
+            e,
             "setDepthBias:slopeScale:clamp:",
-            [Single(float.from_bits32(u(b, i + 44))), Single(0.0), Single(0.0)],
-        )
+            inline.as_list([Single(float.from_bits32(u(b, i + 44))), Single(0.0), Single(0.0)]),
+        )?
     }
     Ok(())
 }
 
 fn indexed(
-    mut e: Encoder,
+    e: Encoder,
     obj: u64,
     count: u64,
     kind: u64,
@@ -362,11 +374,12 @@ fn indexed(
     instances: u64,
     base: u64,
     first: u64,
-) {
+) -> Result[(), GfxError] waits {
     issue(
-        mut e,
+        e,
         "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
-        [
+        inline
+            .as_list([
             Word(3),
             Word(count),
             Word(kind),
@@ -375,11 +388,12 @@ fn indexed(
             Word(instances),
             Word(base),
             Word(first),
-        ],
-    )
+        ]),
+    )?
+    Ok(())
 }
 
-fn draw(mut e: Encoder, t: Tables, b: Bytes, i: u64, indirect: bool) -> Result[(), GfxError] {
+fn draw(mut e: Encoder, t: Tables, b: Bytes, i: u64, indirect: bool) -> Result[(), GfxError] waits {
     if e.mode != Rendering || !e.bound || e.index == 0 {
         return Error(invalid())
     }
@@ -405,17 +419,18 @@ fn draw(mut e: Encoder, t: Tables, b: Bytes, i: u64, indirect: bool) -> Result[(
         let args = buffer(t, u(b, i + 4), start, size)?
         for k in 0 .. count {
             issue(
-                mut e,
+                e,
                 "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:",
-                [
+                inline
+                    .as_list([
                     Word(3),
                     Word(index_kind),
                     Word(obj),
                     Word(index_offset),
                     Word(args),
                     Word(start + k * stride),
-                ],
-            )
+                ]),
+            )?
         }
     } else {
         let count: u64 = int.widen(u(b, i + 4))
@@ -424,7 +439,7 @@ fn draw(mut e: Encoder, t: Tables, b: Bytes, i: u64, indirect: bool) -> Result[(
         let _ = buffer(t, e.index, index_offset, (count + skip) * unit)?
         let signed: i64 = int.widen((list.word_le(b, i + 16) : i32))
         indexed(
-            mut e,
+            e,
             obj,
             count,
             index_kind,
@@ -432,12 +447,12 @@ fn draw(mut e: Encoder, t: Tables, b: Bytes, i: u64, indirect: bool) -> Result[(
             int.widen(u(b, i + 8)),
             int.truncate(signed),
             int.widen(u(b, i + 20)),
-        )
+        )?
     }
     Ok(())
 }
 
-fn decals(mut e: Encoder, t: Tables, b: Bytes, i: u64) -> Result[(), GfxError] {
+fn decals(mut e: Encoder, t: Tables, b: Bytes, i: u64) -> Result[(), GfxError] waits {
     if e.mode != Rendering {
         return Error(invalid())
     }
@@ -451,49 +466,65 @@ fn decals(mut e: Encoder, t: Tables, b: Bytes, i: u64) -> Result[(), GfxError] {
     let _ = image_object(t, u(b, i + 12))?
     pipeline(mut e, t, u(b, i + 4), false)?
     issue(
-        mut e,
+        e,
         "setDepthBias:slopeScale:clamp:",
-        [
+        inline
+            .as_list([
             Single(float.from_bits32(u(b, i + 36))),
             Single(float.from_bits32(u(b, i + 40))),
             Single(0.0),
-        ],
-    )
-    let mut pc: Bytes = []
+        ]),
+    )?
+    let mut pc = [0u8; 32]
     let words: Inline[
         u32,
         8,
     ] = [u(b, i + 8), u(b, i + 12), u(b, i + 44), u(b, i + 16), u(b, i + 20), u(b, i + 28), 0, 0]
     for k in 0u64 .. 8u64 {
-        list.put_word_le(mut pc, words[k])
+        inline.set_word_le(mut pc, 4 * k, words[k])
     }
-    constants(mut e, pc)
-    indexed(mut e, ib, 6, 0, 0, int.widen(count), 0, int.widen(u(b, i + 28)))
-    issue(mut e, "setDepthBias:slopeScale:clamp:", [Single(0.0), Single(0.0), Single(0.0)])
+    constants(e, inline.as_list(pc))?
+    indexed(e, ib, 6, 0, 0, int.widen(count), 0, int.widen(u(b, i + 28)))?
+    issue(
+        e,
+        "setDepthBias:slopeScale:clamp:",
+        inline.as_list([Single(0.0), Single(0.0), Single(0.0)]),
+    )?
     Ok(())
 }
 
-fn blit(mut e: Encoder, t: Tables, op: u16, b: Bytes, i: u64) -> Result[(), GfxError] {
+fn blit(mut e: Encoder, t: Tables, op: u16, b: Bytes, i: u64) -> Result[(), GfxError] waits {
     if e.mode == Rendering {
         return Error(invalid())
     }
-    end(mut e)
-    list.push(mut e.steps, Blit)
+    end(mut e)?
+    (e.emit)(Blit)?
     let id = u(b, i + 4)
     if op == 2 {
         let size = wide(b, i + 32)
         let src = buffer(t, id, wide(b, i + 16), size)?
         let dst = buffer(t, u(b, i + 8), wide(b, i + 24), size)?
         issue(
-            mut e,
+            e,
             "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",
-            [Word(src), Word(wide(b, i + 16)), Word(dst), Word(wide(b, i + 24)), Word(size)],
-        )
+            inline
+                .as_list([
+                Word(src),
+                Word(wide(b, i + 16)),
+                Word(dst),
+                Word(wide(b, i + 24)),
+                Word(size),
+            ]),
+        )?
     } else if op == 3 {
         let off = wide(b, i + 8)
         let size = wide(b, i + 16)
         let dst = buffer(t, id, off, size)?
-        issue(mut e, "fillBuffer:range:value:", [Word(dst), Word(off), Word(size), Word(0)])
+        issue(
+            e,
+            "fillBuffer:range:value:",
+            inline.as_list([Word(dst), Word(off), Word(size), Word(0)]),
+        )?
     } else {
         let src = image_object(t, id)?
         let desc = t.textures[id].desc
@@ -516,9 +547,10 @@ fn blit(mut e: Encoder, t: Tables, op: u16, b: Bytes, i: u64) -> Result[(), GfxE
         }
         let dst = buffer(t, u(b, i + 8), off, row * h)?
         issue(
-            mut e,
+            e,
             "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:",
-            [
+            inline
+                .as_list([
                 Word(src),
                 Word(int.widen(layer)),
                 Word(int.widen(mip)),
@@ -528,19 +560,27 @@ fn blit(mut e: Encoder, t: Tables, op: u16, b: Bytes, i: u64) -> Result[(), GfxE
                 Word(off),
                 Word(row),
                 Word(row * h),
-            ],
-        )
+            ]),
+        )?
     }
-    list.push(mut e.steps, Finish)
+    (e.emit)(Finish)?
     Ok(())
 }
 
-fn lower(t: Tables, drawable: u64, b: Bytes) -> Result[List[Step], GfxError] {
+fn lower(
+    t: Tables,
+    drawable: u64,
+    b: Bytes,
+    emit: scoped fn(Step) -> Result[(), GfxError] waits,
+) -> Result[(), GfxError] waits {
     let mut e = Encoder(
-        steps: [],
+        emit: scoped fn(step: Step) -> Result[(), GfxError] waits {
+            emit(step)
+        },
         mode: Idle,
-        push: [],
-        hidden: [],
+        push: [0; 128],
+        pushed: 0,
+        hidden: [0; 4096],
         stored: TEX_ID_NONE,
         dynamic: false,
         bound: false,
@@ -548,7 +588,6 @@ fn lower(t: Tables, drawable: u64, b: Bytes) -> Result[List[Step], GfxError] {
         offset: 0,
         kind: 0,
     )
-    list.fill(mut e.hidden, list.len(t.textures), 0)
     let mut i = 0u64
     while i < list.len(b) {
         if list.len(b) - i < 8 {
@@ -563,13 +602,13 @@ fn lower(t: Tables, drawable: u64, b: Bytes) -> Result[List[Step], GfxError] {
                     if e.mode == Rendering {
                         return Error(invalid())
                     }
-                    if (int.widen(e.stored) : u64) < list.len(e.hidden) {
+                    if (int.widen(e.stored) : u64) < list.len(t.textures) {
                         e.hidden[e.stored] = 0
                     }
                     e.stored = TEX_ID_NONE
                 }
                 if e.mode == Computing && a != 16 {
-                    issue(mut e, "memoryBarrierWithScope:", [Word(3)])
+                    issue(e, "memoryBarrierWithScope:", inline.as_list([Word(3)]))?
                 }
             },
             2 | 3 | 17 => blit(mut e, t, op, b, i)?,
@@ -577,14 +616,13 @@ fn lower(t: Tables, drawable: u64, b: Bytes) -> Result[List[Step], GfxError] {
             5 => {
                 let off: u64 = int.widen(b[i + 6])
                 let n: u64 = int.widen(b[i + 7])
-                while list.len(e.push) < off + n {
-                    list.push(mut e.push, 0)
+                if e.pushed < off + n {
+                    e.pushed = off + n
                 }
                 for k in 0 .. n {
                     e.push[off + k] = b[i + 8 + k]
                 }
-                let data = clone(e.push)
-                constants(mut e, data)
+                constants(e, list.slice(inline.as_list(e.push), 0, e.pushed))?
             },
             6 | 7 => {
                 if e.mode != Computing {
@@ -592,21 +630,22 @@ fn lower(t: Tables, drawable: u64, b: Bytes) -> Result[List[Step], GfxError] {
                 }
                 if op == 6 {
                     issue(
-                        mut e,
+                        e,
                         "dispatchThreadgroups:threadsPerThreadgroup:",
-                        [
+                        inline
+                            .as_list([
                             Triple(int.widen(a), int.widen(u(b, i + 8)), int.widen(u(b, i + 12))),
                             Triple(64, 1, 1),
-                        ],
-                    )
+                        ]),
+                    )?
                 } else {
                     let off = wide(b, i + 8)
                     let src = buffer(t, a, off, 12)?
                     issue(
-                        mut e,
+                        e,
                         "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:",
-                        [Word(src), Word(off), Triple(64, 1, 1)],
-                    )
+                        inline.as_list([Word(src), Word(off), Triple(64, 1, 1)]),
+                    )?
                 }
             },
             8 => begin_render(mut e, t, drawable, b, i)?,
@@ -626,13 +665,13 @@ fn lower(t: Tables, drawable: u64, b: Bytes) -> Result[List[Step], GfxError] {
                 if e.mode != Rendering {
                     return Error(invalid())
                 }
-                end(mut e)
+                end(mut e)?
             },
             16 => {
                 if a >= 64 {
                     return Error(invalid())
                 }
-                list.push(mut e.steps, Stamp(a))
+                (e.emit)(Stamp(a))?
             },
             18 => decals(mut e, t, b, i)?,
             _ => return Error(invalid()),
@@ -642,7 +681,6 @@ fn lower(t: Tables, drawable: u64, b: Bytes) -> Result[List[Step], GfxError] {
     if e.mode == Rendering {
         return Error(invalid())
     }
-    end(mut e)
-    let Encoder(steps: take steps, ..) = take e
-    Ok(take steps)
+    end(mut e)?
+    Ok(())
 }

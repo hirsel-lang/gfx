@@ -60,7 +60,7 @@ fn pack_argument(tag: Operand, arg: Argument, size: u64, mut words: List[u64]) -
             if tag != Hfa2 {
                 return false
             }
-            list.append(mut words, [float.to_bits64(a), float.to_bits64(b)])
+            list.append(mut words, inline.as_list([float.to_bits64(a), float.to_bits64(b)]))
         },
         Quad(a, b, c, d) => {
             if tag != Hfa4 {
@@ -68,20 +68,26 @@ fn pack_argument(tag: Operand, arg: Argument, size: u64, mut words: List[u64]) -
             }
             list.append(
                 mut words,
-                [float.to_bits64(a), float.to_bits64(b), float.to_bits64(c), float.to_bits64(d)],
+                inline
+                    .as_list([
+                    float.to_bits64(a),
+                    float.to_bits64(b),
+                    float.to_bits64(c),
+                    float.to_bits64(d),
+                ]),
             )
         },
         Triple(a, b, c) => {
             if tag != Origin3 && tag != Size3 {
                 return false
             }
-            list.append(mut words, [a, b, c])
+            list.append(mut words, inline.as_list([a, b, c]))
         },
         Scissor(x, y, w, h) => {
             if tag != Scissor4 {
                 return false
             }
-            list.append(mut words, [x, y, w, h])
+            list.append(mut words, inline.as_list([x, y, w, h]))
         },
         Viewport(x, y, w, h, near, far) => {
             if tag != Viewport6 {
@@ -89,14 +95,15 @@ fn pack_argument(tag: Operand, arg: Argument, size: u64, mut words: List[u64]) -
             }
             list.append(
                 mut words,
-                [
+                inline
+                    .as_list([
                     float.to_bits64(x),
                     float.to_bits64(y),
                     float.to_bits64(w),
                     float.to_bits64(h),
                     float.to_bits64(near),
                     float.to_bits64(far),
-                ],
+                ]),
             )
         },
         Input => return tag == Source || tag == LiteralClass || tag == LiteralSelector,
@@ -114,7 +121,7 @@ fn valid_loans(p: Prototype, data: Bytes, out: u64) -> bool {
     if p.kind == CopyOut {
         return n == 0 && out > 0
     }
-    if list.len(p.operands) > 0 {
+    if p.count > 0 {
         match p.operands[0] {
             Source => return out == 0,
             LiteralClass => return out == 0 && class_literal(data),
@@ -133,17 +140,18 @@ fn valid_loans(p: Prototype, data: Bytes, out: u64) -> bool {
             }
 }
 
-fn project(
+fn project_into(
     receiver: u64,
     name: String,
     kind: Returns,
     args: List[Argument],
     input: Bytes,
     out: u64,
-) -> Result[AppleCall, GfxError] {
+    mut words: List[u64],
+) -> Result[Prototype, GfxError] {
     let p = prototype(name, kind)?
     if (receiver == 0) != (p.target == SystemEntry)
-        || list.len(args) != list.len(p.operands)
+        || list.len(args) != p.count
         || !valid_loans(p, input, out) {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -152,7 +160,7 @@ fn project(
     } else {
         list.len(input)
     }
-    let mut words: List[u64] = []
+    list.clear(mut words)
     for i in 0 .. list.len(args) {
         if !pack_argument(p.operands[i], args[i], size, mut words) {
             return Error(error_for_code(ERR_INVALID_ARG))
@@ -161,12 +169,5 @@ fn project(
     if name == "resolveCounterRange:" && words[0] + words[1] > 64 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
-    Ok(AppleCall(
-        op: p.op,
-        target: p.target,
-        receiver: receiver,
-        name: clone(name),
-        kind: kind,
-        words: take words,
-    ))
+    Ok(p)
 }

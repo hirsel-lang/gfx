@@ -12,7 +12,12 @@ pub opaque resource type Session {
     }
 }
 
-pub opaque type Gfx =
+pub opaque type Gfx {
+    scratch: Cell[CallScratch],
+    service: Service
+}
+
+type Service =
     Virtual(own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits)
     | Live(Session)
 
@@ -23,7 +28,7 @@ pub fn open_service(grant: Foreign[MetalService]) -> Result[Gfx, GfxError] waits
         Macos => match platform.session_new(grant) {
             None => Error(error_for_code(ERR_UNSUPPORTED)),
             Some(handle) => match Session(grant: grant, handle: handle) {
-                Ok(take session) => Ok(Live(take session)),
+                Ok(take session) => Ok(Gfx(scratch: call_scratch(), service: Live(take session))),
                 Error((_, (f, p))) => {
                     platform.session_release(f, p)
                     Error(error_for_code(ERR_OOM))
@@ -39,25 +44,42 @@ pub fn open_service(grant: Foreign[MetalService]) -> Result[Gfx, GfxError] waits
 pub fn virtual_service(
     take handler: own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits,
 ) -> Gfx {
-    Virtual(take handler)
+    Gfx(scratch: call_scratch(), service: Virtual(take handler))
 }
 
 fn transport(
     session: Gfx,
-    call: AppleCall,
+    p: Prototype,
+    receiver: u64,
+    name: String,
+    words: List[u64],
     input: Bytes,
     mut out: Bytes,
     mut result: List[u64],
 ) -> i32 waits {
-    match session {
-        Virtual(handler) => handler(call, input, mut out, mut result),
+    match session.service {
+        Virtual(
+            handler,
+        ) => handler(
+            AppleCall(
+                op: p.op,
+                target: p.target,
+                receiver,
+                name: clone(name),
+                kind: p.kind,
+                words: clone(words),
+            ),
+            input,
+            mut out,
+            mut result,
+        ),
         Live(s) => match target.os {
             Macos => platform.apple_call(
                 s.grant,
                 s.handle,
-                call.op,
-                call.receiver,
-                call.words,
+                p.op,
+                receiver,
+                words,
                 input,
                 mut out,
                 mut result,

@@ -32,54 +32,112 @@ type Samples {
     stop: u64
 }
 
-type SamplingPlan {
-    passes: List[Samples],
-    mask: u64
+type SampleAt {
+    pass: u64,
+    indices: Samples
 }
 
-fn plan_samples(steps: List[Step]) -> Result[SamplingPlan, GfxError] {
-    let mut plan = SamplingPlan(passes: [], mask: 0)
-    let mut next = SKIP
-    let mut open = false
-    let mut seen = 0u64
-    for i in 0 .. list.len(steps) {
-        match steps[i] {
-            Compute | Render(_) | Blit => {
-                if next != SKIP {
-                    plan.mask |= 1u64 << next
-                }
-                list.push(mut plan.passes, Samples(start: next, stop: SKIP))
-                next = SKIP
-                open = true
-            },
-            Finish => {
-                open = false
-            },
-            Stamp(slot) => {
-                if slot >= 64 || (seen & (1u64 << int.widen(slot))) != 0 {
-                    return Error(invalid())
-                }
-                seen |= 1u64 << int.widen(slot)
-                if open {
-                    if i + 1 == list.len(steps) {
-                        continue
-                    }
-                    let Finish = steps[i + 1] else {
-                        continue
-                    }
-                }
-                let n = list.len(plan.passes)
-                if n != 0 && plan.passes[n - 1].stop == SKIP {
-                    plan.passes[n - 1].stop = int.widen(slot)
-                    plan.mask |= 1u64 << int.widen(slot)
-                } else if next == SKIP {
-                    next = int.widen(slot)
-                }
-            },
-            Issue(_, _, _) => {},
-        }
+type SamplingPlan {
+    marks: Inline[SampleAt, 64],
+    count: u64,
+    passes: u64,
+    mask: u64,
+    seen: u64,
+    next: u64,
+    trailing: u64,
+    open: bool
+}
+
+fn no_samples() -> Samples {
+    Samples(start: SKIP, stop: SKIP)
+}
+
+fn sampling_plan() -> SamplingPlan {
+    SamplingPlan(
+        marks: [SampleAt(pass: 0, indices: no_samples()); 64],
+        count: 0,
+        passes: 0,
+        mask: 0,
+        seen: 0,
+        next: SKIP,
+        trailing: SKIP,
+        open: false,
+    )
+}
+
+fn mark(mut plan: SamplingPlan, slot: u64, start: bool) {
+    if plan.count == 0 || plan.marks[plan.count - 1].pass != plan.passes {
+        plan.marks[plan.count] = SampleAt(pass: plan.passes, indices: no_samples())
+        plan.count += 1
     }
-    Ok(take plan)
+    let i = plan.count - 1
+    if start {
+        plan.marks[i].indices.start = slot
+    } else {
+        plan.marks[i].indices.stop = slot
+    }
+    plan.mask |= 1u64 << slot
+}
+
+fn boundary_sample(mut plan: SamplingPlan, slot: u64) {
+    if plan.passes != 0
+        && (
+            plan.count == 0
+                || plan.marks[plan.count - 1].pass != plan.passes
+                || plan.marks[plan.count - 1].indices.stop == SKIP
+        ) {
+        mark(mut plan, slot, false)
+    } else if plan.next == SKIP {
+        plan.next = slot
+    }
+}
+
+fn plan_step(mut plan: SamplingPlan, step: Step) -> Result[(), GfxError] {
+    let trailing = plan.trailing
+    plan.trailing = SKIP
+    match step {
+        Compute | Render(_) | Blit => {
+            plan.passes += 1
+            if plan.next != SKIP {
+                let slot = plan.next
+                mark(mut plan, slot, true)
+                plan.next = SKIP
+            }
+            plan.open = true
+        },
+        Finish => {
+            plan.open = false
+            if trailing != SKIP {
+                boundary_sample(mut plan, trailing)
+            }
+        },
+        Stamp(slot) => {
+            if slot >= 64 || (plan.seen & (1u64 << int.widen(slot))) != 0 {
+                return Error(invalid())
+            }
+            plan.seen |= 1u64 << int.widen(slot)
+            if plan.open {
+                plan.trailing = int.widen(slot)
+            } else {
+                boundary_sample(mut plan, int.widen(slot))
+            }
+        },
+        Issue(_, _, _) => {},
+    }
+    Ok(())
+}
+
+fn plan_samples(t: Tables, drawable: u64, b: Bytes) -> Result[SamplingPlan, GfxError] waits {
+    let mut plan = sampling_plan()
+    lower(
+        t,
+        drawable,
+        b,
+        scoped fn(step: Step) -> Result[(), GfxError] waits {
+            plan_step(mut plan, step)
+        },
+    )?
+    Ok(plan)
 }
 
 fn attach(
@@ -93,7 +151,7 @@ fn attach(
         return Ok(())
     }
     let array = object(os, desc, "sampleBufferAttachments", [])?
-    let dest = object(os, array, "objectAtIndexedSubscript:", [Word(0)])?
+    let dest = object(os, array, "objectAtIndexedSubscript:", inline.as_list([Word(0)]))?
     set(os, dest, "setSampleBuffer:", buffer_obj)?
     if render {
         set(os, dest, "setStartOfVertexSampleIndex:", at.start)?
@@ -117,7 +175,7 @@ type Snapshot {
     mask: u64,
     ready: bool,
     period: f64,
-    data: Bytes
+    data: Inline[u8, 512]
 }
 
 type Counters {
@@ -125,11 +183,13 @@ type Counters {
     mach_ns: f64,
     last_period: Option[f64],
     start: ClockPair,
+    clocks: Bytes,
+    raw: Bytes,
     history: List[Snapshot]
 }
 
 fn snapshot(frame: u64, mask: u64) -> Snapshot {
-    Snapshot(frame: frame, mask: mask, ready: false, period: 0.0, data: [])
+    Snapshot(frame: frame, mask: mask, ready: false, period: 0.0, data: [0; 512])
 }
 
 fn empty_counters() -> Counters {
@@ -137,7 +197,13 @@ fn empty_counters() -> Counters {
     for _ in 0 .. HISTORY {
         list.push(mut history, snapshot(0, 0))
     }
+    let mut clocks: Bytes = []
+    let mut raw: Bytes = []
+    list.fill(mut clocks, 16, 0)
+    list.fill(mut raw, 512, 0)
     Counters(
+        clocks: take clocks,
+        raw: take raw,
         buffer: 0,
         mach_ns: 0.0,
         last_period: None,
@@ -220,15 +286,13 @@ pub fn adapter_info(ctx: Context) -> Result[AdapterInfo, GfxError] waits {
     ))
 }
 
-fn read_clocks(os: Gfx, gpu: u64) -> Result[ClockPair, GfxError] waits {
-    let mut pair: Bytes = []
-    list.fill(mut pair, 16, 0)
+fn read_clocks(os: Gfx, gpu: u64, mut pair: Bytes) -> Result[ClockPair, GfxError] waits {
     let _ = dispatch(
         os,
         gpu,
         "sampleTimestamps:gpuTimestamp:",
         Nothing,
-        [Output, OutputAt(8)],
+        inline.as_list([Output, OutputAt(8)]),
         b"",
         mut pair,
     )?
@@ -251,7 +315,7 @@ fn pending(c: Counters, frame: u64) -> bool noalloc {
     c.buffer != 0 && s.frame == frame && s.mask != 0 && !s.ready
 }
 
-fn store_results(mut c: Counters, frame: u64, stop: ClockPair, take raw: Bytes) {
+fn store_results(mut c: Counters, frame: u64, stop: ClockPair, raw: Bytes) {
     if !pending(c, frame) {
         return
     }
@@ -264,7 +328,7 @@ fn store_results(mut c: Counters, frame: u64, stop: ClockPair, take raw: Bytes) 
         c.history[at].mask = 0
         return
     }
-    c.history[at].data = take raw
+    c.history[at].data = option.unwrap(inline.from_bytes(raw))
     c.history[at].period = period
     c.history[at].ready = true
     c.last_period = Some(period)
@@ -274,14 +338,16 @@ fn resolve(os: Gfx, gpu: u64, mut c: Counters, frame: u64) -> Result[(), GfxErro
     if !pending(c, frame) {
         return Ok(())
     }
-    let stop = read_clocks(os, gpu)?
-    let data = get(os, c.buffer, "resolveCounterRange:", [Word(0), Word(64)])?
-    let mut raw: Bytes = []
+    let stop = read_clocks(os, gpu, mut c.clocks)?
+    let data = get(os, c.buffer, "resolveCounterRange:", inline.as_list([Word(0), Word(64)]))?
     if data != 0 && get(os, data, "length", [])? == 512 {
-        list.fill(mut raw, 512, 0)
-        read_object(os, data, "bytes", 0, mut raw)?
+        read_object(os, data, "bytes", 0, mut c.raw)?
+        let take raw = replace(mut c.raw, [])
+        store_results(mut c, frame, stop, raw)
+        c.raw = take raw
+    } else {
+        c.history[frame % HISTORY].mask = 0
     }
-    store_results(mut c, frame, stop, take raw)
     Ok(())
 }
 
@@ -299,7 +365,7 @@ fn query(c: Counters, frame: u64, slot: u32) -> TimestampQuery {
     if !s.ready {
         return NotReady
     }
-    let ticks = wide(s.data, 8u64 * int.widen(slot))
+    let ticks: u64 = inline.word_le(s.data, 8u64 * int.widen(slot))
     if ticks == SKIP {
         return Unsupported
     }

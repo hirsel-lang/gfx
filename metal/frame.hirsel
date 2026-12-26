@@ -5,7 +5,12 @@ fn pass_descriptor(os: Gfx, p: Pass) -> Result[u64, GfxError] waits {
         set(os, color, "setTexture:", p.color)?
         set(os, color, "setLoadAction:", int.widen(p.flags & 3))?
         set(os, color, "setStoreAction:", int.widen((p.flags >> 2) & 3))?
-        send(os, color, "setClearColor:", [Quad(p.clear[0], p.clear[1], p.clear[2], p.clear[3])])?
+        send(
+            os,
+            color,
+            "setClearColor:",
+            inline.as_list([Quad(p.clear[0], p.clear[1], p.clear[2], p.clear[3])]),
+        )?
         if p.resolve != 0 {
             set(os, color, "setResolveTexture:", p.resolve)?
         }
@@ -15,80 +20,98 @@ fn pass_descriptor(os: Gfx, p: Pass) -> Result[u64, GfxError] waits {
         set(os, depth, "setTexture:", p.depth)?
         set(os, depth, "setLoadAction:", int.widen((p.flags >> 4) & 3))?
         set(os, depth, "setStoreAction:", int.widen((p.flags >> 6) & 3))?
-        send(os, depth, "setClearDepth:", [Double(p.z)])?
+        send(os, depth, "setClearDepth:", inline.as_list([Double(p.z)]))?
     }
     Ok(desc)
 }
 
-fn execute(
+type Execution {
+    enc: u64,
+    pass: u64,
+    mark: u64
+}
+
+fn execute_step(
     os: Gfx,
     cb: u64,
-    steps: List[Step],
     counter: u64,
     plan: SamplingPlan,
+    mut state: Execution,
+    step: Step,
 ) -> Result[(), GfxError] waits {
-    let mut enc = 0u64
-    let mut pass = 0u64
-    for i in 0 .. list.len(steps) {
-        match steps[i] {
-            Compute | Blit => {
-                let compute = match steps[i] {
-                    Compute => true,
-                    _ => false
-                }
-                let s = plan.passes[pass]
-                pass += 1
-                if counter != 0 && (s.start != SKIP || s.stop != SKIP) {
-                    let desc = descriptor(
-                        os,
-                        if compute {
-                            "MTLComputePassDescriptor"
-                        } else {
-                            "MTLBlitPassDescriptor"
-                        },
-                    )?
-                    attach(os, desc, counter, s, false)?
-                    enc = object(
-                        os,
-                        cb,
-                        if compute {
-                            "computeCommandEncoderWithDescriptor:"
-                        } else {
-                            "blitCommandEncoderWithDescriptor:"
-                        },
-                        [Word(desc)],
-                    )?
-                } else {
-                    enc = object(
-                        os,
-                        cb,
-                        if compute {
-                            "computeCommandEncoder"
-                        } else {
-                            "blitCommandEncoder"
-                        },
-                        [],
-                    )?
-                }
-            },
-            Render(p) => {
-                let desc = pass_descriptor(os, p)?
-                attach(os, desc, counter, plan.passes[pass], true)?
-                pass += 1
-                enc = object(os, cb, "renderCommandEncoderWithDescriptor:", [Word(desc)])?
-            },
-            Stamp(_) => {},
-            Issue(name, args, data) => {
-                if let Error(take err) = invoke(os, enc, name, Nothing, args, data) {
-                    let _ = send(os, enc, "endEncoding", [])
-                    return Error(take err)
-                }
-            },
-            Finish => {
-                send(os, enc, "endEncoding", [])?
-                enc = 0
-            },
-        }
+    let mut samples = no_samples()
+    match step {
+        Compute | Render(_) | Blit => {
+            state.pass += 1
+            if state.mark < plan.count && plan.marks[state.mark].pass == state.pass {
+                samples = plan.marks[state.mark].indices
+                state.mark += 1
+            }
+        },
+        _ => {},
+    }
+    match step {
+        Compute | Blit => {
+            let compute = match step {
+                Compute => true,
+                _ => false
+            }
+            let s = samples
+            if counter != 0 && (s.start != SKIP || s.stop != SKIP) {
+                let desc = descriptor(
+                    os,
+                    if compute {
+                        "MTLComputePassDescriptor"
+                    } else {
+                        "MTLBlitPassDescriptor"
+                    },
+                )?
+                attach(os, desc, counter, s, false)?
+                state.enc = object(
+                    os,
+                    cb,
+                    if compute {
+                        "computeCommandEncoderWithDescriptor:"
+                    } else {
+                        "blitCommandEncoderWithDescriptor:"
+                    },
+                    inline.as_list([Word(desc)]),
+                )?
+            } else {
+                state.enc = object(
+                    os,
+                    cb,
+                    if compute {
+                        "computeCommandEncoder"
+                    } else {
+                        "blitCommandEncoder"
+                    },
+                    [],
+                )?
+            }
+        },
+        Render(p) => {
+            let desc = pass_descriptor(os, p)?
+            attach(os, desc, counter, samples, true)?
+            state
+                .enc = object(
+                os,
+                cb,
+                "renderCommandEncoderWithDescriptor:",
+                inline.as_list([Word(desc)]),
+            )?
+        },
+        Stamp(_) => {},
+        Issue(name, args, data) => {
+            if let Error(take err) = invoke(os, state.enc, name, Nothing, args, data) {
+                let _ = send(os, state.enc, "endEncoding", [])
+                return Error(take err)
+            }
+        },
+        Finish => {
+            send(os, state.enc, "endEncoding", [])?
+            state.enc = 0
+        },
     }
     Ok(())
 }
@@ -136,7 +159,14 @@ fn acquire(mut d: Device, attempt: bool) -> Result[u64, GfxError] waits {
             return get(d.os, d.window.layer, "nextDrawable", [])
         }
         let selector = required(
-            invoke(d.os, 0, "sel_registerName", Integer, [Input], b"nextDrawable\x00")?,
+            invoke(
+                d.os,
+                0,
+                "sel_registerName",
+                Integer,
+                inline.as_list([Input]),
+                b"nextDrawable\x00",
+            )?,
             "nextDrawable",
         )?
         let alloc = object(d.os, cls(d.os, "NSInvocationOperation")?, "alloc", [])?
@@ -144,7 +174,7 @@ fn acquire(mut d: Device, attempt: bool) -> Result[u64, GfxError] waits {
             d.os,
             alloc,
             "initWithTarget:selector:object:",
-            [Word(d.window.layer), Word(selector), Word(0)],
+            inline.as_list([Word(d.window.layer), Word(selector), Word(0)]),
         )?
         if let Error(take err) = set(d.os, d.acquire_queue, "addOperation:", request) {
             release(d.os, request)
@@ -252,10 +282,17 @@ pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] 
     } else {
         object(ctx.d.os, ctx.d.drawable, "texture", [])?
     }
-    let steps = lower(ctx.d.resources, texture, cmd_bytes)?
+    let plan = plan_samples(ctx.d.resources, texture, cmd_bytes)?
     let cb = object(ctx.d.os, ctx.d.queue, "commandBuffer", [])?
-    let plan = plan_samples(steps)?
-    execute(ctx.d.os, cb, steps, ctx.d.counters.buffer, plan)?
+    let mut state = Execution(enc: 0, pass: 0, mark: 0)
+    lower(
+        ctx.d.resources,
+        texture,
+        cmd_bytes,
+        scoped fn(step: Step) -> Result[(), GfxError] waits {
+            execute_step(ctx.d.os, cb, ctx.d.counters.buffer, plan, mut state, step)
+        },
+    )?
     record(mut ctx.d.counters, ctx.d.frame, plan.mask)
     ctx.d.encoded = object(ctx.d.os, cb, "retain", [])?
     Ok(())
@@ -283,7 +320,7 @@ pub fn frame_latch_and_submit(
         }
     }
     if pending(ctx.d.counters, ctx.d.frame) {
-        ctx.d.counters.start = read_clocks(ctx.d.os, ctx.d.gpu)?
+        ctx.d.counters.start = read_clocks(ctx.d.os, ctx.d.gpu, mut ctx.d.counters.clocks)?
     }
     send(ctx.d.os, cb, "commit", [])?
     ctx.d.encoded = 0

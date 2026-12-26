@@ -107,7 +107,7 @@ fn gpu_clock_law() -> Result[(), GfxError] {
         list.fill(mut data, 512, 0)
         list.set_word_le(mut data, 8u64 * int.widen(slot), frame * 8)
         list.set_word_le(mut data, 504, 0xffffffffffffffffu64)
-        store_results(mut c, frame, b, take data)
+        store_results(mut c, frame, b, data)
         let Available(zero) = query(c, frame, 0) else {
             fail("zero is a valid timestamp")
         }
@@ -136,13 +136,17 @@ fn gpu_clock_law() -> Result[(), GfxError] {
             }
         }
     }
-    let Error(_) = plan_samples([Stamp(0), Compute, Finish, Stamp(0)]) else {
+    let mut plan = sampling_plan()
+    plan_step(mut plan, Stamp(0))?
+    plan_step(mut plan, Compute)?
+    plan_step(mut plan, Finish)?
+    let Error(_) = plan_step(mut plan, Stamp(0)) else {
         fail("duplicate slot")
     }
     Ok(())
 }
 
-fn frame_law() -> Result[(), GfxError] {
+fn frame_law() -> Result[(), GfxError] waits {
     let t = scene()
     let bytes_in = fixture([
         0x00080010,
@@ -254,125 +258,134 @@ fn frame_law() -> Result[(), GfxError] {
         0x00080010,
         1,
     ])
-    let steps = lower(t, 401, bytes_in)?
-    let plan = plan_samples(steps)?
-    assert(list.len(plan.passes) == 5 && plan.mask == 0x8000000000000003)
-    assert(plan.passes[0].start == 0 && plan.passes[2].stop == 63 && plan.passes[4].stop == 1)
+    let plan = plan_samples(t, 401, bytes_in)?
+    assert(plan.passes == 5 && plan.mask == 0x8000000000000003 && plan.count == 3)
+    assert(plan.marks[0].pass == 1 && plan.marks[0].indices.start == 0)
+    assert(plan.marks[1].pass == 3 && plan.marks[1].indices.stop == 63)
+    assert(plan.marks[2].pass == 5 && plan.marks[2].indices.stop == 1)
     let mut marker = 0u32
     let mut indirect = 0u64
     let mut stage = 0u64
-    for i in 0 .. list.len(steps) {
-        match steps[i] {
-            Render(p) => {
-                stage += 1
-                if stage == 1 {
-                    assert(p.color == 301 && p.resolve == 302 && p.depth == 303)
-                    assert(float.eq(p.clear[0], 0.5) && float.eq(p.clear[3], 1.0))
-                } else {
-                    assert(p.color == 401 && p.resolve == 0 && p.depth == 0)
-                }
-            },
-            Issue(sel, args, data) => {
-                let call = project(900, sel, Nothing, args, data, 0)?
-                assert(call.receiver == 900 && call.name == sel && call.kind == Nothing)
-                if sel == "dispatchThreadgroups:threadsPerThreadgroup:" {
-                    assert(
-                        call.target == MTLComputeCommandEncoder
-                            && call.words == [3u64, 1, 1, 64, 1, 1],
-                    )
-                    let Triple(3, 1, 1) = args[0] else {
-                        fail("dispatch dimensions")
+    lower(
+        t,
+        401,
+        bytes_in,
+        scoped fn(step: Step) -> Result[(), GfxError] waits {
+            match step {
+                Render(p) => {
+                    stage += 1
+                    if stage == 1 {
+                        assert(p.color == 301 && p.resolve == 302 && p.depth == 303)
+                        assert(float.eq(p.clear[0], 0.5) && float.eq(p.clear[3], 1.0))
+                    } else {
+                        assert(p.color == 401 && p.resolve == 0 && p.depth == 0)
                     }
-                    let Triple(64, 1, 1) = args[1] else {
-                        fail("threadgroup width")
+                },
+                Issue(sel, args, data) => {
+                    let call = project(900, sel, Nothing, args, data, 0)?
+                    assert(call.receiver == 900 && call.name == sel && call.kind == Nothing)
+                    if sel == "dispatchThreadgroups:threadsPerThreadgroup:" {
+                        assert(
+                            call.target == MTLComputeCommandEncoder
+                                && call.words == [3u64, 1, 1, 64, 1, 1],
+                        )
+                        let Triple(3, 1, 1) = args[0] else {
+                            fail("dispatch dimensions")
+                        }
+                        let Triple(64, 1, 1) = args[1] else {
+                            fail("threadgroup width")
+                        }
+                        marker |= 1
+                    } else if sel == "setBytes:length:atIndex:" && list.len(data) == 6 {
+                        assert(call.words == [6u64, 0])
+                        assert(data == [68u8, 51, 34, 17, 85, 102])
+                        marker |= 2
+                    } else if sel == "setViewport:" {
+                        assert(call.target == MTLRenderCommandEncoder)
+                        assert(
+                            call.words
+                                == [
+                                    0u64,
+                                    0,
+                                    0x4020000000000000,
+                                    0x4010000000000000,
+                                    0x3fd0000000000000,
+                                    0x3fe8000000000000,
+                                ],
+                        )
+                        let Viewport(_, _, w, h, lo, hi) = args[0] else {
+                            fail("viewport")
+                        }
+                        assert(
+                            float.eq(w, 8.0)
+                                && float.eq(h, 4.0)
+                                && float.eq(lo, 0.25)
+                                && float.eq(hi, 0.75),
+                        )
+                        marker |= 4
+                    } else if sel
+                        == "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:" {
+                        assert(call.words == [3u64, 6, 1, 101, 16, 2, 0xfffffffffffffffe, 5])
+                        let Word(16) = args[4] else {
+                            fail("first index offset")
+                        }
+                        let Word(0xfffffffffffffffe) = args[6] else {
+                            fail("base vertex sign")
+                        }
+                        let Word(5) = args[7] else {
+                            fail("base instance")
+                        }
+                        marker |= 8
+                    } else if sel
+                        == "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:" {
+                        let Word(off) = args[5] else {
+                            fail("indirect offset")
+                        }
+                        assert(off == 12 + 20 * indirect)
+                        indirect += 1
+                    } else if sel == "useResource:usage:stages:" {
+                        if let Word(302) = args[0] {
+                            assert(stage == 2)
+                            marker |= 16
+                        }
+                    } else if sel
+                        == "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:" {
+                        assert(call.target == MTLBlitCommandEncoder)
+                        assert(call.words == [302u64, 0, 0, 0, 0, 0, 8, 4, 1, 103, 0, 32, 128])
+                        let Word(32) = args[7] else {
+                            fail("row pitch")
+                        }
+                        let Word(128) = args[8] else {
+                            fail("image size")
+                        }
+                        marker |= 32
                     }
-                    marker |= 1
-                } else if sel == "setBytes:length:atIndex:" && list.len(data) == 6 {
-                    assert(call.words == [6u64, 0])
-                    assert(data == [68u8, 51, 34, 17, 85, 102])
-                    marker |= 2
-                } else if sel == "setViewport:" {
-                    assert(call.target == MTLRenderCommandEncoder)
-                    assert(
-                        call.words
-                            == [
-                                0u64,
-                                0,
-                                0x4020000000000000,
-                                0x4010000000000000,
-                                0x3fd0000000000000,
-                                0x3fe8000000000000,
-                            ],
-                    )
-                    let Viewport(_, _, w, h, lo, hi) = args[0] else {
-                        fail("viewport")
-                    }
-                    assert(
-                        float.eq(w, 8.0)
-                            && float.eq(h, 4.0)
-                            && float.eq(lo, 0.25)
-                            && float.eq(hi, 0.75),
-                    )
-                    marker |= 4
-                } else if sel
-                    == "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:" {
-                    assert(call.words == [3u64, 6, 1, 101, 16, 2, 0xfffffffffffffffe, 5])
-                    let Word(16) = args[4] else {
-                        fail("first index offset")
-                    }
-                    let Word(0xfffffffffffffffe) = args[6] else {
-                        fail("base vertex sign")
-                    }
-                    let Word(5) = args[7] else {
-                        fail("base instance")
-                    }
-                    marker |= 8
-                } else if sel
-                    == "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:" {
-                    let Word(off) = args[5] else {
-                        fail("indirect offset")
-                    }
-                    assert(off == 12 + 20 * indirect)
-                    indirect += 1
-                } else if sel == "useResource:usage:stages:" {
-                    if let Word(302) = args[0] {
-                        assert(stage == 2)
-                        marker |= 16
-                    }
-                } else if sel
-                    == "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:" {
-                    assert(call.target == MTLBlitCommandEncoder)
-                    assert(call.words == [302u64, 0, 0, 0, 0, 0, 8, 4, 1, 103, 0, 32, 128])
-                    let Word(32) = args[7] else {
-                        fail("row pitch")
-                    }
-                    let Word(128) = args[8] else {
-                        fail("image size")
-                    }
-                    marker |= 32
-                }
-            },
-            _ => {},
-        }
-    }
+                },
+                _ => {},
+            }
+            Ok(())
+        },
+    )?
     assert(marker == 63 && indirect == 2)
     let mut at = 0u64
     while at < list.len(bytes_in) {
         let packet: u64 = int.widen((list.word_le(bytes_in, at + 2) : u16))
         for cut in 1 .. packet {
-            let Error(_) = lower(t, 401, list.slice(bytes_in, 0, at + cut)) else {
+            let Error(_) = plan_samples(t, 401, list.slice(bytes_in, 0, at + cut)) else {
                 fail("truncated packet accepted")
             }
         }
         at += packet
     }
-    let Error(_) = lower(t, 401, fixture([0x00080010, 64])) else {
+    let Error(_) = plan_samples(t, 401, fixture([0x00080010, 64])) else {
         fail("out of range timestamp")
     }
-    let Error(_) = lower(t, 401, fixture([0x00100005, 0x08790001, 0, 0])) else {
+    let Error(_) = plan_samples(t, 401, fixture([0x00100005, 0x08790001, 0, 0])) else {
         fail("push constant overflow")
     }
-    let Error(_) = lower(t, 401, fixture([0x00180003, 2, 0xffffffff, 0xffffffff, 20, 0])) else {
+    let Error(
+        _,
+    ) = plan_samples(t, 401, fixture([0x00180003, 2, 0xffffffff, 0xffffffff, 20, 0])) else {
         fail("overflowing blit")
     }
     Ok(())

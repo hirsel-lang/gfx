@@ -116,11 +116,22 @@ pub fn upload_u32(
     dst_off: u64,
     src: List[u32],
 ) -> Result[(), GfxError] waits {
-    let mut data: Bytes = list.with_capacity(list.len(src) * 4)
-    for i in 0 .. list.len(src) {
-        list.put_word_le(mut data, src[i])
+    let b = checked_buffer(ctx.d.resources, buf, dst_off, list.len(src) * 4)?
+    let mut data = [0u8; 4096]
+    let mut at = 0u64
+    while at < list.len(src) {
+        let n = if list.len(src) - at > 1024 {
+            1024u64
+        } else {
+            list.len(src) - at
+        }
+        for i in 0 .. n {
+            inline.set_word_le(mut data, 4 * i, src[at + i])
+        }
+        write_buffer(ctx.d.os, b.obj, dst_off + 4 * at, list.slice(inline.as_list(data), 0, 4 * n))?
+        at += n
     }
-    upload_u8(mut ctx, buf, dst_off, data)
+    Ok(())
 }
 
 pub fn upload_f32(
@@ -129,11 +140,22 @@ pub fn upload_f32(
     dst_off: u64,
     src: List[f32],
 ) -> Result[(), GfxError] waits {
-    let mut data: Bytes = list.with_capacity(list.len(src) * 4)
-    for i in 0 .. list.len(src) {
-        list.put_word_le(mut data, float.to_bits32(src[i]))
+    let b = checked_buffer(ctx.d.resources, buf, dst_off, list.len(src) * 4)?
+    let mut data = [0u8; 4096]
+    let mut at = 0u64
+    while at < list.len(src) {
+        let n = if list.len(src) - at > 1024 {
+            1024u64
+        } else {
+            list.len(src) - at
+        }
+        for i in 0 .. n {
+            inline.set_word_le(mut data, 4 * i, float.to_bits32(src[at + i]))
+        }
+        write_buffer(ctx.d.os, b.obj, dst_off + 4 * at, list.slice(inline.as_list(data), 0, 4 * n))?
+        at += n
     }
-    upload_u8(mut ctx, buf, dst_off, data)
+    Ok(())
 }
 
 pub fn download_u8(
@@ -452,7 +474,7 @@ pub fn create_compute_pipeline(
 
 fn attachment(os: Gfx, desc: u64) -> Result[u64, GfxError] waits {
     let colors = object(os, desc, "colorAttachments", [])?
-    object(os, colors, "objectAtIndexedSubscript:", [Word(0)])
+    object(os, colors, "objectAtIndexedSubscript:", inline.as_list([Word(0)]))
 }
 
 fn render_pipeline(
