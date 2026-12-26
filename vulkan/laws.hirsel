@@ -916,7 +916,7 @@ fn native_frame() -> Result[(), Failure] waits {
     validation_law()
 }
 
-fn observe_probe(
+pub fn observe_probe(
     name: String,
     args: List[u64],
     mask: u64,

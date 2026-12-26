@@ -1,0 +1,93 @@
+fn resize_context(
+    expected_images: u64,
+    expected_pipelines: u64,
+) -> Result[Context, GfxError] waits {
+    let images = cell.new(0u64)
+    let pipelines = cell.new(0u64)
+    let invoke = fn(
+        name: String,
+        args: List[u64],
+        mask: u64,
+        mut p: vulkan.Packet,
+    ) -> Result[u64, vulkan.Failure] waits {
+        match name {
+            "vkCreateGraphicsPipelines" | "vkCreateComputePipelines" => {
+                list.set_word_le(mut p.data, args[5], 106u64)
+                return Ok(0)
+            },
+            "vkDestroyPipeline" => {
+                assert(args[1] == 106)
+                cell.set(pipelines, cell.get(pipelines) + 1)
+            },
+            "vkDestroyImage" => {
+                assert(args[1] == 104)
+                cell.set(images, cell.get(images) + 1)
+            },
+            "vkDestroyDevice" => {
+                assert(cell.get(images) == expected_images)
+                assert(cell.get(pipelines) == expected_pipelines)
+            },
+            _ => (),
+        }
+        vulkan.observe_probe(name, args, mask, mut p)
+    }
+    let take backend = open_vulkan(vulkan.Virtual(take invoke, None), 13, 7, FLAG_HEADLESS, "")?
+    wrap_context(take backend)
+}
+
+fn stage_bytes(model: u32) -> Bytes {
+    let mut code: Bytes = []
+    let words: List[u32] = [0x07230203, 0x10000, 0, 2, 0, 0x0004000f, model, 1, 120]
+    for word in words {
+        list.put_word_le(mut code, word)
+    }
+    code
+}
+
+@test
+fn resize_resource_reuse() -> Result[(), GfxError] waits {
+    let mut ctx = resize_context(4, 8)?
+    let mut other = resize_context(1, 1)?
+    let mut target = TextureDesc(
+        width: 13,
+        height: 7,
+        mips: 1,
+        layers: 1,
+        format: FORMAT_RGBA8_UNORM,
+        usage: TEX_RT,
+        sample_count: 1,
+    )
+    let desc = GraphicsPipelineDesc(
+        slot_id: 1,
+        color_format: FORMAT_RGBA8_UNORM,
+        depth_format: 0,
+        sample_count: 1,
+        flags: 0,
+        push_const_bytes: 0,
+        vs_entry_len: 0,
+        fs_entry_len: 0,
+    )
+    for i in 1u64 .. 5u64 {
+        target.width += 1
+        let take texture = create_texture(mut ctx, target)?
+        let take pipeline = create_graphics_pipeline(mut ctx, stage_bytes(0), stage_bytes(4), desc)?
+        assert(texture_id(texture) == 1 && pipeline_id(pipeline) == 1)
+        if i == 1 {
+            let take foreign_texture = create_texture(mut other, target)?
+            let take foreign_pipeline = create_compute_pipeline(mut other, stage_bytes(5), [1], 0)?
+            let Error(t) = destroy_texture(mut ctx, take foreign_texture) else {
+                fail("foreign texture released a local slot")
+            }
+            let Error(p) = destroy_pipeline(mut ctx, take foreign_pipeline) else {
+                fail("foreign pipeline released a local slot")
+            }
+            assert(t.code == ERR_INVALID_ARG && p.code == ERR_INVALID_ARG)
+        }
+        destroy_texture(mut ctx, take texture)?
+        destroy_pipeline(mut ctx, take pipeline)?
+        let take compute = create_compute_pipeline(mut ctx, stage_bytes(5), [1], 0)?
+        assert(pipeline_id(compute) == 1)
+        destroy_pipeline(mut ctx, take compute)?
+    }
+    Ok(())
+}

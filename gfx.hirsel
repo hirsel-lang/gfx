@@ -453,7 +453,9 @@ pub opaque resource type Texture {
 }
 
 pub opaque resource type Pipeline {
-    id: u32
+    owner_id: Unique,
+    id: u32,
+    mac: Option[metal.Pipeline]
 }
 
 pub fn error_for_code(code: i32) -> GfxError {
@@ -684,6 +686,10 @@ pub fn create(
         ),
         _ => return Error(unsupported()),
     }
+    wrap_context(take backend)
+}
+
+fn wrap_context(take backend: Backend) -> Result[Context, GfxError] waits {
     match Context(
         backend: take backend,
         owner_id: unique.new(),
@@ -1125,10 +1131,37 @@ pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError
     Error(unsupported())
 }
 
-fn wrap_pipeline(id: u32) -> Result[Pipeline, GfxError] {
-    match Pipeline(id) {
+fn release_pipeline(
+    mut ctx: Context,
+    id: u32,
+    mac: Option[metal.Pipeline],
+) -> Result[(), GfxError] waits {
+    match ctx.backend {
+        Mac(mut m) => metal.destroy_pipeline(mut m, option.unwrap(mac)) ?=> apple_error,
+        Vk(mut v) => vulkan.destroy_pipeline(v.os, mut v.gpu, id) ?=> map_failure,
+        Closed => return Error(invalid()),
+    }
+    Ok(())
+}
+
+pub fn destroy_pipeline(mut ctx: Context, take pipeline: Pipeline) -> Result[(), GfxError] waits {
+    if pipeline.owner_id != ctx.owner_id {
+        return Error(invalid())
+    }
+    release_pipeline(mut ctx, pipeline.id, pipeline.mac)
+}
+
+fn wrap_pipeline(
+    mut ctx: Context,
+    id: u32,
+    mac: Option[metal.Pipeline],
+) -> Result[Pipeline, GfxError] waits {
+    match Pipeline(owner_id: ctx.owner_id, id, mac) {
         Ok(take p) => Ok(take p),
-        Error(_) => Error(error_for_code(ERR_OOM)),
+        Error(_) => {
+            let _ = release_pipeline(mut ctx, id, mac)
+            Error(error_for_code(ERR_OOM))
+        },
     }
 }
 
@@ -1138,26 +1171,31 @@ pub fn create_compute_pipeline(
     spec_u32: List[u32],
     push_const_bytes: u32,
 ) -> Result[Pipeline, GfxError] waits {
-    let id = match ctx.backend {
-        Mac(
-            mut m,
-        ) => metal.pipeline_id(
-            metal.create_compute_pipeline(mut m, shader_or_entry, spec_u32, push_const_bytes)
-                ?=> apple_error,
-        ),
-        Vk(
-            mut v,
-        ) => vulkan.create_compute_pipeline(
-            v.os,
-            mut v.gpu,
-            shader_or_entry,
-            spec_u32,
-            push_const_bytes,
-        )
-            ?=> map_failure,
+    let (id, mac) = match ctx.backend {
+        Mac(mut m) => {
+            let p = metal.create_compute_pipeline(
+                mut m,
+                shader_or_entry,
+                spec_u32,
+                push_const_bytes,
+            )
+                ?=> apple_error
+            (metal.pipeline_id(p), Some(p))
+        },
+        Vk(mut v) => {
+            let id = vulkan.create_compute_pipeline(
+                v.os,
+                mut v.gpu,
+                shader_or_entry,
+                spec_u32,
+                push_const_bytes,
+            )
+                ?=> map_failure
+            (id, None)
+        },
         Closed => return Error(invalid()),
     }
-    wrap_pipeline(id)
+    wrap_pipeline(mut ctx, id, mac)
 }
 
 pub fn create_graphics_pipeline(
@@ -1166,7 +1204,7 @@ pub fn create_graphics_pipeline(
     fs_blob: Bytes,
     desc: GraphicsPipelineDesc,
 ) -> Result[Pipeline, GfxError] waits {
-    let id = match ctx.backend {
+    let (id, mac) = match ctx.backend {
         Mac(mut m) => {
             let d = metal.GraphicsPipelineDesc(
                 slot_id: desc.slot_id,
@@ -1178,23 +1216,23 @@ pub fn create_graphics_pipeline(
                 vs_entry_len: desc.vs_entry_len,
                 fs_entry_len: desc.fs_entry_len,
             )
-            metal.pipeline_id(
-                metal.create_graphics_pipeline(mut m, vs_blob, fs_blob, d) ?=> apple_error,
-            )
+            let p = metal.create_graphics_pipeline(mut m, vs_blob, fs_blob, d) ?=> apple_error
+            (metal.pipeline_id(p), Some(p))
         },
-        Vk(
-            mut v,
-        ) => vulkan.create_graphics_pipeline(
-            v.os,
-            mut v.gpu,
-            vs_blob,
-            fs_blob,
-            encode_graphics_pipeline_desc(desc),
-        )
-            ?=> map_failure,
+        Vk(mut v) => {
+            let id = vulkan.create_graphics_pipeline(
+                v.os,
+                mut v.gpu,
+                vs_blob,
+                fs_blob,
+                encode_graphics_pipeline_desc(desc),
+            )
+                ?=> map_failure
+            (id, None)
+        },
         Closed => return Error(invalid()),
     }
-    wrap_pipeline(id)
+    wrap_pipeline(mut ctx, id, mac)
 }
 
 pub fn pipeline_id(pipeline: Pipeline) -> u32 {
@@ -1288,8 +1326,31 @@ pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, Gf
     }
     match Texture(owner_id: ctx.owner_id, id, mac) {
         Ok(take t) => Ok(take t),
-        Error(_) => Error(error_for_code(ERR_OOM)),
+        Error(_) => {
+            let _ = release_texture(mut ctx, id, mac)
+            Error(error_for_code(ERR_OOM))
+        },
     }
+}
+
+fn release_texture(
+    mut ctx: Context,
+    id: u32,
+    mac: Option[metal.Texture],
+) -> Result[(), GfxError] waits {
+    match ctx.backend {
+        Mac(mut m) => metal.destroy_texture(mut m, option.unwrap(mac)) ?=> apple_error,
+        Vk(mut v) => vulkan.destroy_texture(v.os, mut v.gpu, id) ?=> map_failure,
+        Closed => return Error(invalid()),
+    }
+    Ok(())
+}
+
+pub fn destroy_texture(mut ctx: Context, take texture: Texture) -> Result[(), GfxError] waits {
+    if texture.owner_id != ctx.owner_id {
+        return Error(invalid())
+    }
+    release_texture(mut ctx, texture.id, texture.mac)
 }
 
 pub fn upload_u8(
