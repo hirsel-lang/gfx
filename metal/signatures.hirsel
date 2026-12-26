@@ -1,0 +1,421 @@
+pub type CallTarget: key =
+    SystemEntry
+    | ClassObject
+    | NSObject
+    | NSString
+    | NSData
+    | StringOrData
+    | NSArray
+    | NSDictionary
+    | NSNumber
+    | NSDateClass
+    | NSInvocationOperation
+    | NSOperationQueue
+    | NSApplicationClass
+    | NSApplication
+    | NSWindow
+    | WindowOrScreen
+    | NSScreenClass
+    | NSScreen
+    | NSView
+    | NSEvent
+    | NSCursorClass
+    | NSPasteboardClass
+    | NSPasteboard
+    | CAMetalLayer
+    | CAMetalDrawable
+    | MTLDevice
+    | DeviceOrCounterSet
+    | MTLCounterSampleBuffer
+    | MTLCounterSampleBufferDescriptor
+    | MTLLibrary
+    | MTLBuffer
+    | MTLSamplerOrTexture
+    | MTLTexture
+    | MTLSamplerDescriptor
+    | MTLTextureDescriptor
+    | TextureOrCounterDescriptor
+    | LayerOrPixelDescriptor
+    | MTLRenderPipelineDescriptor
+    | MTLRenderPipelineColorAttachmentDescriptor
+    | MTLDepthStencilDescriptor
+    | MTLRenderPassDescriptorClass
+    | MTLRenderPassDescriptor
+    | MTLRenderDescriptor
+    | MTLPassDescriptor
+    | MTLAttachmentArray
+    | MTLRenderPassAttachmentDescriptor
+    | MTLRenderPassColorAttachmentDescriptor
+    | MTLRenderPassDepthAttachmentDescriptor
+    | MTLSampleAttachment
+    | MTLCommandQueue
+    | MTLCommandBuffer
+    | MTLCommandEncoder
+    | MTLComputeCommandEncoder
+    | MTLRenderCommandEncoder
+    | MTLBlitCommandEncoder
+
+type Operand: key =
+    UInt32
+    | LiteralClass
+    | LiteralSelector
+    | Source
+    | Length
+    | NullArg
+    | Handle
+    | TimebaseOut
+    | Scalar
+    | Hfa2
+    | Truth
+    | Offset
+    | Hfa4
+    | Float64
+    | CpuOut
+    | GpuOut
+    | RangeStart
+    | RangeSize
+    | Size3
+    | Viewport6
+    | Scissor4
+    | Float32
+    | ByteValue
+    | Origin3
+
+type Prototype {
+    target: CallTarget,
+    kind: Returns,
+    operands: List[Operand]
+}
+
+fn signature(target: CallTarget, kind: Returns, take operands: List[Operand]) -> Prototype {
+    Prototype(target: target, kind: kind, operands: take operands)
+}
+
+fn prototype(name: String, kind: Returns) -> Result[Prototype, GfxError] {
+    let take p = match name {
+        "pthread_main_np"
+            | "MTLCreateSystemDefaultDevice"
+            | "CGShieldingWindowLevel" => signature(SystemEntry, Integer, []),
+        "clock_gettime_nsec_np"
+            | "CGDisplayCapture"
+            | "CGDisplayRelease"
+            | "CGDisplayCopyDisplayMode" => signature(SystemEntry, Integer, [UInt32]),
+        "objc_getClass" => signature(SystemEntry, Integer, [LiteralClass]),
+        "sel_registerName" => signature(SystemEntry, Integer, [LiteralSelector]),
+        "dispatch_data_create" => signature(
+            SystemEntry,
+            Integer,
+            [Source, Length, NullArg, NullArg],
+        ),
+        "dispatch_release"
+            | "CFRelease"
+            | "CGDisplayModeRelease" => signature(SystemEntry, Nothing, [Handle]),
+        "mach_timebase_info" => signature(SystemEntry, Integer, [TimebaseOut]),
+        "NSDefaultRunLoopMode"
+            | "MTLCommonCounterSetTimestamp" => signature(SystemEntry, ExportedObject, []),
+        "CFArrayGetCount"
+            | "CGDisplayModeGetPixelWidth"
+            | "CGDisplayModeGetPixelHeight"
+            | "CGDisplayModeRetain" => signature(SystemEntry, Integer, [Handle]),
+        "CFArrayGetValueAtIndex" => signature(SystemEntry, Integer, [Handle, Scalar]),
+        "CGDisplayCopyAllDisplayModes" => signature(SystemEntry, Integer, [UInt32, NullArg]),
+        "CGDisplaySetDisplayMode" => signature(SystemEntry, Integer, [UInt32, Handle, NullArg]),
+        "CGDisplayModeGetRefreshRate" => signature(SystemEntry, Real, [Handle]),
+        "CGWarpMouseCursorPosition" => signature(SystemEntry, Integer, [Hfa2]),
+        "CGAssociateMouseAndMouseCursorPosition" => signature(SystemEntry, Integer, [Truth]),
+        "alloc" | "new" => signature(ClassObject, Integer, []),
+        "autorelease" | "retain" => signature(NSObject, Integer, []),
+        "release" => signature(NSObject, Nothing, []),
+        "initWithBytes:length:encoding:" => signature(NSString, Integer, [Source, Length, Scalar]),
+        "lengthOfBytesUsingEncoding:" => signature(NSString, Integer, [Scalar]),
+        "characterAtIndex:" => signature(NSString, Short, [Scalar]),
+        "isEqualToString:" => signature(NSString, Boolean, [Handle]),
+        "UTF8String" => signature(NSString, CopyOut, [Offset]),
+        "bytes" => signature(NSData, CopyOut, [Offset]),
+        "length" => signature(StringOrData, Integer, []),
+        "count" => signature(NSArray, Integer, []),
+        "objectAtIndex:" => signature(NSArray, Integer, [Scalar]),
+        "objectForKey:" => signature(NSDictionary, Integer, [Handle]),
+        "unsignedIntegerValue" => signature(NSNumber, Integer, []),
+        "distantPast" => signature(NSDateClass, Integer, []),
+        "initWithTarget:selector:object:" => signature(
+            NSInvocationOperation,
+            Integer,
+            [Handle, Handle, NullArg],
+        ),
+        "isFinished" => signature(NSInvocationOperation, Boolean, []),
+        "result" => signature(NSInvocationOperation, Integer, []),
+        "waitUntilFinished" => signature(NSInvocationOperation, Nothing, []),
+        "setMaxConcurrentOperationCount:" => signature(NSOperationQueue, Nothing, [Scalar]),
+        "addOperation:" => signature(NSOperationQueue, Nothing, [Handle]),
+        "sharedApplication" => signature(NSApplicationClass, Integer, []),
+        "setActivationPolicy:" => signature(NSApplication, Boolean, [Scalar]),
+        "finishLaunching" | "updateWindows" => signature(NSApplication, Nothing, []),
+        "activateIgnoringOtherApps:" => signature(NSApplication, Nothing, [Truth]),
+        "setPresentationOptions:" => signature(NSApplication, Nothing, [Scalar]),
+        "sendEvent:" => signature(NSApplication, Nothing, [Handle]),
+        "nextEventMatchingMask:untilDate:inMode:dequeue:" => signature(
+            NSApplication,
+            Integer,
+            [Scalar, Handle, Handle, Truth],
+        ),
+        "isHidden" => signature(NSApplication, Boolean, []),
+        "initWithContentRect:styleMask:backing:defer:" => signature(
+            NSWindow,
+            Integer,
+            [Hfa4, Scalar, Scalar, Truth],
+        ),
+        "contentView" | "occlusionState" | "screen" => signature(NSWindow, Integer, []),
+        "isKeyWindow"
+            | "isVisible"
+            | "isMiniaturized"
+            | "inLiveResize" => signature(NSWindow, Boolean, []),
+        "center" | "close" => signature(NSWindow, Nothing, []),
+        "makeKeyAndOrderFront:" => signature(NSWindow, Nothing, [NullArg]),
+        "setTitle:" => signature(NSWindow, Nothing, [Handle]),
+        "setReleasedWhenClosed:"
+            | "setAcceptsMouseMovedEvents:" => signature(NSWindow, Nothing, [Truth]),
+        "setStyleMask:"
+            | "setLevel:"
+            | "setCollectionBehavior:" => signature(NSWindow, Nothing, [Scalar]),
+        "frameRectForContentRect:" => signature(NSWindow, Rect, [Hfa4]),
+        "setFrame:display:" => signature(NSWindow, Nothing, [Hfa4, Truth]),
+        "frame" => signature(WindowOrScreen, Rect, []),
+        "backingScaleFactor" => signature(WindowOrScreen, Real, []),
+        "screens" => signature(NSScreenClass, Integer, []),
+        "maximumFramesPerSecond" | "deviceDescription" => signature(NSScreen, Integer, []),
+        "visibleFrame" => signature(NSScreen, Rect, []),
+        "bounds" => signature(NSView, Rect, []),
+        "convertSizeToBacking:" => signature(NSView, Point, [Hfa2]),
+        "convertPoint:fromView:" => signature(NSView, Point, [Hfa2, NullArg]),
+        "setWantsLayer:" => signature(NSView, Nothing, [Truth]),
+        "setLayer:" => signature(NSView, Nothing, [Handle]),
+        "buttonNumber"
+            | "window"
+            | "type"
+            | "modifierFlags"
+            | "characters" => signature(NSEvent, Integer, []),
+        "keyCode" => signature(NSEvent, Short, []),
+        "isARepeat" => signature(NSEvent, Boolean, []),
+        "timestamp"
+            | "deltaX"
+            | "deltaY"
+            | "scrollingDeltaX"
+            | "scrollingDeltaY" => signature(NSEvent, Real, []),
+        "locationInWindow" => signature(NSEvent, Point, []),
+        "hide" | "unhide" => signature(NSCursorClass, Nothing, []),
+        "generalPasteboard" => signature(NSPasteboardClass, Integer, []),
+        "clearContents" => signature(NSPasteboard, Integer, []),
+        "stringForType:" => signature(NSPasteboard, Integer, [Handle]),
+        "setString:forType:" => signature(NSPasteboard, Boolean, [Handle, Handle]),
+        "nextDrawable" => signature(CAMetalLayer, Integer, []),
+        "setDrawableSize:" => signature(CAMetalLayer, Nothing, [Hfa2]),
+        "setContentsScale:" => signature(CAMetalLayer, Nothing, [Float64]),
+        "setDevice:" => signature(CAMetalLayer, Nothing, [Handle]),
+        "setOpaque:"
+            | "setAllowsNextDrawableTimeout:"
+            | "setFramebufferOnly:"
+            | "setDisplaySyncEnabled:"
+            | "setPresentsWithTransaction:" => signature(CAMetalLayer, Nothing, [Truth]),
+        "setMaximumDrawableCount:" => signature(CAMetalLayer, Nothing, [Scalar]),
+        "texture" => signature(CAMetalDrawable, Integer, []),
+        "present" => signature(CAMetalDrawable, Nothing, []),
+        "newCommandQueue"
+            | "argumentBuffersSupport"
+            | "registryID"
+            | "counterSets" => signature(MTLDevice, Integer, []),
+        "isRemovable" | "isLowPower" | "hasUnifiedMemory" => signature(MTLDevice, Boolean, []),
+        "supportsTextureSampleCount:"
+            | "supportsCounterSampling:" => signature(MTLDevice, Boolean, [Scalar]),
+        "sampleTimestamps:gpuTimestamp:" => signature(MTLDevice, Nothing, [CpuOut, GpuOut]),
+        "newBufferWithLength:options:" => signature(MTLDevice, Integer, [Scalar, Scalar]),
+        "newBufferWithBytes:length:options:" => signature(
+            MTLDevice,
+            Integer,
+            [Source, Length, Scalar],
+        ),
+        "newSamplerStateWithDescriptor:"
+            | "newTextureWithDescriptor:"
+            | "newDepthStencilStateWithDescriptor:" => signature(MTLDevice, Integer, [Handle]),
+        "newRenderPipelineStateWithDescriptor:error:"
+            | "newComputePipelineStateWithFunction:error:"
+            | "newCounterSampleBufferWithDescriptor:error:"
+            | "newLibraryWithData:error:" => signature(MTLDevice, Integer, [Handle, NullArg]),
+        "newLibraryWithSource:options:error:" => signature(
+            MTLDevice,
+            Integer,
+            [Handle, NullArg, NullArg],
+        ),
+        "name" => signature(DeviceOrCounterSet, Integer, []),
+        "resolveCounterRange:" => signature(
+            MTLCounterSampleBuffer,
+            Integer,
+            [RangeStart, RangeSize],
+        ),
+        "setCounterSet:" => signature(MTLCounterSampleBufferDescriptor, Nothing, [Handle]),
+        "newFunctionWithName:" => signature(MTLLibrary, Integer, [Handle]),
+        "gpuAddress" => signature(MTLBuffer, Integer, []),
+        "gpuResourceID" => signature(MTLSamplerOrTexture, Integer, []),
+        "width" | "height" => signature(MTLTexture, Integer, []),
+        "setSupportArgumentBuffers:" => signature(MTLSamplerDescriptor, Nothing, [Truth]),
+        "setMagFilter:"
+            | "setMinFilter:"
+            | "setSAddressMode:"
+            | "setTAddressMode:" => signature(MTLSamplerDescriptor, Nothing, [Scalar]),
+        "setTextureType:"
+            | "setWidth:"
+            | "setHeight:"
+            | "setMipmapLevelCount:"
+            | "setArrayLength:"
+            | "setUsage:"
+            | "setHazardTrackingMode:" => signature(MTLTextureDescriptor, Nothing, [Scalar]),
+        "setStorageMode:"
+            | "setSampleCount:" => signature(TextureOrCounterDescriptor, Nothing, [Scalar]),
+        "setPixelFormat:" => signature(LayerOrPixelDescriptor, Nothing, [Scalar]),
+        "setRasterSampleCount:"
+            | "setDepthAttachmentPixelFormat:" => signature(
+            MTLRenderPipelineDescriptor,
+            Nothing,
+            [Scalar],
+        ),
+        "setVertexFunction:"
+            | "setFragmentFunction:" => signature(MTLRenderPipelineDescriptor, Nothing, [Handle]),
+        "setAlphaToCoverageEnabled:" => signature(MTLRenderPipelineDescriptor, Nothing, [Truth]),
+        "setBlendingEnabled:" => signature(
+            MTLRenderPipelineColorAttachmentDescriptor,
+            Nothing,
+            [Truth],
+        ),
+        "setSourceRGBBlendFactor:"
+            | "setDestinationRGBBlendFactor:"
+            | "setSourceAlphaBlendFactor:"
+            | "setDestinationAlphaBlendFactor:" => signature(
+            MTLRenderPipelineColorAttachmentDescriptor,
+            Nothing,
+            [Scalar],
+        ),
+        "setDepthCompareFunction:" => signature(MTLDepthStencilDescriptor, Nothing, [Scalar]),
+        "setDepthWriteEnabled:" => signature(MTLDepthStencilDescriptor, Nothing, [Truth]),
+        "renderPassDescriptor" => signature(MTLRenderPassDescriptorClass, Integer, []),
+        "depthAttachment" => signature(MTLRenderPassDescriptor, Integer, []),
+        "colorAttachments" => signature(MTLRenderDescriptor, Integer, []),
+        "sampleBufferAttachments" => signature(MTLPassDescriptor, Integer, []),
+        "objectAtIndexedSubscript:" => signature(MTLAttachmentArray, Integer, [Scalar]),
+        "setTexture:"
+            | "setResolveTexture:" => signature(
+            MTLRenderPassAttachmentDescriptor,
+            Nothing,
+            [Handle],
+        ),
+        "setLoadAction:"
+            | "setStoreAction:" => signature(MTLRenderPassAttachmentDescriptor, Nothing, [Scalar]),
+        "setClearColor:" => signature(MTLRenderPassColorAttachmentDescriptor, Nothing, [Hfa4]),
+        "setClearDepth:" => signature(MTLRenderPassDepthAttachmentDescriptor, Nothing, [Float64]),
+        "setSampleBuffer:" => signature(MTLSampleAttachment, Nothing, [Handle]),
+        "setStartOfVertexSampleIndex:"
+            | "setEndOfVertexSampleIndex:"
+            | "setStartOfFragmentSampleIndex:"
+            | "setEndOfFragmentSampleIndex:"
+            | "setStartOfEncoderSampleIndex:"
+            | "setEndOfEncoderSampleIndex:" => signature(MTLSampleAttachment, Nothing, [Scalar]),
+        "commandBuffer" => signature(MTLCommandQueue, Integer, []),
+        "status"
+            | "blitCommandEncoder"
+            | "computeCommandEncoder" => signature(MTLCommandBuffer, Integer, []),
+        "renderCommandEncoderWithDescriptor:"
+            | "computeCommandEncoderWithDescriptor:"
+            | "blitCommandEncoderWithDescriptor:" => signature(MTLCommandBuffer, Integer, [Handle]),
+        "GPUStartTime" | "GPUEndTime" => signature(MTLCommandBuffer, Real, []),
+        "waitUntilScheduled"
+            | "waitUntilCompleted"
+            | "commit" => signature(MTLCommandBuffer, Nothing, []),
+        "presentDrawable:" => signature(MTLCommandBuffer, Nothing, [Handle]),
+        "endEncoding" => signature(MTLCommandEncoder, Nothing, []),
+        "setComputePipelineState:" => signature(MTLComputeCommandEncoder, Nothing, [Handle]),
+        "useResource:usage:" => signature(MTLComputeCommandEncoder, Nothing, [Handle, Scalar]),
+        "setBuffer:offset:atIndex:" => signature(
+            MTLComputeCommandEncoder,
+            Nothing,
+            [Handle, Scalar, Scalar],
+        ),
+        "setBytes:length:atIndex:" => signature(
+            MTLComputeCommandEncoder,
+            Nothing,
+            [Source, Length, Scalar],
+        ),
+        "memoryBarrierWithScope:" => signature(MTLComputeCommandEncoder, Nothing, [Scalar]),
+        "dispatchThreadgroups:threadsPerThreadgroup:" => signature(
+            MTLComputeCommandEncoder,
+            Nothing,
+            [Size3, Size3],
+        ),
+        "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:" => signature(
+            MTLComputeCommandEncoder,
+            Nothing,
+            [Handle, Scalar, Size3],
+        ),
+        "setRenderPipelineState:"
+            | "setDepthStencilState:" => signature(MTLRenderCommandEncoder, Nothing, [Handle]),
+        "setCullMode:"
+            | "setFrontFacingWinding:" => signature(MTLRenderCommandEncoder, Nothing, [Scalar]),
+        "useResource:usage:stages:"
+            | "setVertexBuffer:offset:atIndex:"
+            | "setFragmentBuffer:offset:atIndex:" => signature(
+            MTLRenderCommandEncoder,
+            Nothing,
+            [Handle, Scalar, Scalar],
+        ),
+        "setVertexBytes:length:atIndex:"
+            | "setFragmentBytes:length:atIndex:" => signature(
+            MTLRenderCommandEncoder,
+            Nothing,
+            [Source, Length, Scalar],
+        ),
+        "setViewport:" => signature(MTLRenderCommandEncoder, Nothing, [Viewport6]),
+        "setScissorRect:" => signature(MTLRenderCommandEncoder, Nothing, [Scissor4]),
+        "setDepthBias:slopeScale:clamp:" => signature(
+            MTLRenderCommandEncoder,
+            Nothing,
+            [Float32, Float32, Float32],
+        ),
+        "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:" => signature(
+            MTLRenderCommandEncoder,
+            Nothing,
+            [Scalar, Scalar, Scalar, Handle, Scalar, Scalar, Scalar, Scalar],
+        ),
+        "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:" => signature(
+            MTLRenderCommandEncoder,
+            Nothing,
+            [Scalar, Scalar, Handle, Scalar, Handle, Scalar],
+        ),
+        "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:" => signature(
+            MTLBlitCommandEncoder,
+            Nothing,
+            [Handle, Scalar, Handle, Scalar, Scalar],
+        ),
+        "fillBuffer:range:value:" => signature(
+            MTLBlitCommandEncoder,
+            Nothing,
+            [Handle, RangeStart, RangeSize, ByteValue],
+        ),
+        "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:" => signature(
+            MTLBlitCommandEncoder,
+            Nothing,
+            [Handle, Scalar, Scalar, Scalar, Size3, Handle, Scalar, Scalar, Origin3],
+        ),
+        "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:" => signature(
+            MTLBlitCommandEncoder,
+            Nothing,
+            [Handle, Scalar, Scalar, Origin3, Size3, Handle, Scalar, Scalar, Scalar],
+        ),
+        "contents" => match kind {
+            CopyIn | CopyOut => signature(MTLBuffer, kind, [Offset]),
+            _ => return Error(error_for_code(ERR_INVALID_ARG)),
+        },
+        _ => return Error(GfxError(code: ERR_UNSUPPORTED, message: clone(name))),
+    }
+    if p.kind != kind {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(take p)
+}

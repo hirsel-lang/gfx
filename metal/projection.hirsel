@@ -1,0 +1,171 @@
+fn class_literal(data: Bytes) -> bool {
+    data == b"NSApplication\x00"
+        || data == b"NSAutoreleasePool\x00"
+        || data == b"NSCursor\x00"
+        || data == b"NSDate\x00"
+        || data == b"NSInvocationOperation\x00"
+        || data == b"NSOperationQueue\x00"
+        || data == b"NSPasteboard\x00"
+        || data == b"NSScreen\x00"
+        || data == b"NSString\x00"
+        || data == b"NSWindow\x00"
+        || data == b"CAMetalLayer\x00"
+        || data == b"MTLBlitPassDescriptor\x00"
+        || data == b"MTLComputePassDescriptor\x00"
+        || data == b"MTLCounterSampleBufferDescriptor\x00"
+        || data == b"MTLDepthStencilDescriptor\x00"
+        || data == b"MTLRenderPassDescriptor\x00"
+        || data == b"MTLRenderPipelineDescriptor\x00"
+        || data == b"MTLSamplerDescriptor\x00"
+        || data == b"MTLTextureDescriptor\x00"
+}
+
+fn word_fits(tag: Operand, value: u64, words: List[u64], size: u64) -> bool {
+    match tag {
+        Scalar | RangeStart => true,
+        UInt32 => value <= 0xffffffff,
+        ByteValue => value <= 255,
+        Truth => value <= 1,
+        Handle => value != 0,
+        NullArg => value == 0,
+        Length => value == size,
+        Offset => size != 0 && value <= 0xffffffffffffffff - size,
+        RangeSize => list.len(words) > 0
+            && value <= 0xffffffffffffffff - words[list.len(words) - 1],
+        _ => false,
+    }
+}
+
+fn pack_argument(tag: Operand, arg: Argument, size: u64, mut words: List[u64]) -> bool {
+    match arg {
+        Word(value) => {
+            if !word_fits(tag, value, words, size) {
+                return false
+            }
+            list.push(mut words, value)
+        },
+        Single(v) => {
+            if tag != Float32 {
+                return false
+            }
+            list.push(mut words, int.widen(float.to_bits32(v)))
+        },
+        Double(v) => {
+            if tag != Float64 {
+                return false
+            }
+            list.push(mut words, float.to_bits64(v))
+        },
+        Pair(a, b) => {
+            if tag != Hfa2 {
+                return false
+            }
+            list.append(mut words, [float.to_bits64(a), float.to_bits64(b)])
+        },
+        Quad(a, b, c, d) => {
+            if tag != Hfa4 {
+                return false
+            }
+            list.append(
+                mut words,
+                [float.to_bits64(a), float.to_bits64(b), float.to_bits64(c), float.to_bits64(d)],
+            )
+        },
+        Triple(a, b, c) => {
+            if tag != Origin3 && tag != Size3 {
+                return false
+            }
+            list.append(mut words, [a, b, c])
+        },
+        Scissor(x, y, w, h) => {
+            if tag != Scissor4 {
+                return false
+            }
+            list.append(mut words, [x, y, w, h])
+        },
+        Viewport(x, y, w, h, near, far) => {
+            if tag != Viewport6 {
+                return false
+            }
+            list.append(
+                mut words,
+                [
+                    float.to_bits64(x),
+                    float.to_bits64(y),
+                    float.to_bits64(w),
+                    float.to_bits64(h),
+                    float.to_bits64(near),
+                    float.to_bits64(far),
+                ],
+            )
+        },
+        Input => return tag == Source || tag == LiteralClass || tag == LiteralSelector,
+        Output => return tag == TimebaseOut || tag == CpuOut,
+        OutputAt(off) => return tag == GpuOut && off == 8,
+    }
+    true
+}
+
+fn valid_loans(p: Prototype, data: Bytes, out: u64) -> bool {
+    let n = list.len(data)
+    if p.kind == CopyIn {
+        return n > 0 && out == 0
+    }
+    if p.kind == CopyOut {
+        return n == 0 && out > 0
+    }
+    if list.len(p.operands) > 0 {
+        match p.operands[0] {
+            Source => return out == 0,
+            LiteralClass => return out == 0 && class_literal(data),
+            LiteralSelector => return out == 0 && data == b"nextDrawable\x00",
+            TimebaseOut => return n == 0 && out == 8,
+            CpuOut => return n == 0 && out == 16,
+            _ => {},
+        }
+    }
+    n == 0
+        && out
+            == match p.kind {
+                Point => 16,
+                Rect => 32,
+                _ => 0,
+            }
+}
+
+fn project(
+    receiver: u64,
+    name: String,
+    kind: Returns,
+    args: List[Argument],
+    input: Bytes,
+    out: u64,
+) -> Result[AppleCall, GfxError] {
+    let p = prototype(name, kind)?
+    if (receiver == 0) != (p.target == SystemEntry)
+        || list.len(args) != list.len(p.operands)
+        || !valid_loans(p, input, out) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let size = if kind == CopyOut {
+        out
+    } else {
+        list.len(input)
+    }
+    let mut words: List[u64] = []
+    for i in 0 .. list.len(args) {
+        if !pack_argument(p.operands[i], args[i], size, mut words) {
+            return Error(error_for_code(ERR_INVALID_ARG))
+        }
+    }
+    if name == "resolveCounterRange:" && words[0] + words[1] > 64 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    Ok(AppleCall(
+        target: p.target,
+        receiver: receiver,
+        name: clone(name),
+        kind: kind,
+        words: take words,
+    ))
+}

@@ -165,7 +165,7 @@ fn init_counters(os: Gfx, gpu: u64, mut c: Counters) -> Result[(), GfxError] wai
         }
         let mut timebase: Bytes = []
         list.fill(mut timebase, 8, 0)
-        if (os.invoke)(0, "mach_timebase_info", Integer, [Output], b"", mut timebase)? != 0
+        if dispatch(os, 0, "mach_timebase_info", Integer, [Output], b"", mut timebase)? != 0
             || u(timebase, 4) == 0
             || u(timebase, 0) == 0 {
             return Ok(())
@@ -221,7 +221,8 @@ pub fn adapter_info(ctx: Context) -> Result[AdapterInfo, GfxError] waits {
 fn read_clocks(os: Gfx, gpu: u64) -> Result[ClockPair, GfxError] waits {
     let mut pair: Bytes = []
     list.fill(mut pair, 16, 0)
-    let _ = (os.invoke)(
+    let _ = dispatch(
+        os,
         gpu,
         "sampleTimestamps:gpuTimestamp:",
         Nothing,

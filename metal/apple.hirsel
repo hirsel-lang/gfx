@@ -1,6 +1,8 @@
-//! Darwin arm64 calls. A zero receiver selects an exported function. Every other
-//! receiver uses objc_msgSend with the named selector. All loans end on return.
-pub type Argument =
+pub opaque type MetalService
+
+pub opaque type SessionKind
+
+type Argument =
     Word(u64)
     | Single(f32)
     | Double(f64)
@@ -25,15 +27,64 @@ pub type Returns: key =
     | CopyIn
     | CopyOut
 
-pub type Gfx {
-    invoke: own fn(
-        u64,
-        String,
-        Returns,
-        List[Argument],
-        Bytes,
-        mut Bytes,
-    ) -> Result[u64, GfxError] waits
+pub type AppleCall {
+    target: CallTarget,
+    receiver: u64,
+    name: String,
+    kind: Returns,
+    words: List[u64]
+}
+
+pub opaque type Gfx = Virtual(own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits)
+
+pub fn virtual_service(
+    take handler: own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits,
+) -> Gfx {
+    Virtual(take handler)
+}
+
+fn transport(
+    session: Gfx,
+    call: AppleCall,
+    input: Bytes,
+    mut out: Bytes,
+    mut result: List[u64],
+) -> i32 waits {
+    match session {
+        Virtual(handler) => handler(call, input, mut out, mut result),
+    }
+}
+
+fn dispatch(
+    session: Gfx,
+    obj: u64,
+    name: String,
+    kind: Returns,
+    args: List[Argument],
+    input: Bytes,
+    mut out: Bytes,
+) -> Result[u64, GfxError] waits {
+    let size = list.len(out)
+    let call = project(obj, name, kind, args, input, size)?
+    let mut result: List[u64] = [0]
+    let status = transport(session, call, input, mut out, mut result)
+    if status == -1 {
+        return Error(GfxError(code: ERR_UNSUPPORTED, message: clone(name)))
+    }
+    if status == -2 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if status != 0 || list.len(result) != 1 || list.len(out) != size {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    let word = result[0]
+    if (kind == Boolean && word > 1) || (kind == Short && word > 65535) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    match kind {
+        Integer | Boolean | Short | Real | ExportedObject => Ok(word),
+        Nothing | CopyIn | CopyOut | Point | Rect => Ok(0),
+    }
 }
 
 fn invoke(
@@ -45,7 +96,7 @@ fn invoke(
     data: Bytes,
 ) -> Result[u64, GfxError] waits {
     let mut out: Bytes = []
-    (os.invoke)(obj, name, kind, args, data, mut out)
+    dispatch(os, obj, name, kind, args, data, mut out)
 }
 
 fn required(value: u64, name: String) -> Result[u64, GfxError] {
@@ -109,8 +160,24 @@ fn geometry(
         return Error(error_for_code(ERR_DEVICE_LOST))
     }
     let mut out: Bytes = []
-    list.fill(mut out, 32, 0)
-    let _ = (os.invoke)(obj, name, kind, args, b"", mut out)?
+    list.fill(
+        mut out,
+        if kind == Point {
+            16
+        } else {
+            32
+        },
+        0,
+    )
+    let _ = dispatch(os, obj, name, kind, args, b"", mut out)?
+    if kind == Point {
+        return Ok([
+            float.from_bits64(list.word_le(out, 0)),
+            float.from_bits64(list.word_le(out, 8)),
+            0.0,
+            0.0,
+        ])
+    }
     Ok([
         float.from_bits64(list.word_le(out, 0)),
         float.from_bits64(list.word_le(out, 8)),
@@ -161,7 +228,7 @@ fn read_object(
     mut out: Bytes,
 ) -> Result[(), GfxError] waits {
     if list.len(out) != 0 {
-        let _ = (os.invoke)(obj, selector, CopyOut, [Word(off)], b"", mut out)?
+        let _ = dispatch(os, obj, selector, CopyOut, [Word(off)], b"", mut out)?
     }
     Ok(())
 }

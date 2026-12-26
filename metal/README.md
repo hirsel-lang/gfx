@@ -2,14 +2,17 @@
 
 `hirsel.ai/gfx/metal@1` is the standalone Apple Silicon backend. Bind the package
 from Git subdirectory `metal` under the alias `gfx`. It has no package dependencies
-or native archives. The desktop runtime still needs to supply the Darwin
-service described below. The package does not open a window or claim GPU
-results without that service.
+or native archives. This version runs the command decoder and Darwin call
+projection with a virtual transport. The live transport still needs the
+toolchain's `System` provider and reviewed `objc.typed` operation IDs.
+It cannot open a Mac window or measure a physical GPU yet.
 
 ## Client
 
-Pass the runtime's initial-thread service as `gfx.Gfx(invoke: take invoke)`.
-The call belongs to the context. Keep that context on the initial thread.
+For a deterministic client use `gfx.virtual_service(take handler)`. The handler
+receives a checked `gfx.AppleCall`, input bytes, mutable output bytes and one
+initialized mutable result word. It returns an i32 transport status. It must
+never capture a grant, resource or foreign pointer. The context owns the service.
 For example, inside a function returning `Result[(), gfx.GfxError] waits` with
 a service, shader library, frame command bytes and camera matrix in scope,
 
@@ -81,10 +84,31 @@ the scale. Command-buffer GPU start and end times are separate frame telemetry.
 
 ## Darwin service contract
 
-`apple.hirsel` defines the package-side call boundary. Bind the finite literal
-calls in this package to typed Darwin entries on the process's initial thread.
-The string identifies the entry. Interpret object words as service-owned
-handles and zero as nil. Propagate unavailable bindings as `Error`.
+`apple.hirsel` passes the session explicitly through `dispatch` and `transport`.
+`signatures.hirsel` enumerates the allowed targets, names, result kinds and
+operand shapes. `projection.hirsel` checks the receiver, tags, lengths, ranges,
+class and selector literals before flattening each scalar to one word. Loan
+operands consume no words. The virtual handler sees this same projection.
+
+The proposed live binding runs on `Initial` with
+`Foreign=hirsel.ai/gfx/metal@1/metal/MetalService`. The top-level gfx grant
+cannot authorize it. One opaque session owns the grant and
+`foreign.Ptr[SessionKind]` from `objc.session.open`, with one consuming
+`objc.session.release` after context shutdown. The remaining header is
+
+```hirsel
+pub fn apple_call(
+    f: Foreign[metal.MetalService], s: foreign.Ptr[metal.SessionKind],
+    op: u32, receiver: u64, words: List[u64], input: Bytes,
+    mut out: Bytes, mut result: List[u64],
+) -> i32 waits
+```
+
+The binding maps each checked `(target, name, kind)` to its toolchain case.
+Only that case number goes to the native provider. Validate actual receiver
+classes, handle lifetime, native bounds and optional selector availability in
+the session. Use 0 for successful transport, −1 for unavailable operations and
+−2 for invalid projections. Preserve native status words in `result[0]`.
 
 * A zero receiver selects a system entry. The required base entries are
   `pthread_main_np`, `clock_gettime_nsec_np`, `objc_getClass`, `sel_registerName`,
@@ -111,9 +135,11 @@ handles and zero as nil. Propagate unavailable bindings as `Error`.
 * `Integer`, `Boolean`, `Short` and `Real` return the integer word, zero-extended
   BOOL, zero-extended unsigned short and f64 bits, respectively. `Nothing`
   discards the result. Write `Point` and `Rect` results from d0–d1 or d0–d3
-  into the initialized output in little-endian order. `Input`, `Output` and
+  into exactly 16 or 32 initialized bytes in little-endian order. `Input`, `Output` and
   `OutputAt(8)` loan the input base, output base and second output word for
-  one call. The timestamp pair uses both output addresses.
+  one call. The timestamp pair uses both output addresses in one 16-byte loan.
+  `mach_timebase_info` uses an 8-byte output. `resolveCounterRange:` takes two
+  words grouped as NSRange and returns an NSData handle.
 * `CopyIn` and `CopyOut` use the receiver's `contents` (MTLBuffer), `bytes`
   (NSData) or `UTF8String` (NSString). Copy exactly the loan's length at the
   supplied byte offset, bounded by the native object, within the call. CPU
@@ -125,7 +151,9 @@ handles and zero as nil. Propagate unavailable bindings as `Error`.
 hirsel test metal --all --exact hirsel.ai/gfx/metal@1/metal/metal_frame_contract
 ```
 
-The law compares independent wire fixtures with the resulting Metal argument
-shapes, offsets, pass order and sample locations. It covers truncation, ring
-overflow, clock conversion, late results, stale slots and refusal without an
-OS binding. It does not exercise a physical GPU.
+The law compares independent wire fixtures with Metal argument shapes and
+flattened words, including signed base vertices, FP bits and grouped copies.
+It rejects malformed projections and tests truncation, input overflow, clock
+conversion and stale slots. A virtual headless frame exercises bootstrap,
+blit, late camera upload, submission and delayed counter resolution through
+the checked dispatch path. This law does not exercise a physical GPU.

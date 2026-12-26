@@ -76,7 +76,7 @@ type Device {
     last_gpu_ns: u64
 }
 
-pub opaque resource type Context {
+pub opaque resource type Context grant bytes 4096 {
     d: Device
 } drop(c) {
     shutdown(c.d)

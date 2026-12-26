@@ -94,7 +94,9 @@ fn sync_size(mut d: Device) -> Result[(), GfxError] waits {
 fn open_window(mut d: Device, flags: u32, title: String) -> Result[(), GfxError] waits {
     let app = object(d.os, cls(d.os, "NSApplication")?, "sharedApplication", [])?
     d.window.app = app
-    set(d.os, app, "setActivationPolicy:", 0)?
+    if invoke(d.os, app, "setActivationPolicy:", Boolean, [Word(0)], b"")? == 0 {
+        return Error(error_for_code(ERR_UNSUPPORTED))
+    }
     send(d.os, app, "finishLaunching", [])?
     let allocated = object(d.os, cls(d.os, "NSWindow")?, "alloc", [])?
     let rect = Quad(

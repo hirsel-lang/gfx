@@ -1,0 +1,254 @@
+fn refused(
+    receiver: u64,
+    name: String,
+    kind: Returns,
+    args: List[Argument],
+    input: Bytes,
+    size: u64,
+) {
+    let Error(_) = project(receiver, name, kind, args, input, size) else {
+        fail("bad projection admitted")
+    }
+}
+
+fn projection_law() -> Result[(), GfxError] {
+    let depth = project(
+        42,
+        "setDepthBias:slopeScale:clamp:",
+        Nothing,
+        [Single(float.from_bits32(0x80000000)), Single(1.5), Single(-0.25)],
+        b"",
+        0,
+    )?
+    assert(depth.words == [0x80000000u64, 0x3fc00000, 0xbe800000])
+    let init = project(
+        42,
+        "initWithContentRect:styleMask:backing:defer:",
+        Integer,
+        [Quad(-1.0, 0.0, 8.0, 4.0), Word(15), Word(2), Word(0)],
+        b"",
+        0,
+    )?
+    assert(
+        init.target == NSWindow
+            && init.words
+                == [0xbff0000000000000u64, 0, 0x4020000000000000, 0x4010000000000000, 15, 2, 0],
+    )
+    let size = project(42, "convertSizeToBacking:", Point, [Pair(0.5, 1.0)], b"", 16)?
+    assert(size.target == NSView && size.words == [0x3fe0000000000000u64, 0x3ff0000000000000])
+    let bias = project(42, "setClearDepth:", Nothing, [Double(-0.5)], b"", 0)?
+    assert(bias.words == [0xbfe0000000000000u64])
+    let scissor = project(42, "setScissorRect:", Nothing, [Scissor(0, 2, 3, 4)], b"", 0)?
+    assert(scissor.words == [0u64, 2, 3, 4])
+    let _ = project(0, "sel_registerName", Integer, [Input], b"nextDrawable\x00", 0)?
+    refused(0, "objc_getClass", Integer, [Input], b"NSString\x00other\x00", 0)
+    refused(0, "sel_registerName", Integer, [Input], b"commit\x00", 0)
+    refused(0, "objc_msgSend", Integer, [], b"", 0)
+    refused(42, "MTLCreateSystemDefaultDevice", Integer, [], b"", 0)
+    refused(0, "commit", Nothing, [], b"", 0)
+    refused(42, "status", Real, [], b"", 0)
+    refused(42, "presentDrawable:", Nothing, [Word(0)], b"", 0)
+    refused(42, "setFrame:display:", Nothing, [Scissor(1, 2, 3, 4), Word(1)], b"", 0)
+    refused(42, "setClearDepth:", Nothing, [Word(0)], b"", 0)
+    refused(42, "setDrawableSize:", Nothing, [Double(1.0), Double(1.0)], b"", 0)
+    refused(42, "setDisplaySyncEnabled:", Nothing, [Word(2)], b"", 0)
+    refused(42, "newLibraryWithData:error:", Integer, [Word(1), Word(2)], b"", 0)
+    refused(42, "setBytes:length:atIndex:", Nothing, [Input, Word(2), Word(0)], b"abc", 0)
+    refused(42, "resolveCounterRange:", Integer, [Word(1), Word(64)], b"", 0)
+    refused(
+        42,
+        "fillBuffer:range:value:",
+        Nothing,
+        [Word(1), Word(1), Word(0xffffffffffffffff), Word(0)],
+        b"",
+        0,
+    )
+    refused(42, "bytes", CopyIn, [Word(0)], b"x", 0)
+    refused(42, "UTF8String", CopyOut, [Word(1)], b"x", 1)
+    refused(42, "contents", CopyIn, [Word(0xffffffffffffffff)], b"x", 0)
+    refused(42, "contents", CopyOut, [Word(0xfffffffffffffffe)], b"", 2)
+    for n in 0u64 .. 34u64 {
+        if n != 16 {
+            refused(42, "sampleTimestamps:gpuTimestamp:", Nothing, [Output, OutputAt(8)], b"", n)
+            refused(42, "locationInWindow", Point, [], b"", n)
+        }
+        if n != 8 {
+            refused(42, "sampleTimestamps:gpuTimestamp:", Nothing, [Output, OutputAt(n)], b"", 16)
+            refused(0, "mach_timebase_info", Integer, [Output], b"", n)
+        }
+        if n != 32 {
+            refused(42, "bounds", Rect, [], b"", n)
+        }
+    }
+    Ok(())
+}
+
+fn headless_service(
+    call: AppleCall,
+    data: Bytes,
+    mut out: Bytes,
+    mut result: List[u64],
+) -> i32 waits {
+    assert(result == [0u64])
+    result[0] = match call.name {
+        "pthread_main_np"
+            | "argumentBuffersSupport"
+            | "hasUnifiedMemory"
+            | "supportsTextureSampleCount:"
+            | "supportsCounterSampling:"
+            | "count"
+            | "isEqualToString:" => 1,
+        "clock_gettime_nsec_np" => 7000,
+        "MTLCreateSystemDefaultDevice" => 11,
+        "newCommandQueue" => 12,
+        "counterSets" => 13,
+        "MTLCommonCounterSetTimestamp" => {
+            assert(call.receiver == 0 && call.kind == ExportedObject)
+            14
+        },
+        "objectAtIndex:" => 15,
+        "name" => 16,
+        "mach_timebase_info" => {
+            assert(call.receiver == 0 && list.len(out) == 8 && list.len(call.words) == 0)
+            list.set_word_le(mut out, 0, 125u32)
+            list.set_word_le(mut out, 4, 3u32)
+            0
+        },
+        "objc_getClass" => {
+            assert(call.target == SystemEntry && call.receiver == 0 && list.len(call.words) == 0)
+            assert(
+                data == b"NSAutoreleasePool\x00"
+                    || data == b"MTLCounterSampleBufferDescriptor\x00"
+                    || data == b"MTLSamplerDescriptor\x00"
+                    || data == b"MTLBlitPassDescriptor\x00",
+            )
+            17
+        },
+        "new" => 18,
+        "retain" | "autorelease" => call.receiver,
+        "newCounterSampleBufferWithDescriptor:error:" => 19,
+        "newBufferWithLength:options:" => if call.words == [65792u64, 0] {
+            20
+        } else {
+            assert(call.words == [64u64, 1])
+            21
+        },
+        "newSamplerStateWithDescriptor:" => 22,
+        "gpuResourceID" => 23,
+        "gpuAddress" => 24,
+        "contents" => {
+            assert(call.kind == CopyIn && list.len(out) == 0 && list.len(call.words) == 1)
+            if call.receiver == 21 {
+                assert(call.words == [16u64] && data == [0u8, 0, 128, 63])
+            } else {
+                assert(call.receiver == 20 && inside(65792, call.words[0], list.len(data)))
+            }
+            0
+        },
+        "commandBuffer" => 25,
+        "sampleBufferAttachments" => 26,
+        "objectAtIndexedSubscript:" => 27,
+        "setSampleBuffer:" => {
+            assert(call.receiver == 27 && call.words == [19u64])
+            0
+        },
+        "setStartOfEncoderSampleIndex:" => {
+            assert(call.words == [0u64])
+            0
+        },
+        "setEndOfEncoderSampleIndex:" => {
+            assert(call.words == [63u64])
+            0
+        },
+        "blitCommandEncoderWithDescriptor:" => 28,
+        "fillBuffer:range:value:" => {
+            assert(call.receiver == 28 && call.words == [21u64, 8, 20, 0])
+            0
+        },
+        "sampleTimestamps:gpuTimestamp:" => {
+            assert(call.receiver == 11 && list.len(call.words) == 0 && list.len(out) == 16)
+            list.set_word_le(mut out, 0, 100u64)
+            list.set_word_le(mut out, 8, 800u64)
+            0
+        },
+        "status" => {
+            assert(call.receiver == 25)
+            3
+        },
+        "setCounterSet:"
+            | "setStorageMode:"
+            | "setSampleCount:"
+            | "setMinFilter:"
+            | "setMagFilter:"
+            | "setSAddressMode:"
+            | "setTAddressMode:"
+            | "setSupportArgumentBuffers:"
+            | "release"
+            | "endEncoding"
+            | "commit" => 0,
+        _ => fail("unexpected call before GPU completion"),
+    }
+    0
+}
+
+fn completed_service(
+    call: AppleCall,
+    data: Bytes,
+    mut out: Bytes,
+    mut result: List[u64],
+) -> i32 waits {
+    result[0] = match call.name {
+        "status" => {
+            assert(call.receiver == 25)
+            4
+        },
+        "sampleTimestamps:gpuTimestamp:" => {
+            assert(call.receiver == 11 && list.len(out) == 16 && list.len(call.words) == 0)
+            list.set_word_le(mut out, 0, 220u64)
+            list.set_word_le(mut out, 8, 2800u64)
+            0
+        },
+        "resolveCounterRange:" => {
+            assert(call.receiver == 19 && call.words == [0u64, 64] && call.kind == Integer)
+            29
+        },
+        "length" => 512,
+        "bytes" => {
+            assert(call.receiver == 29 && call.kind == CopyOut && call.words == [0u64])
+            assert(list.len(out) == 512 && list.len(data) == 0)
+            list.set_word_le(mut out, 504, 64u64)
+            0
+        },
+        "GPUStartTime" | "GPUEndTime" => 0x3ff0000000000000,
+        "release" => 0,
+        _ => fail("unexpected call during nonblocking resolution"),
+    }
+    0
+}
+
+fn dispatch_law() -> Result[(), GfxError] waits {
+    let mut ctx = create(virtual_service(headless_service), 8, 4, FLAG_HEADLESS, "test", b"")?
+    let buf = create_buffer(mut ctx, 64, USAGE_HOST_RING)?
+    let Ready(timing) = frame_begin(mut ctx)? else {
+        fail("headless frame")
+    }
+    assert(timing.now_ns == 7000 && timing.frame_id == 1 && buffer_id(buf) == 1)
+    frame_encode(mut ctx, fixture([0x00080010, 0, 0x00180003, 1, 8, 0, 20, 0, 0x00080010, 63]))?
+    frame_latch_and_submit(mut ctx, buf, 16, [1.0])?
+    let NotReady = poll_timestamp(mut ctx, 1, 63)? else {
+        fail("premature GPU result")
+    }
+    ctx.d.os = virtual_service(completed_service)
+    let Available(start) = poll_timestamp(mut ctx, 1, 0)? else {
+        fail("missing first timestamp")
+    }
+    let Available(stop) = poll_timestamp(mut ctx, 1, 63)? else {
+        fail("missing final timestamp")
+    }
+    let Some(ns) = elapsed_ns(start, stop) else {
+        fail("unusable timestamp pair")
+    }
+    assert(start.ticks == 0 && stop.ticks == 64 && float.eq(ns, 160.0))
+    assert(retire(mut ctx.d, true)?)
+    Ok(())
+}
