@@ -236,6 +236,76 @@ fn overflow_law() {
     }
 }
 
+fn output_law() -> Result[(), Failure] waits {
+    let mut w = blank_window(640, 480)
+    w.registry = 9
+    w.surface = 8
+    list.push(
+        mut w.outputs,
+        Output(
+            global: 41,
+            proxy: 51,
+            version: 2,
+            x: 0,
+            y: 0,
+            pixel_w: 0,
+            pixel_h: 0,
+            scale: 1,
+            refresh_mhz: 0,
+            mode_w: 0,
+            mode_h: 0,
+            mode_refresh_mhz: 0,
+            mode_current: false,
+            current: false,
+            done: false,
+            removed: false,
+        ),
+    )
+    let os = Virtual(observe_projection, Some(queued_input([])))
+    event(os, mut w, received(51, 0, [11, 22, 400, 300, 0, 0, 0, 0], 1))?
+    event(os, mut w, received(51, 1, [1, 1280, 720, 60000], 2))?
+    event(os, mut w, received(51, 3, [2], 3))?
+    event(os, mut w, received(51, 2, [], 4))?
+    event(os, mut w, received(8, 0, [51], 5))?
+    let mut displays: List[u32] = list.with_capacity(11)
+    list.fill(mut displays, 11, 0)
+    assert(get_displays(mut w, mut displays) == 1)
+    assert(displays[0] == 41 && displays[1] == 11 && displays[2] == 22)
+    assert(displays[3] == 640 && displays[4] == 360 && displays[5] == 1280)
+    assert(displays[7] == 240 && displays[8] == 60000 && displays[10] == 1)
+    let mut modes: List[u32] = list.with_capacity(3)
+    list.fill(mut modes, 3, 0)
+    assert(get_display_modes(mut w, 41, mut modes)? == 1)
+    assert(modes == [1280, 720, 60000])
+    event(os, mut w, received(9, 1, [41], 6))?
+    assert(get_displays(mut w, mut displays) == 0)
+    Ok(())
+}
+
+fn clipboard_law() -> Result[(), Failure] waits {
+    let mut w = blank_window(1, 1)
+    w.input.focused = true
+    w.data_manager = 10
+    w.data_device = 11
+    w.clipboard_offer = 12
+    w.clipboard_mime = true
+    let os = Virtual(refuse_call, Some(queued_input([])))
+    let mut out: Bytes = [7, 8, 9]
+    let mut len: List[u64] = [99]
+    match get_clipboard_text(os, mut w, mut out, mut len) {
+        Error(Unavailable(name)) => assert(name == "pipe2/read"),
+        _ => fail("clipboard read must refuse without bounded fd I/O"),
+    }
+    assert(list.is_empty(out) && len[0] == 99)
+    match set_clipboard_text(os, mut w, b"synthetic") {
+        Error(Unavailable(name)) => assert(name == "write"),
+        _ => fail("clipboard source must refuse without write"),
+    }
+    w.clipboard_mime = false
+    assert(get_clipboard_text(os, mut w, mut out, mut len)? == 5 && len[0] == 0)
+    Ok(())
+}
+
 fn inspect_call(
     name: String,
     args: List[u64],
@@ -496,6 +566,8 @@ fn native_frame() -> Result[(), Failure] waits {
     pointer_law()
     receive_law()?
     overflow_law()
+    output_law()?
+    clipboard_law()?
     loan_law()?
     poll_law()?
     catalog_law()?
@@ -589,7 +661,7 @@ fn observe_projection(
     }
     if name == "memcpy" {
         assert(mask == 2 && args[0] == 0x5900000000 && args[1] == 0 && args[2] == list.len(p.data))
-        assert(list.len(p.pointers) > 20 && u64_at(p.data, 0) == 328)
+        assert(list.len(p.pointers) > 30 && u64_at(p.data, 0) == 528)
         return Ok(0)
     }
     if name == "wl_proxy_marshal_array_flags" || name == "wl_proxy_destroy" {
@@ -898,7 +970,7 @@ fn projection_law() -> Result[(), Failure] waits {
     assert(w.protocol == 0x5900000000)
     let mut corrupt = protocol_tables()
     let len = list.len(corrupt.data)
-    wide(mut corrupt, 0, w.protocol + 328)
+    wide(mut corrupt, 0, w.protocol + 528)
     reject_projection("memcpy", [w.protocol, 0, len], 2, take corrupt)?
     listen(os, 70)?
     assert(interface_token(os, "wl_surface_interface")? == 0x6400000000)

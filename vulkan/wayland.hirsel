@@ -1,4 +1,4 @@
-//! Wayland version-one proxies, xdg-shell, relative motion and pointer lock.
+//! Wayland proxies, output modes, xdg-shell, relative motion, pointer lock and clipboard offers.
 //! The dispatcher copies one event into the service queue before returning.
 //! Scalar arguments occupy the low 32 bits. Object arguments are opaque
 //! handles. A registry global's interface name is copied into text.
@@ -9,6 +9,25 @@ pub type Event {
     args: List[u64],
     text: String,
     now_ns: u64
+}
+
+type Output {
+    global: u32,
+    proxy: u64,
+    version: u32,
+    x: i32,
+    y: i32,
+    pixel_w: u32,
+    pixel_h: u32,
+    scale: u32,
+    refresh_mhz: u32,
+    mode_w: u32,
+    mode_h: u32,
+    mode_refresh_mhz: u32,
+    mode_current: bool,
+    current: bool,
+    done: bool,
+    removed: bool
 }
 
 pub opaque type Window {
@@ -29,6 +48,14 @@ pub opaque type Window {
     protocol: u64,
     xkb: u64,
     state: u64,
+    outputs: List[Output],
+    data_manager: u64,
+    data_device: u64,
+    clipboard_offer: u64,
+    clipboard_source: u64,
+    clipboard_text: Bytes,
+    clipboard_mime: bool,
+    clipboard_serial: u64,
     configured: bool,
     width: u32,
     height: u32,
@@ -56,6 +83,14 @@ fn blank_window(w: u32, h: u32) -> Window {
         protocol: 0,
         xkb: 0,
         state: 0,
+        outputs: [],
+        data_manager: 0,
+        data_device: 0,
+        clipboard_offer: 0,
+        clipboard_source: 0,
+        clipboard_text: [],
+        clipboard_mime: false,
+        clipboard_serial: 0,
         configured: false,
         width: w,
         height: h,
@@ -113,7 +148,7 @@ fn protocol_interface(
 }
 
 fn protocol_tables() -> Packet {
-    let mut p = block(328)
+    let mut p = block(528)
     protocol_interface(
         mut p,
         0,
@@ -184,6 +219,66 @@ fn protocol_tables() -> Packet {
         [("destroy", ""), ("set_cursor_position_hint", "ff"), ("set_region", "?o")],
         [("locked", ""), ("unlocked", "")],
     )
+    protocol_interface(
+        mut p,
+        280,
+        "wl_output",
+        [("release", "")],
+        [("geometry", "iiiiussi"), ("mode", "uiiu"), ("done", ""), ("scale", "i")],
+    )
+    word(mut p, 288, 2)
+    protocol_interface(
+        mut p,
+        320,
+        "wl_data_device_manager",
+        [("create_data_source", "n"), ("get_data_device", "no"), ("destroy", "")],
+        [],
+    )
+    word(mut p, 328, 3)
+    protocol_interface(
+        mut p,
+        360,
+        "wl_data_device",
+        [("start_drag", "?oo?ou"), ("set_selection", "?ou"), ("release", "")],
+        [
+            ("data_offer", "n"),
+            ("enter", "uoffo"),
+            ("leave", ""),
+            ("motion", "uff"),
+            ("drop", ""),
+            ("selection", "o"),
+        ],
+    )
+    word(mut p, 368, 3)
+    protocol_interface(
+        mut p,
+        400,
+        "wl_data_offer",
+        [
+            ("accept", "us"),
+            ("receive", "sh"),
+            ("destroy", ""),
+            ("finish", ""),
+            ("set_actions", "uu"),
+        ],
+        [("offer", "s"), ("source_actions", "u"), ("action", "u")],
+    )
+    word(mut p, 408, 3)
+    protocol_interface(
+        mut p,
+        440,
+        "wl_data_source",
+        [("offer", "s"), ("destroy", ""), ("set_actions", "u")],
+        [
+            ("target", "?s"),
+            ("send", "sh"),
+            ("cancelled", ""),
+            ("dnd_drop_performed", ""),
+            ("dnd_finished", ""),
+            ("action", "u"),
+        ],
+    )
+    word(mut p, 448, 3)
     p
 }
 
@@ -258,34 +353,125 @@ fn child_proxy(
     }
 }
 
-fn global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn output_at(outputs: List[Output], global: u32) -> u64 {
+    for i in 0u64 .. list.len(outputs) {
+        if outputs[i].global == global {
+            return i
+        }
+    }
+    list.len(outputs)
+}
+
+fn ensure_data_device(os: Service, mut w: Window) -> Result[(), Failure] waits {
+    if w.data_device != 0 || w.data_manager == 0 || w.seat == 0 {
+        return Ok(())
+    }
+    w.data_device = child_proxy(os, w.data_manager, 1, w.protocol + 360, [0, w.seat])?
+    Ok(())
+}
+
+fn bind_global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     let name: View[String] = e.text
-    let iface = if name == "wl_compositor" && w.compositor == 0 {
-        interface_token(os, "wl_compositor_interface")?
+    let iface: u64
+    let version: u64
+    if name == "wl_compositor" && w.compositor == 0 {
+        iface = interface_token(os, "wl_compositor_interface")?
+        version = if e.args[2] < 4 {
+            e.args[2]
+        } else {
+            4
+        }
     } else if name == "wl_seat" && w.seat == 0 {
-        interface_token(os, "wl_seat_interface")?
+        iface = interface_token(os, "wl_seat_interface")?
+        version = if e.args[2] < 7 {
+            e.args[2]
+        } else {
+            7
+        }
     } else if name == "xdg_wm_base" && w.shell == 0 {
-        w.protocol
+        iface = w.protocol
+        version = 1
     } else if name == "zwp_relative_pointer_manager_v1" && w.manager == 0 {
-        w.protocol + 120
+        iface = w.protocol + 120
+        version = 1
     } else if name == "zwp_pointer_constraints_v1" && w.constraints == 0 {
-        w.protocol + 200
+        iface = w.protocol + 200
+        version = 1
+    } else if name == "wl_output" {
+        iface = w.protocol + 280
+        version = if e.args[2] < 2 {
+            e.args[2]
+        } else {
+            2
+        }
+    } else if name == "wl_data_device_manager" && w.data_manager == 0 {
+        iface = w.protocol + 320
+        version = if e.args[2] < 3 {
+            e.args[2]
+        } else {
+            3
+        }
     } else {
         return Ok(())
     }
-    let handle = request(os, w.registry, 0, iface, [e.args[0], 0, 1, 0], 1, name)?
+    let handle = request(os, w.registry, 0, iface, [e.args[0], 0, version, 0], 1, name)?
     if name == "wl_compositor" {
         w.compositor = handle
     } else if name == "wl_seat" {
         w.seat = handle
+        ensure_data_device(os, mut w)?
     } else if name == "xdg_wm_base" {
         w.shell = handle
     } else if name == "zwp_relative_pointer_manager_v1" {
         w.manager = handle
-    } else {
+    } else if name == "zwp_pointer_constraints_v1" {
         w.constraints = handle
+    } else if name == "wl_output" {
+        list.push(
+            mut w.outputs,
+            Output(
+                global: int.truncate(e.args[0]),
+                proxy: handle,
+                version: int.narrow(version),
+                x: 0,
+                y: 0,
+                pixel_w: 0,
+                pixel_h: 0,
+                scale: 1,
+                refresh_mhz: 0,
+                mode_w: 0,
+                mode_h: 0,
+                mode_refresh_mhz: 0,
+                mode_current: false,
+                current: false,
+                done: false,
+                removed: false,
+            ),
+        )
+    } else {
+        w.data_manager = handle
+        ensure_data_device(os, mut w)?
     }
     listen(os, handle)
+}
+
+fn global_remove(os: Service, mut w: Window, global: u32) -> Result[(), Failure] waits {
+    let i = output_at(w.outputs, global)
+    if i < list.len(w.outputs) && !w.outputs[i].removed {
+        drop_proxy(os, w.outputs[i].proxy)
+        w.outputs[i].removed = true
+    }
+    Ok(())
+}
+
+fn global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+    if e.opcode == 1 {
+        if list.len(e.args) != 1 {
+            return Error(Invalid)
+        }
+        return global_remove(os, mut w, int.truncate(e.args[0]))
+    }
+    bind_global(os, mut w, e)
 }
 
 fn drop_proxy(os: Service, proxy: u64) waits {
@@ -363,6 +549,97 @@ pub fn fullscreen(os: Service, w: Window, enabled: bool) -> Result[(), Failure] 
     }
 }
 
+fn finish_output(mut output: Output) {
+    if output.scale == 0 {
+        output.scale = 1
+    }
+    if output.mode_current || (output.mode_w != 0 && output.pixel_w == 0) {
+        output.pixel_w = output.mode_w
+        output.pixel_h = output.mode_h
+        output.refresh_mhz = output.mode_refresh_mhz
+    }
+}
+
+fn output_event(mut w: Window, e: Event) {
+    for i in 0u64 .. list.len(w.outputs) {
+        if w.outputs[i].proxy != e.proxy || w.outputs[i].removed {
+            continue
+        }
+        if e.opcode == 0 {
+            w.outputs[i].x = int.truncate(e.args[0])
+            w.outputs[i].y = int.truncate(e.args[1])
+        } else if e.opcode == 1 {
+            let current = e.args[0] & 1 != 0
+            if current || !w.outputs[i].mode_current {
+                w.outputs[i].mode_w = int.narrow(e.args[1])
+                w.outputs[i].mode_h = int.narrow(e.args[2])
+                w.outputs[i].mode_refresh_mhz = int.narrow(e.args[3])
+                w.outputs[i].mode_current = current
+                if w.outputs[i].version < 2 && current {
+                    finish_output(mut w.outputs[i])
+                    w.outputs[i].done = true
+                }
+            }
+        } else if e.opcode == 3 {
+            if e.args[0] != 0 {
+                w.outputs[i].scale = int.narrow(e.args[0])
+            }
+        } else if e.opcode == 2 {
+            finish_output(mut w.outputs[i])
+            w.outputs[i].done = true
+        }
+        return
+    }
+}
+
+fn data_offer_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+    if e.proxy == w.data_device && e.opcode == 0 {
+        if list.len(e.args) != 1 || e.args[0] == 0 {
+            return Error(Invalid)
+        }
+        if w.clipboard_offer != 0 {
+            drop_proxy(os, w.clipboard_offer)
+        }
+        w.clipboard_offer = e.args[0]
+        w.clipboard_mime = false
+        return listen(os, w.clipboard_offer)
+    }
+    if e.proxy == w.data_device && e.opcode == 5 {
+        if list.len(e.args) != 1 {
+            return Error(Invalid)
+        }
+        if w.clipboard_offer != 0 && w.clipboard_offer != e.args[0] {
+            drop_proxy(os, w.clipboard_offer)
+        }
+        w.clipboard_offer = e.args[0]
+        w.clipboard_mime = false
+        return Ok(())
+    }
+    if e.proxy == w.clipboard_offer && e.opcode == 0 {
+        let mime: View[String] = e.text
+        if mime == "text/plain" || mime == "text/plain;charset=utf-8" {
+            w.clipboard_mime = true
+        }
+        return Ok(())
+    }
+    if e.proxy == w.clipboard_offer && e.opcode == 2 {
+        w.clipboard_offer = 0
+        w.clipboard_mime = false
+        return Ok(())
+    }
+    if e.proxy == w.clipboard_source && e.opcode == 1 {
+        let _ = raw(os, "close", [e.args[1]])?
+        return Error(Unavailable("write"))
+    }
+    if e.proxy == w.clipboard_source && e.opcode == 2 {
+        drop_proxy(os, w.clipboard_source)
+        w.clipboard_source = 0
+        list.clear(mut w.clipboard_text)
+        return Ok(())
+    }
+    Ok(())
+}
+
 fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     if e.proxy == 0 {
         return Error(Invalid)
@@ -375,6 +652,14 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
         }
     } else if e.proxy == w.seat || e.proxy == w.shell || e.proxy == w.xdg {
         1
+    } else if e.proxy == w.surface {
+        if e.opcode == 0 {
+            1
+        } else if e.opcode == 1 {
+            0
+        } else {
+            return Error(Invalid)
+        }
     } else if e.proxy == w.top {
         if e.opcode == 0 {
             3
@@ -401,7 +686,45 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     } else if e.proxy == w.lock {
         0
     } else {
-        return Ok(())
+        let mut output = false
+        for i in 0u64 .. list.len(w.outputs) {
+            if w.outputs[i].proxy == e.proxy && !w.outputs[i].removed {
+                output = true
+            }
+        }
+        if output {
+            match e.opcode {
+                0 => 8,
+                1 => 4,
+                2 => 0,
+                3 => 1,
+                _ => return Error(Invalid),
+            }
+        } else if e.proxy == w.data_device {
+            match e.opcode {
+                0 | 5 => 1,
+                1 => 5,
+                2 | 4 => 0,
+                3 => 3,
+                _ => return Error(Invalid),
+            }
+        } else if e.proxy == w.clipboard_offer {
+            match e.opcode {
+                0 => 1,
+                1 | 2 => 1,
+                _ => return Error(Invalid),
+            }
+        } else if e.proxy == w.clipboard_source {
+            match e.opcode {
+                0 => 1,
+                1 => 2,
+                2 | 3 | 4 => 0,
+                5 => 1,
+                _ => return Error(Invalid),
+            }
+        } else {
+            return Ok(())
+        }
     }
     if list.len(e.args) != expected {
         return Error(Invalid)
@@ -410,6 +733,33 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     let time: u32 = int.truncate(e.now_ns / 1000000)
     if e.proxy == w.registry && op == 0 {
         return global(os, mut w, e)
+    }
+    if e.proxy == w.registry && op == 1 {
+        return global(os, mut w, e)
+    }
+    if e.proxy == w.surface {
+        if op == 0 {
+            let output = e.args[0]
+            for i in 0u64 .. list.len(w.outputs) {
+                if w.outputs[i].proxy == output {
+                    w.outputs[i].current = true
+                }
+            }
+        } else {
+            for i in 0u64 .. list.len(w.outputs) {
+                w.outputs[i].current = false
+            }
+        }
+        return Ok(())
+    }
+    for i in 0u64 .. list.len(w.outputs) {
+        if w.outputs[i].proxy == e.proxy && !w.outputs[i].removed {
+            output_event(mut w, e)
+            return Ok(())
+        }
+    }
+    if e.proxy == w.data_device || e.proxy == w.clipboard_offer || e.proxy == w.clipboard_source {
+        return data_offer_event(os, mut w, e)
     }
     if e.proxy == w.shell && op == 0 {
         return send_request(os, w.shell, 3, [e.args[0]])
@@ -585,6 +935,110 @@ pub fn pump(os: Service, mut w: Window) -> Result[(), Failure] waits {
     }
 }
 
+fn output_logical(value: u32, scale: u32) -> u32 {
+    if scale == 0 {
+        value
+    } else {
+        value / scale
+    }
+}
+
+/// Writes DISPLAY_WORDS-compatible records and returns the total display count.
+/// The caller pumps first so registry hotplug and surface enter/leave ordering stay explicit.
+pub fn get_displays(mut w: Window, mut out: List[u32]) -> u64 {
+    let mut total = 0u64
+    let mut written = 0u64
+    for output in w.outputs {
+        if output.removed || !output.done || output.pixel_w == 0 || output.pixel_h == 0 {
+            continue
+        }
+        total += 1
+        if written + 11 > list.len(out) {
+            continue
+        }
+        let scale = if output.scale == 0 {
+            1
+        } else {
+            output.scale
+        }
+        let at = written
+        out[at] = output.global
+        out[at + 1] = int.truncate(output.x)
+        out[at + 2] = int.truncate(output.y)
+        out[at + 3] = output_logical(output.pixel_w, scale)
+        out[at + 4] = output_logical(output.pixel_h, scale)
+        out[at + 5] = output.pixel_w
+        out[at + 6] = output.pixel_h
+        out[at + 7] = scale * 120
+        out[at + 8] = output.refresh_mhz
+        out[at + 9] = 0
+        out[at + 10] = if output.current {
+            1
+        } else {
+            0
+        }
+        written += 11
+    }
+    total
+}
+
+/// Writes the current Wayland mode for `display_id`, returning the total mode count.
+/// Wayland does not permit an application to switch output modes, so one mode is exposed.
+pub fn get_display_modes(
+    mut w: Window,
+    display_id: u32,
+    mut out: List[u32],
+) -> Result[u64, Failure] {
+    for output in w.outputs {
+        if output.global == display_id && !output.removed && output.done && output.pixel_w != 0 {
+            if list.len(out) >= 3 {
+                out[0] = output.pixel_w
+                out[1] = output.pixel_h
+                out[2] = output.refresh_mhz
+            }
+            return Ok(1)
+        }
+    }
+    Error(Invalid)
+}
+
+/// Wayland data offers and sources are tracked, but this package's finite System catalog has
+/// no pipe/read/write operations. Failing before advertising a source avoids false clipboard
+/// success and leaves the offer lifecycle available for the later ABI extension.
+pub fn set_clipboard_text(os: Service, mut w: Window, text: Bytes) -> Result[(), Failure] waits {
+    if !w.input.focused {
+        return Error(Unavailable("clipboard.focus"))
+    }
+    if w.data_manager == 0 || w.data_device == 0 {
+        return Error(Unavailable("wl_data_device_manager"))
+    }
+    if list.len(text) > 16 * 1024 * 1024 {
+        return Error(Invalid)
+    }
+    Error(Unavailable("write"))
+}
+
+/// A selection offer is retained and MIME-advertised, but reading it needs pipe2/read in the
+/// System catalog. No request is sent, so this path never reads a user's clipboard implicitly.
+pub fn get_clipboard_text(
+    os: Service,
+    mut w: Window,
+    mut out: Bytes,
+    mut len: List[u64],
+) -> Result[u32, Failure] waits {
+    list.clear(mut out)
+    if !w.input.focused {
+        return Error(Unavailable("clipboard.focus"))
+    }
+    if w.clipboard_offer == 0 || !w.clipboard_mime {
+        if !list.is_empty(len) {
+            len[0] = 0
+        }
+        return Ok(5)
+    }
+    Error(Unavailable("pipe2/read"))
+}
+
 pub fn close_window(os: Service, take w: Window) waits {
     if w.state != 0 {
         let _ = raw(os, "xkb_state_unref", [w.state])
@@ -609,6 +1063,15 @@ pub fn close_window(os: Service, take w: Window) waits {
     ] {
         drop_proxy(os, proxy)
     }
+    for output in w.outputs {
+        if !output.removed {
+            drop_proxy(os, output.proxy)
+        }
+    }
+    drop_proxy(os, w.clipboard_offer)
+    drop_proxy(os, w.clipboard_source)
+    drop_proxy(os, w.data_device)
+    drop_proxy(os, w.data_manager)
     if w.display != 0 {
         let _ = raw(os, "wl_display_disconnect", [w.display])
     }
