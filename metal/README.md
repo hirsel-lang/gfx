@@ -4,7 +4,7 @@
 from Git subdirectory `metal` under the alias `gfx`. It has no package dependencies
 or native archives. This version runs the command decoder and Darwin call
 projection with a virtual transport. The live transport still needs the
-toolchain's `System` provider and reviewed `objc.typed` operation IDs.
+toolchain's `System` provider and generated Darwin calls.
 It cannot open a Mac window or measure a physical GPU yet.
 
 ## Client
@@ -58,6 +58,31 @@ let first = gfx.poll_timestamp(mut ctx, timing.frame_id, 0)?
   native fullscreen transition delegates, validation message counts and
   on-glass timestamps are unavailable.
 
+## Input latency
+
+Use the timed polls with the same arguments and results as the ordinary polls.
+The two forms consume the same queues. Each timed record appends one little-endian
+u64 `recv_mono_ns` to the ordinary record. A short buffer consumes only complete
+records and leaves its tail untouched. Each queue holds 512 records and drops
+the oldest complete record on overflow.
+
+| Poll | Stride in bytes | Receive offset | Reader |
+|---|---|---|---|
+| `poll_input_timed` | `TIMED_INPUT_EVENT_BYTES` (24) | `INPUT_RECV_MONO_NS_OFFSET` (16) | `decode_input_event_timed(bytes, byte_offset)` |
+| `poll_pointer_samples_timed` | `TIMED_POINTER_SAMPLE_BYTES` (56) | `POINTER_RECV_MONO_NS_OFFSET` (48) | `read_pointer_sample_timed(bytes, index)` |
+
+The backend reads `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` (8) immediately
+after AppKit dequeues each event. All records from that event share the receive
+time. Synthetic focus, capture, close and resize records use the time of the
+observed change. Frame `now_ns` and Darwin `host.mono_ns` use the same domain.
+Subtract `recv_mono_ns` from the host time at submission for receive-to-submit
+latency. This interval excludes time spent waiting in AppKit's queue.
+
+The prefix retains the source time from `NSEvent.timestamp` as wrapping u32
+milliseconds in `event.time_ms` or u64 nanoseconds in `sample.time_ns`.
+Synthetic records use their observation time in both fields. Draining never
+restamps queued events. GPU counter calibration remains independent.
+
 ## GPU timing
 
 `adapter_info` reports the Metal backend, adapter name, type, registry ID,
@@ -85,8 +110,9 @@ the scale. Command-buffer GPU start and end times are separate frame telemetry.
 ## Darwin service contract
 
 `apple.hirsel` passes the session explicitly through `dispatch` and `transport`.
-`signatures.hirsel` enumerates the allowed targets, names, result kinds and
-operand shapes. `projection.hirsel` checks the receiver, tags, lengths, ranges,
+`signatures.hirsel` pairs all 233 operation IDs with their targets, names,
+result kinds and operand shapes from `tools/native-toolchain/system-abi.json`
+at Hirsel revision `8624fade6620`. `projection.hirsel` checks the receiver, tags, lengths, ranges,
 class and selector literals before flattening each scalar to one word. Loan
 operands consume no words. The virtual handler sees this same projection.
 
@@ -104,11 +130,12 @@ pub fn apple_call(
 ) -> i32 waits
 ```
 
-The binding maps each checked `(target, name, kind)` to its toolchain case.
-Only that case number goes to the native provider. Validate actual receiver
+The binding forwards `AppleCall.op` to the native provider. For MTLBuffer
+`contents`, `CopyIn` uses 232 and `CopyOut` uses 233. Validate actual receiver
 classes, handle lifetime, native bounds and optional selector availability in
-the session. Use 0 for successful transport, −1 for unavailable operations and
-−2 for invalid projections. Preserve native status words in `result[0]`.
+the session. Use 0 for successful transport, −1 for unavailable operations,
+−2 for invalid projections and −3 for device loss. Preserve native status words
+in `result[0]`.
 
 * A zero receiver selects a system entry. The required base entries are
   `pthread_main_np`, `clock_gettime_nsec_np`, `objc_getClass`, `sel_registerName`,
@@ -153,7 +180,8 @@ hirsel test metal --all --exact hirsel.ai/gfx/metal@1/metal/metal_frame_contract
 
 The law compares independent wire fixtures with Metal argument shapes and
 flattened words, including signed base vertices, FP bits and grouped copies.
-It rejects malformed projections and tests truncation, input overflow, clock
-conversion and stale slots. A virtual headless frame exercises bootstrap,
+It rejects malformed projections and tests truncation, delayed input, mixed
+polls, time and queue wrap, overflow alignment, clock conversion and stale
+slots. A virtual headless frame exercises bootstrap,
 blit, late camera upload, submission and delayed counter resolution through
 the checked dispatch path. This law does not exercise a physical GPU.

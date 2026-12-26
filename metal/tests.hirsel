@@ -401,21 +401,24 @@ fn metal_frame_contract() -> Result[(), GfxError] waits {
     assert(texture_usage(37) == 5)
     let mut input = events()
     boundary(mut input, 3, 1000000)
-    event(mut input, 3, 56, 1, 21000000)
+    event(mut input, 3, 56, 1, observed(21000000))
     let mut keys: Bytes = []
     list.fill(mut keys, 32, 0)
-    assert(drain(mut input.keys, mut keys) == 2 && keys == fixture([8, 0, 1, 1, 3, 56, 1, 21]))
+    assert(
+        drain(mut input.keys, mut keys, false) == 2 && keys == fixture([8, 0, 1, 1, 3, 56, 1, 21]),
+    )
     for i in 1u64 .. 515u64 {
-        sample(mut input, 1, 0, 0, -65536, 32768, i)
+        sample(mut input, 1, 0, 0, -65536, 32768, observed(i))
     }
     let mut meta: List[u64] = [0, 0, 0]
     let mut samples: Bytes = []
     list.fill(mut samples, 48, 0)
-    let poll = drain_pointer(mut input, mut samples, mut meta)?
+    let poll = drain_pointer(mut input, mut samples, mut meta, false)?
     assert(poll.count == 1 && meta == [3u64, 1, 3])
     assert(samples == fixture([1, 3, 0, 0, 1, 0, 3, 0, 0xffff0000, 0xffffffff, 32768, 0]))
     frame_law()?
     projection_law()?
     dispatch_law()?
+    timed_input_law()?
     gpu_clock_law()
 }

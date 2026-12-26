@@ -1,0 +1,198 @@
+fn queued_service(
+    call: AppleCall,
+    data: Bytes,
+    mut out: Bytes,
+    mut result: List[u64],
+) -> i32 waits {
+    result[0] = match call.op {
+        4 => {
+            assert(call.receiver == 0 && call.words == [8u64])
+            0x1200005678
+        },
+        91 => match call.receiver {
+            501 => 10,
+            502 => 5,
+            503 => 1,
+            _ => fail("unknown event"),
+        },
+        96 => 0x3ff4000000000000,
+        92 | 95 => 0,
+        94 => 56,
+        93 => 600,
+        38 => 1,
+        34 => 88,
+        97 => 0xbff0000000000000,
+        98 => 0x3fe0000000000000,
+        89 => 2,
+        56 => {
+            assert(call.receiver == 700)
+            0
+        },
+        _ => fail("unexpected event dispatch"),
+    }
+    0
+}
+
+fn filled(size: u64) -> Bytes {
+    let mut storage: Bytes = []
+    list.fill(mut storage, size, 0xab)
+    take storage
+}
+
+fn timed_input_law() -> Result[(), GfxError] waits {
+    assert(TIMED_INPUT_EVENT_BYTES == 24 && INPUT_RECV_MONO_NS_OFFSET == 16)
+    assert(TIMED_POINTER_SAMPLE_BYTES == 56 && POINTER_RECV_MONO_NS_OFFSET == 48)
+    let mut ctx = create(virtual_service(headless_service), 8, 4, FLAG_HEADLESS, "input", b"")?
+    ctx.d.os = virtual_service(queued_service)
+    ctx.d.window.app = 700
+    boundary(mut ctx.d.input, 3, 1000000000)
+    for ev in 501u64 .. 504u64 {
+        receive(mut ctx.d, ev)?
+    }
+    ctx.d.os = virtual_service(headless_service)
+    boundary(mut ctx.d.input, 0, 0x1200009000)
+    boundary(mut ctx.d.input, 0, 0x120000a000)
+    let mut keys = filled(23)
+    let mut samples = filled(55)
+    let mut meta: List[u64] = [99, 99, 99]
+    let short = poll_input_timed(mut ctx, mut keys)?
+    assert(short.event_count == 0 && keys == filled(23))
+    assert(short.mouse.dx_fp16 == -65536 && short.mouse.dy_fp16 == 32768)
+    assert(short.mouse.last_event_ns == 0x1200005678)
+    let short_pointer = poll_pointer_samples_timed(mut ctx, mut samples, mut meta)?
+    assert(short_pointer.count == 0 && samples == filled(55) && meta == [0u64, 2, 0])
+    let Error(_) = decode_input_event_timed(keys, 0) else {
+        fail("short timed event")
+    }
+    let None = read_pointer_sample_timed(samples, 0) else {
+        fail("short timed pointer")
+    }
+    let first = poll_input(mut ctx, mut keys)?
+    assert(first.event_count == 1 && first.mouse.dx_fp16 == 0 && keys[16] == 0xab)
+    assert(list.slice(keys, 0, 16) == fixture([8, 0, 1, 1000]))
+    let initial = poll_pointer_samples(mut ctx, mut samples, mut meta)?
+    assert(initial.count == 1 && samples[48] == 0xab)
+    assert(list.slice(samples, 0, 48) == fixture([3, 3, 0, 0, 1, 0, 1000000000, 0, 0, 0, 0, 0]))
+    keys = filled(97)
+    samples = filled(169)
+    let mut tiny: List[u64] = [7, 8]
+    let Error(_) = poll_pointer_samples_timed(mut ctx, mut samples, mut tiny) else {
+        fail("short meta")
+    }
+    let input = poll_input_timed(mut ctx, mut keys)?
+    assert(input.event_count == 4 && keys[96] == 0xab)
+    assert(
+        list.slice(keys, 0, 72)
+            == fixture([
+                3,
+                56,
+                1,
+                1250,
+                0x5678,
+                0x12,
+                5,
+                56,
+                88,
+                1250,
+                0x5678,
+                0x12,
+                6,
+                2,
+                1,
+                1250,
+                0x5678,
+                0x12,
+            ]),
+    )
+    let lost = decode_input_event_timed(keys, 72)?
+    assert(lost.event.kind == 8 && lost.event.value == 0 && lost.recv_mono_ns == 0x1200009000)
+    let pointer = poll_pointer_samples_timed(mut ctx, mut samples, mut meta)?
+    assert(pointer.count == 3 && pointer.epoch == 2 && samples[168] == 0xab)
+    assert(
+        list.slice(samples, 0, 112)
+            == fixture([
+                1,
+                3,
+                0,
+                0,
+                1,
+                0,
+                1250000000,
+                0,
+                0xffff0000,
+                0xffffffff,
+                32768,
+                0,
+                0x5678,
+                0x12,
+                2,
+                3,
+                2,
+                1,
+                1,
+                0,
+                1250000000,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0x5678,
+                0x12,
+            ]),
+    )
+    let Some(epoch) = read_pointer_sample_timed(samples, 2) else {
+        fail("missing epoch")
+    }
+    assert(
+        epoch.sample.kind == POINTER_EPOCH
+            && epoch.sample.epoch == 2
+            && epoch.recv_mono_ns == lost.recv_mono_ns,
+    )
+    let empty = poll_input(mut ctx, mut keys)?
+    let depleted = poll_pointer_samples(mut ctx, mut samples, mut meta)?
+    assert(empty.event_count == 0 && depleted.count == 0)
+    overflow_law(mut ctx)
+}
+
+fn overflow_law(mut ctx: Context) -> Result[(), GfxError] waits {
+    boundary(mut ctx.d.input, 1, 0x120000ffff)
+    for i in 0u64 .. 1553u64 {
+        let when = EventTime(
+            source_ns: (0x100000000 - 1300 + i) * 1000000,
+            recv_mono_ns: 0x100000000000000 + 239 * i,
+        )
+        event(mut ctx.d.input, EVENT_MOUSE_BUTTON, int.narrow(i), 1, when)
+        sample(mut ctx.d.input, POINTER_BUTTON, int.narrow(i), 1, 0, 0, when)
+    }
+    let mut meta: List[u64] = [0, 0, 0]
+    let mut keys = filled(17 * 16)
+    let mut samples = filled(17 * 48)
+    let plain = poll_input(mut ctx, mut keys)?
+    let old = poll_pointer_samples(mut ctx, mut samples, mut meta)?
+    assert(plain.event_count == 17 && old.count == 17 && meta == [1042u64, 3, 1])
+    assert((list.word_le(keys, 4) : u32) == 1041 && (list.word_le(samples, 8) : u32) == 1041)
+    keys = filled(512 * 24)
+    samples = filled(512 * 56)
+    let timed = poll_input_timed(mut ctx, mut keys)?
+    let fresh = poll_pointer_samples_timed(mut ctx, mut samples, mut meta)?
+    assert(timed.event_count == 495 && fresh.count == 495 && fresh.dropped_total == 1042)
+    for j in 0u64 .. 495u64 {
+        let i = 1058 + j
+        let key = decode_input_event_timed(keys, j * 24)?
+        let Some(point) = read_pointer_sample_timed(samples, j) else {
+            fail("missing wrapped sample")
+        }
+        let source_ms = 0x100000000 - 1300 + i
+        assert(key.event.code == int.narrow(i) && point.sample.code == int.narrow(i))
+        assert(
+            key.event.time_ms == int.truncate(source_ms)
+                && point.sample.time_ns == source_ms * 1000000,
+        )
+        assert(
+            key.recv_mono_ns == 0x100000000000000 + 239 * i
+                && point.recv_mono_ns == key.recv_mono_ns,
+        )
+    }
+    Ok(())
+}

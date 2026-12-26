@@ -232,7 +232,22 @@ pub type InputPoll {
     mouse: RawMouse
 }
 
+pub type TimedInputEvent {
+    event: InputEvent,
+    recv_mono_ns: u64
+}
+
+pub const INPUT_EVENT_BYTES: u64 = 16
+
 pub const POINTER_SAMPLE_BYTES: u64 = 48
+
+pub const TIMED_INPUT_EVENT_BYTES: u64 = INPUT_EVENT_BYTES + 8
+
+pub const TIMED_POINTER_SAMPLE_BYTES: u64 = POINTER_SAMPLE_BYTES + 8
+
+pub const INPUT_RECV_MONO_NS_OFFSET: u64 = INPUT_EVENT_BYTES
+
+pub const POINTER_RECV_MONO_NS_OFFSET: u64 = POINTER_SAMPLE_BYTES
 
 pub const POINTER_MOTION: u32 = 1
 
@@ -270,6 +285,11 @@ pub type PointerSample {
     time_ns: u64,
     dx_fp16: i64,
     dy_fp16: i64,
+}
+
+pub type TimedPointerSample {
+    sample: PointerSample,
+    recv_mono_ns: u64
 }
 
 pub type PresentCounts {
@@ -403,7 +423,7 @@ pub fn decode_raw_mouse(raw: Bytes) -> Result[RawMouse, GfxError] {
 }
 
 pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] {
-    if off > list.len(raw) || list.len(raw) - off < 16 {
+    if off > list.len(raw) || list.len(raw) - off < INPUT_EVENT_BYTES {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     Ok(InputEvent(
@@ -415,12 +435,18 @@ pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] 
     ))
 }
 
-pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] noalloc {
-    if index >= list.len(samples) / POINTER_SAMPLE_BYTES {
-        return None
+pub fn decode_input_event_timed(raw: Bytes, off: u64) -> Result[TimedInputEvent, GfxError] {
+    if off > list.len(raw) || list.len(raw) - off < TIMED_INPUT_EVENT_BYTES {
+        return Error(error_for_code(ERR_INVALID_ARG))
     }
-    let at = index * POINTER_SAMPLE_BYTES
-    Some(PointerSample(
+    Ok(TimedInputEvent(
+        event: decode_input_event(raw, off)?,
+        recv_mono_ns: list.word_le(raw, off + INPUT_RECV_MONO_NS_OFFSET),
+    ))
+}
+
+fn pointer_at(samples: Bytes, at: u64) -> PointerSample noalloc {
+    PointerSample(
         kind: list.word_le(samples, at),
         flags: list.word_le(samples, at + 4),
         code: list.word_le(samples, at + 8),
@@ -429,6 +455,24 @@ pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] 
         time_ns: list.word_le(samples, at + 24),
         dx_fp16: list.word_le(samples, at + 32),
         dy_fp16: list.word_le(samples, at + 40),
+    )
+}
+
+pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] noalloc {
+    if index >= list.len(samples) / POINTER_SAMPLE_BYTES {
+        return None
+    }
+    Some(pointer_at(samples, index * POINTER_SAMPLE_BYTES))
+}
+
+pub fn read_pointer_sample_timed(samples: Bytes, index: u64) -> Option[TimedPointerSample] noalloc {
+    if index >= list.len(samples) / TIMED_POINTER_SAMPLE_BYTES {
+        return None
+    }
+    let at = index * TIMED_POINTER_SAMPLE_BYTES
+    Some(TimedPointerSample(
+        sample: pointer_at(samples, at),
+        recv_mono_ns: list.word_le(samples, at + POINTER_RECV_MONO_NS_OFFSET),
     ))
 }
 

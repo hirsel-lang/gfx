@@ -162,6 +162,7 @@ fn project(
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     Ok(AppleCall(
+        op: p.op,
         target: p.target,
         receiver: receiver,
         name: clone(name),

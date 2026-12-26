@@ -28,6 +28,7 @@ pub type Returns: key =
     | CopyOut
 
 pub type AppleCall {
+    op: u32,
     target: CallTarget,
     receiver: u64,
     name: String,
@@ -234,7 +235,11 @@ fn read_object(
 }
 
 fn now(os: Gfx) -> Result[u64, GfxError] waits {
-    invoke(os, 0, "clock_gettime_nsec_np", Integer, [Word(6)], b"")
+    let ns = invoke(os, 0, "clock_gettime_nsec_np", Integer, [Word(8)], b"")?
+    if ns == 0xffffffffffffffff {
+        return Error(error_for_code(ERR_DEVICE_LOST))
+    }
+    Ok(ns)
 }
 
 fn bit(yes: bool) -> u64 noalloc {

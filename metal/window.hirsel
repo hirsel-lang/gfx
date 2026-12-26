@@ -84,7 +84,7 @@ fn sync_size(mut d: Device) -> Result[(), GfxError] waits {
         d.surface.scale_x120 = pixels(scale * 120.0)
         if w.sized {
             d.window.resized = true
-            event(mut d.input, EVENT_RESIZE, width, height, now(d.os)?)
+            event(mut d.input, EVENT_RESIZE, width, height, observed(now(d.os)?))
         }
         d.window.sized = true
     }

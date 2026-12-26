@@ -12,6 +12,9 @@ fn refused(
 }
 
 fn projection_law() -> Result[(), GfxError] {
+    let read = project(42, "contents", CopyOut, [Word(13)], b"", 3)?
+    let write = project(42, "contents", CopyIn, [Word(13)], b"abc", 0)?
+    assert(write.op == 232 && read.op == 233 && read.words == [13u64] && write.words == [13u64])
     let depth = project(
         42,
         "setDepthBias:slopeScale:clamp:",
@@ -20,7 +23,7 @@ fn projection_law() -> Result[(), GfxError] {
         b"",
         0,
     )?
-    assert(depth.words == [0x80000000u64, 0x3fc00000, 0xbe800000])
+    assert(depth.op == 225 && depth.words == [0x80000000u64, 0x3fc00000, 0xbe800000])
     let init = project(
         42,
         "initWithContentRect:styleMask:backing:defer:",
@@ -98,7 +101,10 @@ fn headless_service(
             | "supportsCounterSampling:"
             | "count"
             | "isEqualToString:" => 1,
-        "clock_gettime_nsec_np" => 7000,
+        "clock_gettime_nsec_np" => {
+            assert(call.op == 4 && call.words == [8u64])
+            7000
+        },
         "MTLCreateSystemDefaultDevice" => 11,
         "newCommandQueue" => 12,
         "counterSets" => 13,
@@ -137,6 +143,7 @@ fn headless_service(
         "gpuResourceID" => 23,
         "gpuAddress" => 24,
         "contents" => {
+            assert(call.op == 232)
             assert(call.kind == CopyIn && list.len(out) == 0 && list.len(call.words) == 1)
             if call.receiver == 21 {
                 assert(call.words == [16u64] && data == [0u8, 0, 128, 63])
@@ -162,10 +169,12 @@ fn headless_service(
         },
         "blitCommandEncoderWithDescriptor:" => 28,
         "fillBuffer:range:value:" => {
+            assert(call.op == 229)
             assert(call.receiver == 28 && call.words == [21u64, 8, 20, 0])
             0
         },
         "sampleTimestamps:gpuTimestamp:" => {
+            assert(call.op == 129)
             assert(call.receiver == 11 && list.len(call.words) == 0 && list.len(out) == 16)
             list.set_word_le(mut out, 0, 100u64)
             list.set_word_le(mut out, 8, 800u64)
@@ -209,11 +218,13 @@ fn completed_service(
             0
         },
         "resolveCounterRange:" => {
+            assert(call.op == 141)
             assert(call.receiver == 19 && call.words == [0u64, 64] && call.kind == Integer)
             29
         },
         "length" => 512,
         "bytes" => {
+            assert(call.op == 37)
             assert(call.receiver == 29 && call.kind == CopyOut && call.words == [0u64])
             assert(list.len(out) == 512 && list.len(data) == 0)
             list.set_word_le(mut out, 504, 64u64)
