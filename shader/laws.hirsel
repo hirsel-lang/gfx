@@ -1,0 +1,188 @@
+//! Exercise the public builder with the packed UI draw-list ABI.
+
+type V = shader.Value
+
+type P = shader.Program
+
+fn corner(coord: V, extent: u32, mut p: P) -> V {
+    let factor = shader.bits(Float, shader.push(extent, mut p), mut p)
+    let twice = shader.binary(
+        Mul,
+        shader.binary(Mul, coord, factor, mut p),
+        shader.real(2.0, mut p),
+        mut p,
+    )
+    shader.binary(Sub, twice, shader.real(1.0, mut p), mut p)
+}
+
+fn radius(flags: V, mut p: P) -> V {
+    shader.bits(Float, shader.binary(BitAnd, flags, shader.uint(0xfffffffc, mut p), mut p), mut p)
+}
+
+fn ui_vertex() -> P {
+    let mut p = shader.program("vs_ui", Vertex, 5)
+    let vertex = shader.input(VertexId, shader.U, mut p)
+    let buffer = shader.push(0, mut p)
+    let stride = shader.uint(6, mut p)
+    let base = shader.binary(Mul, vertex, stride, mut p)
+    let record = shader.read_vector(buffer, base, shader.F4, mut p)
+    let packed = shader.load_at(buffer, base, 4, mut p)
+    let flags = shader.load_at(buffer, base, 5, mut p)
+    let x = corner(shader.lane(record, 0, mut p), 3, mut p)
+    let y = shader.unary(Neg, corner(shader.lane(record, 1, mut p), 4, mut p), mut p)
+    let clip = shader.vec4(x, y, shader.real(0.0, mut p), shader.real(1.0, mut p), mut p)
+    let three = shader.uint(3, mut p)
+    let mode = shader.binary(BitAnd, flags, three, mut p)
+    let fixed = shader.binary(Shr, flags, shader.uint(16, mut p), mut p)
+    let range = shader.binary(
+        Div,
+        shader.cast(Float, fixed, mut p),
+        shader.real(256.0, mut p),
+        mut p,
+    )
+    let ring = shader.binary(Eq, mode, three, mut p)
+    let one = shader.uint(1, mut p)
+    let odd = shader.binary(Eq, shader.binary(BitAnd, vertex, one, mut p), one, mut p)
+    let pair = shader.binary(Xor, vertex, one, mut p)
+    let safe = shader.ternary(Choose, ring, pair, vertex, mut p)
+    let other = shader.binary(Mul, safe, stride, mut p)
+    let colors = shader.unpack_rgba8(packed, mut p)
+    let other_colors = shader.unpack_rgba8(shader.load_at(buffer, other, 4, mut p), mut p)
+    let r = radius(flags, mut p)
+    let s = radius(shader.load_at(buffer, other, 5, mut p), mut p)
+    let radii = shader.vec2(
+        shader.ternary(Choose, odd, s, r, mut p),
+        shader.ternary(Choose, odd, r, s, mut p),
+        mut p,
+    )
+    let zero = shader.real(0.0, mut p)
+    let empty = shader.splat(zero, 4, mut p)
+    let inner = shader.ternary(Choose, odd, other_colors, colors, mut p)
+    let outer = shader.ternary(Choose, odd, colors, other_colors, mut p)
+    shader.output(Position, clip, mut p)
+    shader.output(Smooth(0), shader.swizzle2(record, 2, 3, mut p), mut p)
+    shader.output(Smooth(1), colors, mut p)
+    shader.output(Flat(2), mode, mut p)
+    shader.output(Flat(3), range, mut p)
+    shader.output(Flat(4), shader.ternary(Choose, ring, inner, empty, mut p), mut p)
+    shader.output(Flat(5), shader.ternary(Choose, ring, outer, empty, mut p), mut p)
+    shader.output(
+        Flat(6),
+        shader.ternary(Choose, ring, radii, shader.splat(zero, 2, mut p), mut p),
+        mut p,
+    )
+    take p
+}
+
+fn linear(color: V, mut p: P) -> V {
+    shader.srgb_decode(shader.xyz(color, mut p), mut p)
+}
+
+fn ring_color(uv: V, inner: V, outer: V, radii: V, mut p: P) -> V {
+    let lo = shader.lane(radii, 0, mut p)
+    let hi = shader.lane(radii, 1, mut p)
+    let d = shader.unary(Length, uv, mut p)
+    let offset = shader.binary(Sub, d, lo, mut p)
+    let span = shader.binary(Sub, hi, lo, mut p)
+    let t = shader.saturate(shader.binary(Div, offset, span, mut p), mut p)
+    let color = shader.ternary(Mix, inner, outer, shader.splat(t, 4, mut p), mut p)
+    let half = shader.real(0.5, mut p)
+    let edge = shader.saturate(
+        shader.binary(Sub, shader.binary(Add, half, hi, mut p), d, mut p),
+        mut p,
+    )
+    let hole = shader.binary(Gt, lo, shader.real(0.0, mut p), mut p)
+    let center = shader.saturate(shader.binary(Add, half, offset, mut p), mut p)
+    let coverage = shader.ternary(
+        Choose,
+        hole,
+        shader.binary(Mul, edge, center, mut p),
+        edge,
+        mut p,
+    )
+    let alpha = shader.binary(Mul, shader.lane(color, 3, mut p), coverage, mut p)
+    shader.with_w(linear(color, mut p), alpha, mut p)
+}
+
+fn ui_fragment() -> P {
+    let mut p = shader.program("fs_ui_srgb", Fragment, 5)
+    let uv = shader.input(Smooth(0), shader.F2, mut p)
+    let color = shader.input(Smooth(1), shader.F4, mut p)
+    let mode = shader.input(Flat(2), shader.U, mut p)
+    let range = shader.input(Flat(3), shader.F, mut p)
+    let inner = shader.input(Flat(4), shader.F4, mut p)
+    let outer = shader.input(Flat(5), shader.F4, mut p)
+    let radii = shader.input(Flat(6), shader.F2, mut p)
+    let texel = shader.sample(shader.push(1, mut p), shader.push(2, mut p), uv, mut p)
+    let half = shader.real(0.5, mut p)
+    let width = shader.binary(
+        Div,
+        half,
+        shader.binary(Max, range, shader.real(1.0, mut p), mut p),
+        mut p,
+    )
+    let low = shader.binary(Sub, half, width, mut p)
+    let high = shader.binary(Add, half, width, mut p)
+    let sdf = shader.ternary(Smoothstep, low, high, shader.lane(texel, 0, mut p), mut p)
+    let rgb = linear(color, mut p)
+    let shaded = shader.binary(Mul, rgb, linear(texel, mut p), mut p)
+    let text = shader.binary(Eq, mode, shader.uint(1, mut p), mut p)
+    let alpha = shader.ternary(Choose, text, sdf, shader.lane(texel, 3, mut p), mut p)
+    let opacity = shader.binary(Mul, shader.lane(color, 3, mut p), alpha, mut p)
+    let regular = shader.with_w(shader.ternary(Choose, text, rgb, shaded, mut p), opacity, mut p)
+    let ring = ring_color(uv, inner, outer, radii, mut p)
+    let circle = shader.binary(Eq, mode, shader.uint(3, mut p), mut p)
+    shader.output(Color, shader.ternary(Choose, circle, ring, regular, mut p), mut p)
+    take p
+}
+
+fn report(p: P, out: Stdout) -> Result[(), WriteError] waits {
+    let c = result.unwrap(shader.compile(p))
+    let embedded = shader.embed(p)
+    assert(shader.bytes_le(c) == bytebuf.as_bytes(embedded.spirv))
+    assert(string.as_bytes(c.entry) == bytebuf.as_bytes(embedded.entry))
+    assert(c.metal == embedded.metal)
+    let mut row = "\(c.entry) "
+    string.push_base64(mut row, bytebuf.as_bytes(embedded.spirv))
+    string.push(mut row, " ")
+    string.push_base64(mut row, string.as_bytes(c.metal))
+    stdout.write_line(out, row)
+}
+
+fn rejects(p: P, reason: shader.Reason) {
+    match shader.compile(p) {
+        Error(e) => assert(e.reason == reason),
+        Ok(_) => fail("invalid program compiled"),
+    }
+}
+
+@test
+fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
+    let vertex = ui_vertex()
+    let fragment = ui_fragment()
+    result.unwrap(shader.link(vertex, fragment))
+    report(vertex, out)?
+    report(fragment, out)?
+    for width in 1u32 .. 5u32 {
+        let mut p = shader.program("invalid", Fragment, 0)
+        let x = shader.splat(shader.real(1.0, mut p), width, mut p)
+        let y = shader.splat(shader.uint(1, mut p), width, mut p)
+        let _ = shader.binary(Mul, x, y, mut p)
+        rejects(p, BadType)
+    }
+    let mut wrong = shader.program("wrong", Fragment, 1)
+    let color = shader.input(Flat(1), shader.F4, mut wrong)
+    shader.output(Color, color, mut wrong)
+    assert(!result.is_ok(shader.link(vertex, wrong)))
+    let mut bad = shader.program("out_of_bounds", Vertex, 5)
+    let _ = shader.push(5, mut bad)
+    rejects(bad, BadLayout)
+    let mut escape = shader.program("scope", Vertex, 0)
+    let x = shader.uint(0, mut escape)
+    shader.begin_if(shader.binary(Eq, x, x, mut escape), mut escape)
+    let scoped_value = shader.real(1.0, mut escape)
+    shader.end(mut escape)
+    let _ = shader.unary(Abs, scoped_value, mut escape)
+    rejects(escape, BadReference)
+    Ok(())
+}

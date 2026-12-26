@@ -1,0 +1,162 @@
+//! Core SPIR-V and GLSL.std.450 instructions paired with their Metal spelling.
+type Operation {
+    number: u32,
+    extended: bool,
+    token: String,
+    operator: bool
+}
+
+fn core_op(number: u32, token: String) -> Operation {
+    Operation(number, extended: false, token: string.from(token), operator: true)
+}
+
+fn intrinsic(number: u32, token: String) -> Operation {
+    Operation(number, extended: false, token: string.from(token), operator: false)
+}
+
+fn glsl_op(number: u32, token: String) -> Operation {
+    Operation(number, extended: true, token: string.from(token), operator: false)
+}
+
+fn family(kind: Scalar, fp: u32, unsigned: u32, signed: u32) -> u32 {
+    match kind {
+        Float => fp,
+        Uint => unsigned,
+        Sint => signed,
+        Truth => fail("numeric operand required")
+    }
+}
+
+fn unary_op(op: Unary, kind: Scalar) -> Operation {
+    match op {
+        Neg => core_op(
+            if kind == Float {
+                127
+            } else {
+                126
+            },
+            "-",
+        ),
+        Not => core_op(168, "!"),
+        Complement => core_op(200, "~"),
+        Abs => glsl_op(
+            if kind == Float {
+                4
+            } else {
+                5
+            },
+            "abs",
+        ),
+        Sign => glsl_op(
+            if kind == Float {
+                6
+            } else {
+                7
+            },
+            "sign",
+        ),
+        Floor => glsl_op(8, "floor"),
+        Ceil => glsl_op(9, "ceil"),
+        RoundEven => glsl_op(2, "rint"),
+        Fract => glsl_op(10, "fract"),
+        Sin => glsl_op(13, "sin"),
+        Cos => glsl_op(14, "cos"),
+        Exp => glsl_op(27, "exp"),
+        Sqrt => glsl_op(31, "sqrt"),
+        Rsqrt => glsl_op(32, "rsqrt"),
+        Length => glsl_op(66, "length"),
+        Normalize => glsl_op(69, "normalize"),
+        FirstBitLow => glsl_op(73, "ctz"),
+        Ddx => intrinsic(207, "dfdx"),
+        Ddy => intrinsic(208, "dfdy"),
+        Fwidth => intrinsic(209, "fwidth"),
+        Any => intrinsic(154, "any"),
+        All => intrinsic(155, "all"),
+    }
+}
+
+fn binary_op(op: Binary, kind: Scalar) -> Operation {
+    match op {
+        Add => core_op(family(kind, 129, 128, 128), "+"),
+        Sub => core_op(family(kind, 131, 130, 130), "-"),
+        Mul => core_op(family(kind, 133, 132, 132), "*"),
+        Div => core_op(family(kind, 136, 134, 135), "/"),
+        Rem => core_op(
+            if kind == Uint {
+                137
+            } else {
+                138
+            },
+            "%",
+        ),
+        Min => glsl_op(family(kind, 37, 38, 39), "min"),
+        Max => glsl_op(family(kind, 40, 41, 42), "max"),
+        Pow => glsl_op(26, "pow"),
+        Atan2 => glsl_op(25, "atan2"),
+        Step => glsl_op(48, "step"),
+        Dot => intrinsic(148, "dot"),
+        Cross => glsl_op(68, "cross"),
+        Reflect => glsl_op(71, "reflect"),
+        BitAnd => core_op(199, "&"),
+        BitOr => core_op(197, "|"),
+        Xor => core_op(198, "^"),
+        Shl => core_op(196, "<<"),
+        Shr => core_op(
+            if kind == Uint {
+                194
+            } else {
+                195
+            },
+            ">>",
+        ),
+        And => core_op(167, "&&"),
+        Or => core_op(166, "||"),
+        Eq => core_op(
+            if kind == Truth {
+                164
+            } else {
+                family(kind, 180, 170, 170)
+            },
+            "==",
+        ),
+        Ne => core_op(
+            if kind == Truth {
+                165
+            } else {
+                family(kind, 183, 171, 171)
+            },
+            "!=",
+        ),
+        Lt => core_op(family(kind, 184, 176, 177), "<"),
+        Le => core_op(family(kind, 188, 178, 179), "<="),
+        Gt => core_op(family(kind, 186, 172, 173), ">"),
+        Ge => core_op(family(kind, 190, 174, 175), ">="),
+    }
+}
+
+fn ternary_op(op: Ternary, kind: Scalar) -> Operation {
+    match op {
+        Clamp => glsl_op(family(kind, 43, 44, 45), "clamp"),
+        Mix => glsl_op(46, "mix"),
+        Smoothstep => glsl_op(49, "smoothstep"),
+        Choose => intrinsic(169, "select"),
+    }
+}
+
+fn calc(op: Operation, ty: u32, id: u32, args: Words, mut m: Module) {
+    let mut operands: Words = [ty, id]
+    if op.extended {
+        list.push(mut operands, GLSL)
+        list.push(mut operands, op.number)
+    }
+    list.append(mut operands, args)
+    inst(
+        mut m.body,
+        if op.extended {
+            12
+        } else {
+            op.number
+        },
+        operands,
+    )
+}

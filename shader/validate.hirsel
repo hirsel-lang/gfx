@@ -1,0 +1,269 @@
+pub type Reason: key =
+    BadName
+    | BadLayout
+    | BadPort
+    | DuplicatePort
+    | MissingOutput
+    | VaryingMismatch
+    | BadReference
+    | BadType
+    | BadStage
+    | BadControl
+
+pub type Diagnostic {
+    instruction: u64,
+    reason: Reason
+}
+
+fn identifier(name: String) -> bool {
+    let chars = string.as_bytes(name)
+    if list.len(chars) == 0 || list.len(chars) >= 128 {
+        return false
+    }
+    for i in 0u64 .. list.len(chars) {
+        let c = chars[i]
+        if c != b'_'
+            && !(c >= b'a' && c <= b'z')
+            && !(c >= b'A' && c <= b'Z')
+            && !(i != 0 && c >= b'0' && c <= b'9') {
+            return false
+        }
+    }
+    true
+}
+
+fn valid_port(stage: Stage, port: Port, ty: Ty, writing: bool) -> bool {
+    let varying = (stage == Vertex && writing) || (stage == Fragment && !writing)
+    match port {
+        Position => varying && ty == F4,
+        VertexId | InstanceId => stage == Vertex && !writing && ty == U,
+        GridId | LocalIndex => {
+            if let Compute(..) = stage {
+                !writing
+                    && ty
+                        == (
+                            if port == GridId {
+                                U3
+                            } else {
+                                U
+                            }
+                        )
+            } else {
+                false
+            }
+        },
+        Color => stage == Fragment && writing && ty == F4,
+        Smooth(n) => varying && n < 16 && ty.kind == Float,
+        Flat(n) => varying && n < 16 && ty.kind != Truth,
+    }
+}
+
+fn same_port(a: Port, b: Port) -> bool {
+    match (a, b) {
+        (Smooth(i), Flat(j)) | (Flat(i), Smooth(j)) => i == j,
+        _ => a == b,
+    }
+}
+
+fn valid_math(n: Node) -> bool {
+    let a = n.args[0].ty
+    let b = n.args[1].ty
+    let c = n.args[2].ty
+    let fp = a.kind == Float
+    let integer = a.kind == Uint || a.kind == Sint
+    match n.code {
+        One(op) => match op {
+            Not => a.kind == Truth,
+            Any | All => a.kind == Truth && a.lanes > 1,
+            Neg | Abs | Sign => fp || a.kind == Sint,
+            Complement => integer,
+            FirstBitLow => a == U,
+            Normalize | Length => fp && a.lanes > 1,
+            _ => fp,
+        },
+        Two(op) => a == b
+            && match op {
+                BitAnd | BitOr | Xor | Shl | Shr | Rem => integer,
+                And | Or => a.kind == Truth,
+                Eq | Ne => true,
+                Pow | Atan2 | Step => fp,
+                Dot | Reflect => fp && a.lanes > 1,
+                Cross => a == F3,
+                _ => integer || fp,
+            },
+        Three(Choose) => a.kind == Truth && (a.lanes == 1 || a.lanes == b.lanes) && b == c,
+        Three(op) => a == b && b == c && (fp || (op == Clamp && integer)),
+        Cast | Reinterpret => a.kind != Truth && n.ty.kind != Truth,
+        Lane(i) => a.lanes > 1 && i < a.lanes,
+        Pack => {
+            for j in 0u64 .. int.widen(n.ty.lanes) {
+                if n.args[j].ty != Ty(kind: n.ty.kind, lanes: 1) {
+                    return false
+                }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+type Scope {
+    start: u64,
+    alternate: bool
+}
+
+fn invalidate(mut live: List[bool], start: u64) {
+    for k in start .. list.len(live) {
+        live[k] = false
+    }
+}
+
+pub fn validate(p: Program) -> Result[(), Diagnostic] {
+    if !identifier(p.name) {
+        return Error(Diagnostic(instruction: 0, reason: BadName))
+    }
+    let layout = Diagnostic(instruction: 0, reason: BadLayout)
+    if p.push_words > 32 || list.len(p.nodes) > 200000 {
+        return Error(layout)
+    }
+    let compute = if let Compute(x, y, z) = p.stage {
+        if x == 0 || y == 0 || z == 0 || x > 1024 || y > 1024 || z > 64 || x * y * z > 1024 {
+            return Error(layout)
+        }
+        true
+    } else {
+        false
+    }
+    let mut complete = compute
+    let mut ports: List[Port] = list.new()
+    let mut live: List[bool] = list.new()
+    let mut scopes: List[Scope] = list.new()
+    for i in 0u64 .. list.len(p.nodes) {
+        let n = p.nodes[i]
+        let bad = Diagnostic(instruction: i + 1, reason: BadType)
+        let control = Diagnostic(instruction: i + 1, reason: BadControl)
+        let stage = Diagnostic(instruction: i + 1, reason: BadStage)
+        if n.ty.lanes == 0 || n.ty.lanes > 4 {
+            return Error(bad)
+        }
+        for arg in n.args {
+            if arg.id != 0 {
+                let j: u64 = int.widen(arg.id - 1)
+                if j >= i || !live[j] || p.nodes[j].ty != arg.ty {
+                    return Error(Diagnostic(instruction: i + 1, reason: BadReference))
+                }
+            }
+        }
+        let a = n.args[0].ty
+        let b = n.args[1].ty
+        let c = n.args[2].ty
+        let depth = list.len(scopes)
+        match n.code {
+            Input(port) | Output(port) => {
+                let writing = if let Output(_) = n.code {
+                    true
+                } else {
+                    false
+                }
+                if depth != 0 || !valid_port(p.stage, port, n.ty, writing) {
+                    return Error(Diagnostic(instruction: i + 1, reason: BadPort))
+                }
+                for prev in ports {
+                    if same_port(prev, port) {
+                        return Error(Diagnostic(instruction: i + 1, reason: DuplicatePort))
+                    }
+                }
+                list.push(mut ports, port)
+                if writing && (port == Color || port == Position) {
+                    complete = true
+                }
+            },
+            Push(word) => if word >= p.push_words {
+                return Error(Diagnostic(instruction: i + 1, reason: BadLayout))
+            },
+            Load => if a != U || b != U {
+                return Error(bad)
+            },
+            Store => {
+                if !compute {
+                    return Error(stage)
+                }
+                if a != U || b != U || c != U {
+                    return Error(bad)
+                }
+            },
+            Sample | SampleLod => {
+                if n.code == Sample && p.stage != Fragment {
+                    return Error(stage)
+                }
+                if a != U || b != U || c != F2 || (n.code == SampleLod && n.args[3].ty != F) {
+                    return Error(bad)
+                }
+            },
+            Fetch => if a != U || b != I2 || c != U {
+                return Error(bad)
+            },
+            BeginIf => {
+                if a != B {
+                    return Error(bad)
+                }
+                list.push(mut scopes, Scope(start: i + 1, alternate: false))
+            },
+            Otherwise => {
+                if depth == 0 || scopes[depth - 1].alternate {
+                    return Error(control)
+                }
+                invalidate(mut live, scopes[depth - 1].start)
+                scopes[depth - 1] = Scope(start: i + 1, alternate: true)
+            },
+            End => {
+                let Some(scope) = list.pop(mut scopes) else {
+                    return Error(control)
+                }
+                invalidate(mut live, scope.start)
+            },
+            One(Ddx | Ddy | Fwidth) => {
+                if p.stage != Fragment {
+                    return Error(stage)
+                }
+                if !valid_math(n) {
+                    return Error(bad)
+                }
+            },
+            _ => if !valid_math(n) {
+                return Error(bad)
+            },
+        }
+        list.push(mut live, true)
+    }
+    if list.len(scopes) != 0 {
+        return Error(Diagnostic(instruction: list.len(p.nodes), reason: BadControl))
+    }
+    if !complete {
+        return Error(Diagnostic(instruction: 0, reason: MissingOutput))
+    }
+    Ok(())
+}
+
+pub fn link(vertex: Program, fragment: Program) -> Result[(), Diagnostic] {
+    validate(vertex)?
+    validate(fragment)?
+    if vertex.stage != Vertex || fragment.stage != Fragment {
+        return Error(Diagnostic(instruction: 0, reason: BadStage))
+    }
+    for i in 0u64 .. list.len(fragment.nodes) {
+        let n = fragment.nodes[i]
+        if let Input(port) = n.code {
+            let mut found = false
+            for other in vertex.nodes {
+                if other.code == Output(port) && other.ty == n.ty {
+                    found = true
+                }
+            }
+            if !found {
+                return Error(Diagnostic(instruction: i + 1, reason: VaryingMismatch))
+            }
+        }
+    }
+    Ok(())
+}

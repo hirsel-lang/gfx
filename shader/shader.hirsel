@@ -1,0 +1,307 @@
+//! Build a typed program in evaluation order. Both backends consume the same validated instructions.
+
+pub type Stage: key = Vertex | Fragment | Compute(x: u32, y: u32, z: u32)
+
+pub type Scalar: key = Float | Uint | Sint | Truth
+
+pub type Ty: key {
+    kind: Scalar,
+    lanes: u32
+}
+
+pub const F: Ty = Ty(kind: Float, lanes: 1)
+
+pub const F2: Ty = Ty(kind: Float, lanes: 2)
+
+pub const F3: Ty = Ty(kind: Float, lanes: 3)
+
+pub const F4: Ty = Ty(kind: Float, lanes: 4)
+
+pub const U: Ty = Ty(kind: Uint, lanes: 1)
+
+pub const U3: Ty = Ty(kind: Uint, lanes: 3)
+
+pub const I: Ty = Ty(kind: Sint, lanes: 1)
+
+pub const I2: Ty = Ty(kind: Sint, lanes: 2)
+
+pub const B: Ty = Ty(kind: Truth, lanes: 1)
+
+pub type Port: key =
+    Position
+    | VertexId
+    | InstanceId
+    | GridId
+    | LocalIndex
+    | Color
+    | Smooth(u32)
+    | Flat(u32)
+
+pub type Unary: key =
+    Neg
+    | Not
+    | Complement
+    | Abs
+    | Sign
+    | Floor
+    | Ceil
+    | RoundEven
+    | Fract
+    | Sin
+    | Cos
+    | Exp
+    | Sqrt
+    | Rsqrt
+    | Length
+    | Normalize
+    | Ddx
+    | Ddy
+    | Fwidth
+    | FirstBitLow
+    | Any
+    | All
+
+pub type Binary: key =
+    Add
+    | Sub
+    | Mul
+    | Div
+    | Rem
+    | Min
+    | Max
+    | Pow
+    | Atan2
+    | Step
+    | Dot
+    | Cross
+    | Reflect
+    | BitAnd
+    | BitOr
+    | Xor
+    | Shl
+    | Shr
+    | And
+    | Or
+    | Eq
+    | Ne
+    | Lt
+    | Le
+    | Gt
+    | Ge
+
+pub type Ternary: key = Clamp | Mix | Smoothstep | Choose
+
+pub opaque type Value {
+    id: u32,
+    ty: Ty
+}
+
+pub opaque type Program {
+    name: String,
+    stage: Stage,
+    push_words: u32,
+    nodes: List[Node],
+}
+
+type Code: key =
+    Literal(u32)
+    | Input(Port)
+    | Output(Port)
+    | Push(u32)
+    | One(Unary)
+    | Two(Binary)
+    | Three(Ternary)
+    | Cast
+    | Reinterpret
+    | Pack
+    | Lane(u32)
+    | Load
+    | Store
+    | Sample
+    | SampleLod
+    | Fetch
+    | BeginIf
+    | Otherwise
+    | End
+
+type Node {
+    code: Code,
+    ty: Ty,
+    args: Inline[Value, 4]
+}
+
+const NONE: Value = Value(id: 0, ty: U)
+
+pub fn program(name: String, stage: Stage, push_words: u32) -> Program {
+    Program(name: string.from(name), stage, push_words, nodes: list.new())
+}
+
+pub fn type_of(x: Value) -> Ty {
+    x.ty
+}
+
+fn emit(code: Code, ty: Ty, a: Value, b: Value, c: Value, d: Value, mut p: Program) -> Value {
+    list.push(mut p.nodes, Node(code, ty, args: [a, b, c, d]))
+    Value(id: int.narrow(list.len(p.nodes)), ty)
+}
+
+fn leaf(code: Code, ty: Ty, mut p: Program) -> Value {
+    emit(code, ty, NONE, NONE, NONE, NONE, mut p)
+}
+
+pub fn uint(x: u32, mut p: Program) -> Value {
+    leaf(Literal(x), U, mut p)
+}
+
+pub fn real(x: f32, mut p: Program) -> Value {
+    leaf(Literal(float.to_bits32(x)), F, mut p)
+}
+
+pub fn input(port: Port, ty: Ty, mut p: Program) -> Value {
+    leaf(Input(port), ty, mut p)
+}
+
+pub fn output(port: Port, x: Value, mut p: Program) {
+    let _ = emit(Output(port), x.ty, x, NONE, NONE, NONE, mut p)
+}
+
+pub fn push(word: u32, mut p: Program) -> Value {
+    leaf(Push(word), U, mut p)
+}
+
+pub fn unary(op: Unary, x: Value, mut p: Program) -> Value {
+    let ty = match op {
+        Length => F,
+        Any | All => B,
+        _ => x.ty
+    }
+    emit(One(op), ty, x, NONE, NONE, NONE, mut p)
+}
+
+pub fn binary(op: Binary, x: Value, y: Value, mut p: Program) -> Value {
+    let ty = match op {
+        Dot => F,
+        Eq | Ne | Lt | Le | Gt | Ge => Ty(kind: Truth, lanes: x.ty.lanes),
+        _ => x.ty,
+    }
+    emit(Two(op), ty, x, y, NONE, NONE, mut p)
+}
+
+pub fn ternary(op: Ternary, x: Value, y: Value, z: Value, mut p: Program) -> Value {
+    let ty = if op == Choose {
+        y.ty
+    } else {
+        x.ty
+    }
+    emit(Three(op), ty, x, y, z, NONE, mut p)
+}
+
+pub fn cast(kind: Scalar, x: Value, mut p: Program) -> Value {
+    emit(Cast, Ty(kind, lanes: x.ty.lanes), x, NONE, NONE, NONE, mut p)
+}
+
+pub fn bits(kind: Scalar, x: Value, mut p: Program) -> Value {
+    emit(Reinterpret, Ty(kind, lanes: x.ty.lanes), x, NONE, NONE, NONE, mut p)
+}
+
+pub fn lane(x: Value, index: u32, mut p: Program) -> Value {
+    emit(Lane(index), Ty(kind: x.ty.kind, lanes: 1), x, NONE, NONE, NONE, mut p)
+}
+
+pub fn vec2(x: Value, y: Value, mut p: Program) -> Value {
+    emit(Pack, Ty(kind: x.ty.kind, lanes: 2), x, y, NONE, NONE, mut p)
+}
+
+pub fn vec3(x: Value, y: Value, z: Value, mut p: Program) -> Value {
+    emit(Pack, Ty(kind: x.ty.kind, lanes: 3), x, y, z, NONE, mut p)
+}
+
+pub fn vec4(x: Value, y: Value, z: Value, w: Value, mut p: Program) -> Value {
+    emit(Pack, Ty(kind: x.ty.kind, lanes: 4), x, y, z, w, mut p)
+}
+
+pub fn splat(x: Value, count: u32, mut p: Program) -> Value {
+    match count {
+        1 => x,
+        2 => vec2(x, x, mut p),
+        3 => vec3(x, x, x, mut p),
+        4 => vec4(x, x, x, x, mut p),
+        _ => leaf(Pack, Ty(kind: x.ty.kind, lanes: count), mut p),
+    }
+}
+
+/// Read or write one 32-bit word. Both arguments are unsigned, the offset is in words.
+pub fn load(buffer: Value, word: Value, mut p: Program) -> Value {
+    emit(Load, U, buffer, word, NONE, NONE, mut p)
+}
+
+pub fn store(buffer: Value, word: Value, data: Value, mut p: Program) {
+    let _ = emit(Store, U, buffer, word, data, NONE, mut p)
+}
+
+pub fn sample(texture: Value, sampler: Value, uv: Value, mut p: Program) -> Value {
+    emit(Sample, F4, texture, sampler, uv, NONE, mut p)
+}
+
+pub fn sample_lod(texture: Value, sampler: Value, uv: Value, lod: Value, mut p: Program) -> Value {
+    emit(SampleLod, F4, texture, sampler, uv, lod, mut p)
+}
+
+pub fn fetch(texture: Value, xy: Value, mip: Value, mut p: Program) -> Value {
+    emit(Fetch, F4, texture, xy, mip, NONE, mut p)
+}
+
+pub fn begin_if(condition: Value, mut p: Program) {
+    let _ = emit(BeginIf, B, condition, NONE, NONE, NONE, mut p)
+}
+
+pub fn otherwise(mut p: Program) {
+    let _ = leaf(Otherwise, B, mut p)
+}
+
+pub fn end(mut p: Program) {
+    let _ = leaf(End, B, mut p)
+}
+
+pub type Compiled {
+    entry: String,
+    stage: Stage,
+    words: List[u32],
+    metal: String
+}
+
+pub type Embedded {
+    entry: FrozenBytes,
+    spirv: FrozenBytes,
+    metal: String
+}
+
+pub fn compile(p: Program) -> Result[Compiled, Diagnostic] {
+    validate(p)?
+    Ok(Compiled(
+        entry: string.from(p.name),
+        stage: p.stage,
+        words: spirv(p),
+        metal: metal_source(p),
+    ))
+}
+
+pub fn bytes_le(compiled: Compiled) -> Bytes {
+    let mut data: Bytes = list.with_capacity(4 * list.len(compiled.words))
+    for word in compiled.words {
+        std.codec.put_u32(mut data, word)
+    }
+    take data
+}
+
+/// Suitable for a Hirsel computed constant. An invalid shader fails constant evaluation.
+pub fn embed(p: Program) -> Embedded {
+    let take compiled = result.unwrap(compile(p))
+    let spirv_bytes = bytebuf.freeze(bytes_le(compiled))
+    let Compiled(entry: take entry, metal: take metal, ..) = take compiled
+    Embedded(
+        entry: bytebuf.freeze(string.into_bytes(take entry)),
+        spirv: take spirv_bytes,
+        metal: take metal,
+    )
+}

@@ -1,0 +1,193 @@
+//! Metal 3 argument buffers. Each result gets a local name matching the source instruction.
+fn metal_type(ty: Ty) -> String {
+    let base: String = match ty.kind {
+        Float => "float",
+        Uint => "uint",
+        Sint => "int",
+        Truth => "bool"
+    }
+    if ty.lanes == 1 {
+        take base
+    } else {
+        "\(base)\(ty.lanes)"
+    }
+}
+
+fn metal_attribute(port: Port, writing: bool) -> String {
+    match port {
+        Position => "position",
+        VertexId => "vertex_id",
+        InstanceId => "instance_id",
+        GridId => "thread_position_in_grid",
+        LocalIndex => "thread_index_in_threadgroup",
+        Color => "color(0)",
+        Smooth(k) => "user(locn\(k))",
+        Flat(k) => if writing {
+            "user(locn\(k))"
+        } else {
+            "user(locn\(k)), flat"
+        },
+    }
+}
+
+fn metal_signature(p: Program, mut out: String) {
+    let mut inputs = string.new()
+    let mut outputs = string.new()
+    let mut params: List[String] = list.new()
+    for i in 0u64 .. list.len(p.nodes) {
+        let n = p.nodes[i]
+        let id = i + 1
+        match n.code {
+            Input(port) => {
+                let decl = "\(metal_type(n.ty)) a\(id) [[\(metal_attribute(port,false))]]"
+                if p.stage == Fragment && port != Position {
+                    string.push(mut inputs, "    \(decl);\n")
+                } else {
+                    list.push(mut params, take decl)
+                }
+            },
+            Output(port) => {
+                let attr = metal_attribute(port, true)
+                string.push(mut outputs, "    \(metal_type(n.ty)) a\(id) [[\(attr)]];\n")
+            },
+            _ => (),
+        }
+    }
+    let r = resources(p)
+    let name = view p.name
+    string.push(mut out, "#include <metal_stdlib>\nusing namespace metal;\n")
+    if !string.is_empty(inputs) {
+        string.push(mut out, "struct In_\(name) {\n\(inputs)};\n")
+        list.push(mut params, "In_\(name) src [[stage_in]]")
+    }
+    if !string.is_empty(outputs) {
+        string.push(mut out, "struct Out_\(name) {\n\(outputs)};\n")
+    }
+    if r.push {
+        list.push(mut params, "constant uint* pc [[buffer(0)]]")
+    }
+    if r.buffers || r.textures {
+        string.push(
+            mut out, "struct Heap_\(name) {\n    array<device uint*, 4096> buffers;\n    array<texture2d<float>, 4096> textures;\n    array<sampler, 32> samplers;\n};\n",
+        )
+        list.push(mut params, "constant Heap_\(name)& heap [[buffer(1)]]")
+    }
+    let prefix: String = match p.stage {
+        Vertex => "vertex Out_\(name)",
+        Fragment => "fragment Out_\(name)",
+        Compute(..) => "kernel void",
+    }
+    string.push(mut out, "[[host_name(\"\(name)\")]] \(prefix) shader_\(name)(")
+    for i in 0u64 .. list.len(params) {
+        if i > 0 {
+            string.push(mut out, ", ")
+        }
+        string.push(mut out, params[i])
+    }
+    string.push(mut out, ") {\n")
+    if !string.is_empty(outputs) {
+        string.push(mut out, "    Out_\(name) dst;\n")
+    }
+}
+
+fn expression(n: Node, id: u64, stage: Stage) -> String {
+    let a = n.args[0].id
+    let b = n.args[1].id
+    let c = n.args[2].id
+    let d = n.args[3].id
+    let kind = n.args[0].ty.kind
+    match n.code {
+        Literal(word) => if n.ty == U {
+            "\(word)u"
+        } else {
+            "as_type<float>(\(word)u)"
+        },
+        Input(port) => if stage == Fragment && port != Position {
+            "src.a\(id)"
+        } else {
+            "a\(id)"
+        },
+        Push(word) => "pc[\(word)]",
+        Cast => "\(metal_type(n.ty))(v\(a))",
+        Reinterpret => "as_type<\(metal_type(n.ty))>(v\(a))",
+        Lane(k) => "v\(a)[\(k)]",
+        Pack => {
+            let ty = metal_type(n.ty)
+            match n.ty.lanes {
+                2 => "\(ty)(v\(a), v\(b))",
+                3 => "\(ty)(v\(a), v\(b), v\(c))",
+                _ => "\(ty)(v\(a), v\(b), v\(c), v\(d))",
+            }
+        },
+        One(FirstBitLow) => "v\(a) == 0u ? 0xffffffffu : ctz(v\(a))",
+        One(Sign) if kind == Sint => {
+            let ty = metal_type(n.ty)
+            "\(ty)(v\(a) > 0) - \(ty)(v\(a) < 0)"
+        },
+        One(op) => {
+            let f = unary_op(op, kind)
+            "\(f.token)(v\(a))"
+        },
+        Two(op) => {
+            let f = binary_op(op, kind)
+            if f.operator {
+                "v\(a) \(f.token) v\(b)"
+            } else {
+                "\(f.token)(v\(a), v\(b))"
+            }
+        },
+        Three(Choose) => if n.args[0].ty == B {
+            "v\(a) ? v\(b) : v\(c)"
+        } else {
+            "select(v\(c), v\(b), v\(a))"
+        },
+        Three(op) => {
+            let f = ternary_op(op, kind)
+            "\(f.token)(v\(a), v\(b), v\(c))"
+        },
+        Load => "heap.buffers[v\(a)][v\(b)]",
+        Sample => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c))",
+        SampleLod => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c), level(v\(d)))",
+        Fetch => "heap.textures[v\(a)].read(uint2(v\(b)), v\(c))",
+        _ => fail("expected expression"),
+    }
+}
+
+fn metal_source(p: Program) -> String {
+    let mut out = string.new()
+    metal_signature(p, mut out)
+    let mut depth = 1u64
+    for i in 0u64 .. list.len(p.nodes) {
+        let n = p.nodes[i]
+        let id = i + 1
+        let a = n.args[0].id
+        let b = n.args[1].id
+        let c = n.args[2].id
+        if n.code == End || n.code == Otherwise {
+            depth -= 1
+        }
+        string.push_fill(mut out, ' ', 4 * depth)
+        match n.code {
+            Output(_) => string.push(mut out, "dst.a\(id) = v\(a);\n"),
+            Store => string.push(mut out, "heap.buffers[v\(a)][v\(b)] = v\(c);\n"),
+            BeginIf => {
+                string.push(mut out, "if (v\(a)) {\n");
+                depth += 1
+            },
+            Otherwise => {
+                string.push(mut out, "} else {\n");
+                depth += 1
+            },
+            End => string.push(mut out, "}\n"),
+            _ => {
+                let expr = expression(n, id, p.stage)
+                string.push(mut out, "\(metal_type(n.ty)) v\(id) = \(expr);\n")
+            },
+        }
+    }
+    if p.stage == Vertex || p.stage == Fragment {
+        string.push(mut out, "    return dst;\n")
+    }
+    string.push(mut out, "}\n")
+    take out
+}

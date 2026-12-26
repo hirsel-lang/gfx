@@ -1,0 +1,85 @@
+//! Composite operations expand into the same validated scalar and vector instructions.
+
+pub fn swizzle2(v: Value, x: u32, y: u32, mut p: Program) -> Value {
+    vec2(lane(v, x, mut p), lane(v, y, mut p), mut p)
+}
+
+pub fn swizzle3(v: Value, x: u32, y: u32, z: u32, mut p: Program) -> Value {
+    vec3(lane(v, x, mut p), lane(v, y, mut p), lane(v, z, mut p), mut p)
+}
+
+pub fn xyz(v: Value, mut p: Program) -> Value {
+    swizzle3(v, 0, 1, 2, mut p)
+}
+
+pub fn with_w(v: Value, w: Value, mut p: Program) -> Value {
+    vec4(lane(v, 0, mut p), lane(v, 1, mut p), lane(v, 2, mut p), w, mut p)
+}
+
+pub fn scale(v: Value, factor: Value, mut p: Program) -> Value {
+    binary(Mul, v, splat(factor, v.ty.lanes, mut p), mut p)
+}
+
+pub fn saturate(v: Value, mut p: Program) -> Value {
+    let lo = splat(real(0.0, mut p), v.ty.lanes, mut p)
+    let hi = splat(real(1.0, mut p), v.ty.lanes, mut p)
+    ternary(Clamp, v, lo, hi, mut p)
+}
+
+pub fn load_at(buffer: Value, base: Value, delta_words: u32, mut p: Program) -> Value {
+    if delta_words == 0 {
+        return load(buffer, base, mut p)
+    }
+    load(buffer, binary(Add, base, uint(delta_words, mut p), mut p), mut p)
+}
+
+/// Read tightly packed scalar or vector data, including unaligned float3 records.
+pub fn read_vector(buffer: Value, base: Value, ty: Ty, mut p: Program) -> Value {
+    let x = load(buffer, base, mut p)
+    let raw = match ty.lanes {
+        1 => x,
+        2 => vec2(x, load_at(buffer, base, 1, mut p), mut p),
+        3 => vec3(x, load_at(buffer, base, 1, mut p), load_at(buffer, base, 2, mut p), mut p),
+        4 => vec4(
+            x,
+            load_at(buffer, base, 1, mut p),
+            load_at(buffer, base, 2, mut p),
+            load_at(buffer, base, 3, mut p),
+            mut p,
+        ),
+        _ => leaf(Pack, ty, mut p),
+    }
+    if ty.kind == Uint {
+        raw
+    } else {
+        bits(ty.kind, raw, mut p)
+    }
+}
+
+/// Multiply a column-major 4x4 matrix by a column vector.
+pub fn transform(columns: Inline[Value, 4], v: Value, mut p: Program) -> Value {
+    let mut sum = scale(columns[0], lane(v, 0, mut p), mut p)
+    for i in 1u64 .. 4u64 {
+        let term = scale(columns[i], lane(v, int.narrow(i), mut p), mut p)
+        sum = binary(Add, sum, term, mut p)
+    }
+    sum
+}
+
+pub fn unpack_rgba8(word: Value, mut p: Program) -> Value {
+    let shifts = vec4(uint(0, mut p), uint(8, mut p), uint(16, mut p), uint(24, mut p), mut p)
+    let shifted = binary(Shr, splat(word, 4, mut p), shifts, mut p)
+    let channels = binary(BitAnd, shifted, splat(uint(255, mut p), 4, mut p), mut p)
+    binary(Div, cast(Float, channels, mut p), splat(real(255.0, mut p), 4, mut p), mut p)
+}
+
+pub fn srgb_decode(rgb: Value, mut p: Program) -> Value {
+    let x = saturate(rgb, mut p)
+    let count = rgb.ty.lanes
+    let low = binary(Le, x, splat(real(0.04045, mut p), count, mut p), mut p)
+    let linear = binary(Div, x, splat(real(12.92, mut p), count, mut p), mut p)
+    let offset = binary(Add, x, splat(real(0.055, mut p), count, mut p), mut p)
+    let normalized = binary(Div, offset, splat(real(1.055, mut p), count, mut p), mut p)
+    let curved = binary(Pow, normalized, splat(real(2.4, mut p), count, mut p), mut p)
+    ternary(Choose, low, linear, curved, mut p)
+}

@@ -1,0 +1,406 @@
+//! SPIR-V 1.6. Scalar/vector types occupy IDs 5..20. Pointer tables follow in groups of 16.
+type Words = List[u32]
+
+const VOID_ID: u32 = 1
+
+const FN_TYPE: u32 = 2
+
+const ENTRY_ID: u32 = 3
+
+const GLSL: u32 = 4
+
+const ZERO_ID: u32 = 69
+
+const HEAP_LEN: u32 = 70
+
+const SAMPLER_LEN: u32 = 71
+
+const STORAGE_WORD_PTR: u32 = 72
+
+const BUFFER_BLOCK: u32 = 73
+
+const BUFFER_WORDS: u32 = 74
+
+const IMAGE: u32 = 75
+
+const SAMPLER: u32 = 76
+
+const SAMPLED: u32 = 77
+
+const BUFFERS: u32 = 78
+
+const TEXTURES: u32 = 82
+
+const SAMPLERS: u32 = 86
+
+const PUSH_COUNT: u32 = 90
+
+const PUSH_ARRAY: u32 = 91
+
+const PUSH_BLOCK: u32 = 92
+
+const PUSH_PTR: u32 = 93
+
+const PUSH_WORD_PTR: u32 = 94
+
+const PUSH_DATA: u32 = 95
+
+const VALUE_BASE: u32 = 100
+
+type Branch {
+    merge: u32,
+    other: u32
+}
+
+type Module {
+    next: u32,
+    annotations: Words,
+    globals: Words,
+    body: Words,
+    interface_ids: Words,
+    branches: List[Branch],
+}
+
+fn tid(ty: Ty) -> u32 {
+    let base: u32 = match ty.kind {
+        Float => 4,
+        Uint => 8,
+        Sint => 12,
+        Truth => 16
+    }
+    base + ty.lanes
+}
+
+fn fresh(mut m: Module) -> u32 {
+    let id = m.next
+    m.next += 1
+    id
+}
+
+fn inst(mut out: Words, op: u32, args: Words) {
+    let count: u32 = int.narrow(list.len(args) + 1)
+    list.push(mut out, (count << 16) | op)
+    list.append(mut out, args)
+}
+
+fn literal_string(mut out: Words, s: String) {
+    let mut word = 0u32
+    let mut shift = 0u32
+    for ch in string.as_bytes(s) {
+        word |= (int.widen(ch) : u32) << shift
+        shift += 8
+        if shift == 32 {
+            list.push(mut out, word)
+            word = 0
+            shift = 0
+        }
+    }
+    list.push(mut out, word)
+}
+
+fn variable(mut m: Module, ptr: u32, id: u32, storage: u32) {
+    inst(mut m.globals, 59, [ptr, id, storage])
+    list.push(mut m.interface_ids, id)
+}
+
+fn block_layout(mut m: Module, block: u32, array: u32) {
+    inst(mut m.annotations, 71, [array, 6, 4])
+    inst(mut m.annotations, 71, [block, 2])
+    inst(mut m.annotations, 72, [block, 0, 35, 0])
+}
+
+fn descriptor(mut m: Module, id: u32, binding: u32, kind: u32, count: u32, storage: u32) {
+    inst(mut m.globals, 28, [id + 1, kind, count])
+    inst(mut m.globals, 32, [id + 2, storage, id + 1])
+    inst(mut m.globals, 32, [id + 3, storage, kind])
+    variable(mut m, id + 2, id, storage)
+    inst(mut m.annotations, 71, [id, 34, 0])
+    inst(mut m.annotations, 71, [id, 33, binding])
+}
+
+type Resources {
+    buffers: bool,
+    textures: bool,
+    samplers: bool,
+    push: bool
+}
+
+fn resources(p: Program) -> Resources {
+    let mut r = Resources(buffers: false, textures: false, samplers: false, push: false)
+    for n in p.nodes {
+        match n.code {
+            Load | Store => {
+                r.buffers = true
+            },
+            Sample | SampleLod => {
+                r.textures = true;
+                r.samplers = true
+            },
+            Fetch => {
+                r.textures = true
+            },
+            Push(_) => {
+                r.push = true
+            },
+            _ => (),
+        }
+    }
+    r
+}
+
+fn declarations(mut m: Module, r: Resources, words: u32) {
+    inst(mut m.globals, 19, [VOID_ID])
+    inst(mut m.globals, 33, [FN_TYPE, VOID_ID])
+    inst(mut m.globals, 22, [tid(F), 32])
+    inst(mut m.globals, 21, [tid(U), 32, 0])
+    inst(mut m.globals, 21, [tid(I), 32, 1])
+    inst(mut m.globals, 20, [tid(B)])
+    for scalar in [F, U, I, B] {
+        let base = tid(scalar)
+        for lanes in 2u32 .. 5u32 {
+            inst(mut m.globals, 23, [base + lanes - 1, base, lanes])
+        }
+    }
+    for id in 5u32 .. 21u32 {
+        inst(mut m.globals, 32, [id + 16, 1, id])
+        inst(mut m.globals, 32, [id + 32, 3, id])
+    }
+    inst(mut m.globals, 43, [tid(U), ZERO_ID, 0])
+    inst(mut m.globals, 43, [tid(U), HEAP_LEN, 4096])
+    if r.buffers {
+        inst(mut m.globals, 29, [BUFFER_WORDS, tid(U)])
+        inst(mut m.globals, 30, [BUFFER_BLOCK, BUFFER_WORDS])
+        block_layout(mut m, BUFFER_BLOCK, BUFFER_WORDS)
+        inst(mut m.globals, 32, [STORAGE_WORD_PTR, 12, tid(U)])
+        descriptor(mut m, BUFFERS, 0, BUFFER_BLOCK, HEAP_LEN, 12)
+    }
+    if r.textures {
+        inst(mut m.globals, 25, [IMAGE, tid(F), 1, 0, 0, 0, 1, 0])
+        descriptor(mut m, TEXTURES, 1, IMAGE, HEAP_LEN, 0)
+    }
+    if r.samplers {
+        inst(mut m.globals, 43, [tid(U), SAMPLER_LEN, 32])
+        inst(mut m.globals, 26, [SAMPLER])
+        inst(mut m.globals, 27, [SAMPLED, IMAGE])
+        descriptor(mut m, SAMPLERS, 2, SAMPLER, SAMPLER_LEN, 0)
+    }
+    if r.push {
+        inst(mut m.globals, 43, [tid(U), PUSH_COUNT, words])
+        inst(mut m.globals, 28, [PUSH_ARRAY, tid(U), PUSH_COUNT])
+        inst(mut m.globals, 30, [PUSH_BLOCK, PUSH_ARRAY])
+        block_layout(mut m, PUSH_BLOCK, PUSH_ARRAY)
+        inst(mut m.globals, 32, [PUSH_PTR, 9, PUSH_BLOCK])
+        inst(mut m.globals, 32, [PUSH_WORD_PTR, 9, tid(U)])
+        variable(mut m, PUSH_PTR, PUSH_DATA, 9)
+    }
+}
+
+fn port_variable(port: Port, ty: Ty, writing: bool, mut m: Module) -> u32 {
+    let id = fresh(mut m)
+    if writing {
+        variable(mut m, tid(ty) + 32, id, 3)
+    } else {
+        variable(mut m, tid(ty) + 16, id, 1)
+    }
+    match port {
+        Color => inst(mut m.annotations, 71, [id, 30, 0]),
+        Smooth(k) | Flat(k) => {
+            inst(mut m.annotations, 71, [id, 30, k])
+            if port == Flat(k) {
+                inst(mut m.annotations, 71, [id, 14])
+            }
+        },
+        _ => {
+            let builtin: u32 = match port {
+                Position => if writing {
+                    0
+                } else {
+                    15
+                },
+                VertexId => 42,
+                InstanceId => 43,
+                GridId => 28,
+                LocalIndex => 29,
+                _ => fail("expected builtin"),
+            }
+            inst(mut m.annotations, 71, [id, 11, builtin])
+        },
+    }
+    id
+}
+
+fn nonuniform(mut m: Module, id: u32) {
+    inst(mut m.annotations, 71, [id, 5300])
+}
+
+fn resource_load(heap: u32, index: u32, kind: u32, mut m: Module) -> u32 {
+    let ptr = fresh(mut m)
+    let id = fresh(mut m)
+    inst(mut m.body, 65, [heap + 3, ptr, heap, index])
+    inst(mut m.body, 61, [kind, id, ptr])
+    nonuniform(mut m, ptr)
+    nonuniform(mut m, id)
+    id
+}
+
+fn texture_op(code: Code, id: u32, a: u32, b: u32, c: u32, d: u32, mut m: Module) {
+    let image = resource_load(TEXTURES, a, IMAGE, mut m)
+    if code == Fetch {
+        inst(mut m.body, 95, [tid(F4), id, image, b, 2, c])
+    } else {
+        let sampler = resource_load(SAMPLERS, b, SAMPLER, mut m)
+        let pair = fresh(mut m)
+        inst(mut m.body, 86, [SAMPLED, pair, image, sampler])
+        nonuniform(mut m, pair)
+        if code == Sample {
+            inst(mut m.body, 87, [tid(F4), id, pair, c])
+        } else {
+            inst(mut m.body, 88, [tid(F4), id, pair, c, 2, d])
+        }
+    }
+}
+
+fn branch_to(mut m: Module, target: u32, label: u32) {
+    inst(mut m.body, 249, [target])
+    inst(mut m.body, 248, [label])
+}
+
+fn lower(n: Node, id: u32, mut m: Module) {
+    let a = n.args[0].id + VALUE_BASE
+    let b = n.args[1].id + VALUE_BASE
+    let c = n.args[2].id + VALUE_BASE
+    let d = n.args[3].id + VALUE_BASE
+    let ty = tid(n.ty)
+    let kind = n.args[0].ty.kind
+    match n.code {
+        Literal(word) => inst(mut m.globals, 43, [ty, id, word]),
+        Input(port) => {
+            let ptr = port_variable(port, n.ty, false, mut m)
+            inst(mut m.body, 61, [ty, id, ptr])
+        },
+        Output(port) => {
+            let ptr = port_variable(port, n.ty, true, mut m)
+            inst(mut m.body, 62, [ptr, a])
+        },
+        Push(word) => {
+            let index = fresh(mut m)
+            let ptr = fresh(mut m)
+            inst(mut m.globals, 43, [tid(U), index, word])
+            inst(mut m.body, 65, [PUSH_WORD_PTR, ptr, PUSH_DATA, ZERO_ID, index])
+            inst(mut m.body, 61, [ty, id, ptr])
+        },
+        Pack => match n.ty.lanes {
+            2 => inst(mut m.body, 80, [ty, id, a, b]),
+            3 => inst(mut m.body, 80, [ty, id, a, b, c]),
+            _ => inst(mut m.body, 80, [ty, id, a, b, c, d]),
+        },
+        Lane(k) => inst(mut m.body, 81, [ty, id, a, k]),
+        Reinterpret | Cast => {
+            let op: u32 = if kind == n.ty.kind {
+                83
+            } else if n.code == Reinterpret {
+                124
+            } else {
+                match (kind, n.ty.kind) {
+                    (Float, Uint) => 109,
+                    (Float, Sint) => 110,
+                    (Sint, Float) => 111,
+                    (Uint, Float) => 112,
+                    _ => 124,
+                }
+            }
+            inst(mut m.body, op, [ty, id, a])
+        },
+        One(op) => calc(unary_op(op, kind), ty, id, [a], mut m),
+        Two(op) => calc(binary_op(op, kind), ty, id, [a, b], mut m),
+        Three(op) => calc(ternary_op(op, kind), ty, id, [a, b, c], mut m),
+        Load | Store => {
+            let ptr = fresh(mut m)
+            inst(mut m.body, 65, [STORAGE_WORD_PTR, ptr, BUFFERS, a, ZERO_ID, b])
+            nonuniform(mut m, ptr)
+            if n.code == Load {
+                inst(mut m.body, 61, [ty, id, ptr])
+            } else {
+                inst(mut m.body, 62, [ptr, c])
+            }
+        },
+        Sample | SampleLod | Fetch => texture_op(n.code, id, a, b, c, d, mut m),
+        BeginIf => {
+            let yes = fresh(mut m)
+            let other = fresh(mut m)
+            let merge = fresh(mut m)
+            inst(mut m.body, 247, [merge, 0])
+            inst(mut m.body, 250, [a, yes, other])
+            inst(mut m.body, 248, [yes])
+            list.push(mut m.branches, Branch(merge, other))
+        },
+        Otherwise => {
+            let br = option.unwrap(list.pop(mut m.branches))
+            branch_to(mut m, br.merge, br.other)
+            list.push(mut m.branches, Branch(merge: br.merge, other: 0))
+        },
+        End => {
+            let br = option.unwrap(list.pop(mut m.branches))
+            if br.other != 0 {
+                branch_to(mut m, br.merge, br.other)
+            }
+            branch_to(mut m, br.merge, br.merge)
+        },
+    }
+}
+
+fn spirv(p: Program) -> Words {
+    let count: u32 = int.narrow(list.len(p.nodes))
+    let mut m = Module(
+        next: VALUE_BASE + count + 1,
+        annotations: list.new(),
+        globals: list.new(),
+        body: list.new(),
+        interface_ids: list.new(),
+        branches: list.new(),
+    )
+    let r = resources(p)
+    declarations(mut m, r, p.push_words)
+    inst(mut m.body, 54, [VOID_ID, ENTRY_ID, 0, FN_TYPE])
+    let label = fresh(mut m)
+    inst(mut m.body, 248, [label])
+    for i in 0u64 .. list.len(p.nodes) {
+        let index: u32 = int.narrow(i)
+        lower(p.nodes[i], VALUE_BASE + index + 1, mut m)
+    }
+    inst(mut m.body, 253, [])
+    inst(mut m.body, 56, [])
+    let mut out: Words = [0x07230203, 0x00010600, 0, m.next, 0]
+    inst(mut out, 17, [1])
+    if r.buffers || r.textures {
+        inst(mut out, 17, [5301])
+    }
+    if r.textures {
+        inst(mut out, 17, [5307])
+    }
+    if r.buffers {
+        inst(mut out, 17, [5308])
+    }
+    let mut ext: Words = [GLSL]
+    literal_string(mut ext, "GLSL.std.450")
+    inst(mut out, 11, ext)
+    inst(mut out, 14, [0, 1])
+    let model: u32 = match p.stage {
+        Vertex => 0,
+        Fragment => 4,
+        Compute(..) => 5
+    }
+    let mut entry: Words = [model, ENTRY_ID]
+    literal_string(mut entry, p.name)
+    list.append(mut entry, m.interface_ids)
+    inst(mut out, 15, entry)
+    match p.stage {
+        Vertex => (),
+        Fragment => inst(mut out, 16, [ENTRY_ID, 7]),
+        Compute(x, y, z) => inst(mut out, 16, [ENTRY_ID, 17, x, y, z]),
+    }
+    list.append(mut out, m.annotations)
+    list.append(mut out, m.globals)
+    list.append(mut out, m.body)
+    take out
+}

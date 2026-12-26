@@ -1,0 +1,22 @@
+pkg_v1.Package(
+    name: "hirsel.ai/gfx/shader",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("Typed shader programs for Vulkan 1.3 and Metal 3."),
+    charge: ChargeV1,
+    sources: [
+        ("math.hirsel", "shader"),
+        ("vectors.hirsel", "shader"),
+        ("shader.hirsel", "shader"),
+        ("validate.hirsel", "shader"),
+        ("spirv.hirsel", "shader"),
+        ("metal.hirsel", "shader"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws")],
+        root_limit: Some(67108864),
+        grants: [Stdout],
+        runs: [],
+    )),
+)
