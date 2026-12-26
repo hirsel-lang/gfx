@@ -429,5 +429,6 @@ fn metal_frame_contract() -> Result[(), GfxError] waits {
     projection_law()?
     dispatch_law()?
     timed_input_law()?
+    window_lifetime_law()?
     gpu_clock_law()
 }

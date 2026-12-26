@@ -196,3 +196,68 @@ fn overflow_law(mut ctx: Context) -> Result[(), GfxError] waits {
     }
     Ok(())
 }
+
+fn window_service(
+    call: AppleCall,
+    data: Bytes,
+    mut out: Bytes,
+    mut result: List[u64],
+) -> i32 waits {
+    result[0] = match call.name {
+        "sharedApplication" => 500,
+        "contentView" => 501,
+        "retain" => match call.receiver {
+            500 => 700,
+            501 => 701,
+            _ => fail("unexpected retained window object"),
+        },
+        "nextEventMatchingMask:untilDate:inMode:dequeue:" => {
+            assert(call.receiver == 700)
+            0
+        },
+        "bounds" | "convertSizeToBacking:" => {
+            assert(call.receiver == 701)
+            0
+        },
+        "release" => {
+            assert(call.receiver != 500 && call.receiver != 501)
+            0
+        },
+        "backingScaleFactor" => 0x3ff0000000000000,
+        "CGAssociateMouseAndMouseCursorPosition"
+            | "CGWarpMouseCursorPosition"
+            | "occlusionState" => 0,
+        _ => 1,
+    }
+    0
+}
+
+fn window_lifetime_law() -> Result[(), GfxError] waits {
+    let mut ctx = create(virtual_service(headless_service), 8, 4, FLAG_HEADLESS, "test", b"")?
+    ctx.d.os = virtual_service(window_service)
+    open_window(mut ctx.d, 0, "test")?
+    for _ in 0u64 .. 4 {
+        let Started(Occluded) = try_frame_begin(mut ctx)? else {
+            fail("occluded window did not survive pool reset")
+        }
+    }
+    set_cursor_locked(mut ctx, true)?
+    ctx.d.os = virtual_service(queued_service)
+    receive(mut ctx.d, 502)?
+    receive(mut ctx.d, 502)?
+    ctx.d.os = virtual_service(window_service)
+    let mut samples = filled(3 * TIMED_POINTER_SAMPLE_BYTES)
+    let mut meta: List[u64] = [0, 0, 0]
+    let poll = poll_pointer_samples_timed(mut ctx, mut samples, mut meta)?
+    assert(poll.count == 3 && poll.flags == (POINTER_FOCUSED | POINTER_CAPTURED))
+    let Some(last) = read_pointer_sample_timed(samples, 2) else {
+        fail("missing captured motion")
+    }
+    assert(
+        last.sample.kind == POINTER_MOTION
+            && last.sample.dx_fp16 == -65536
+            && last.sample.dy_fp16 == 32768,
+    )
+    set_cursor_locked(mut ctx, false)?
+    Ok(())
+}

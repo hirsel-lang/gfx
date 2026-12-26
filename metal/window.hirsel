@@ -93,7 +93,7 @@ fn sync_size(mut d: Device) -> Result[(), GfxError] waits {
 
 fn open_window(mut d: Device, flags: u32, title: String) -> Result[(), GfxError] waits {
     let app = object(d.os, cls(d.os, "NSApplication")?, "sharedApplication", [])?
-    d.window.app = app
+    d.window.app = object(d.os, app, "retain", [])?
     if invoke(d.os, app, "setActivationPolicy:", Boolean, [Word(0)], b"")? == 0 {
         return Error(error_for_code(ERR_UNSUPPORTED))
     }
@@ -117,7 +117,7 @@ fn open_window(mut d: Device, flags: u32, title: String) -> Result[(), GfxError]
     set(d.os, win, "setTitle:", ns_string(d.os, string.as_bytes(title))?)?
     set(d.os, win, "setAcceptsMouseMovedEvents:", 1)?
     let content = object(d.os, win, "contentView", [])?
-    d.window.content = content
+    d.window.content = object(d.os, content, "retain", [])?
     let layer = object(d.os, cls(d.os, "CAMetalLayer")?, "new", [])?
     d.window.layer = layer
     set(d.os, layer, "setDevice:", d.gpu)?
@@ -144,16 +144,17 @@ fn open_window(mut d: Device, flags: u32, title: String) -> Result[(), GfxError]
 }
 
 fn close_window(os: Gfx, w: Window) waits {
-    if w.handle == 0 {
-        return
-    }
-    restore_display(os, w)
-    let _ = set(os, w.app, "setPresentationOptions:", 0)
-    if !w.closed {
-        let _ = send(os, w.handle, "close", [])
+    if w.handle != 0 {
+        restore_display(os, w)
+        let _ = set(os, w.app, "setPresentationOptions:", 0)
+        if !w.closed {
+            let _ = send(os, w.handle, "close", [])
+        }
     }
     release(os, w.layer)
+    release(os, w.content)
     release(os, w.handle)
+    release(os, w.app)
 }
 
 pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] waits {
