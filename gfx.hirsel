@@ -44,6 +44,8 @@ pub const ERR_NO_FOCUS: i32 = -7
 /// Another program owns the clipboard and did not hand over its text in time (Wayland).
 pub const ERR_TIMEOUT: i32 = -8
 
+pub const ERR_EVENT_OVERFLOW: i32 = -9
+
 // Context creation flags. A window opens windowed; `place_window` moves it.
 pub const FLAG_HDR: u32 = 2
 
@@ -471,6 +473,8 @@ pub fn error_for_code(code: i32) -> GfxError {
         GfxError(code: code, message: "gfx: the window has no keyboard focus")
     } else if code == ERR_TIMEOUT {
         GfxError(code: code, message: "gfx: the clipboard owner did not answer")
+    } else if code == ERR_EVENT_OVERFLOW {
+        GfxError(code: code, message: "gfx: Wayland event queue overflow")
     } else {
         GfxError(code: code, message: "gfx: unknown error")
     }
@@ -482,13 +486,27 @@ fn map_failure(take f: vulkan.Failure) -> GfxError {
         vulkan.Unsupported => error_for_code(ERR_UNSUPPORTED),
         vulkan.Busy => error_for_code(STATUS_BUSY),
         vulkan.Recreate => error_for_code(STATUS_RECREATE),
-        vulkan.EventOverflow => error_for_code(ERR_OOM),
+        vulkan.EventOverflow => error_for_code(ERR_EVENT_OVERFLOW),
         vulkan.Unavailable(name) => if name == "clipboard.focus" {
             error_for_code(ERR_NO_FOCUS)
         } else {
             GfxError(code: ERR_UNSUPPORTED, message: clone(name))
         },
-        vulkan.Native(name, code) => GfxError(code: int.truncate(code), message: clone(name)),
+        vulkan.Native(name, code) => {
+            let rc: i32 = int.truncate(code)
+            if string.starts_with(name, "vk") {
+                if rc == -1 || rc == -2 {
+                    return error_for_code(ERR_OOM)
+                }
+                if rc == -4 {
+                    return error_for_code(ERR_DEVICE_LOST)
+                }
+                if rc == -9 {
+                    return GfxError(code: ERR_UNSUPPORTED, message: clone(name))
+                }
+            }
+            GfxError(code: rc, message: clone(name))
+        },
     }
 }
 

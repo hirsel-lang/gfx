@@ -1085,6 +1085,15 @@ fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Byte
     1
 }
 
+pub fn drain_law_queue(queue: u64) -> Result[(), Failure] waits {
+    let os = Virtual(
+        refuse_call,
+        Some(Wayland(symbol: law_symbol, dispatcher: 71, queue: queue, next: law_next)),
+    )
+    let mut w = blank_window(1, 1)
+    drain(os, mut w)
+}
+
 fn loan_law() -> Result[(), Failure] waits {
     for queue in 73u64 .. 84u64 {
         let os = Virtual(

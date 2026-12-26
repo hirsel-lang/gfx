@@ -21,6 +21,8 @@ pub const ERR_NO_FOCUS: i32 = -7
 
 pub const ERR_TIMEOUT: i32 = -8
 
+pub const ERR_EVENT_OVERFLOW: i32 = -9
+
 // Context creation flags. A window opens windowed; `place_window` moves it.
 pub const FLAG_HDR: u32 = 2
 
@@ -349,6 +351,8 @@ pub fn error_for_code(code: i32) -> GfxError {
         GfxError(code: code, message: "gfx: the window has no keyboard focus")
     } else if code == ERR_TIMEOUT {
         GfxError(code: code, message: "gfx: the clipboard owner did not answer")
+    } else if code == ERR_EVENT_OVERFLOW {
+        GfxError(code: code, message: "gfx: Wayland event queue overflow")
     } else {
         GfxError(code: code, message: "gfx: unknown error")
     }

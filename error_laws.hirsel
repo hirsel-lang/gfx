@@ -1,0 +1,24 @@
+@test
+fn wayland_failure_codes() -> Result[(), GfxError] waits {
+    for queue in 73u64 .. 84u64 {
+        let Error(take failure) = vulkan.drain_law_queue(queue) else {
+            fail("lost or malformed Wayland event accepted")
+        }
+        let e = map_failure(take failure)
+        if queue == 73 || queue == 78 {
+            assert(e.code == ERR_EVENT_OVERFLOW && e.code != ERR_OOM)
+            assert(e.message == "gfx: Wayland event queue overflow")
+            assert(error_for_code(e.code).message == e.message)
+        } else {
+            assert(e.code == ERR_INVALID_ARG)
+        }
+    }
+    for rc in [0xffffffffu32, 0xfffffffeu32] {
+        let e = map_failure(vulkan.Native("vkAllocateMemory", rc))
+        assert(e.code == ERR_OOM && e.message == "gfx: out of memory")
+    }
+    assert(map_failure(vulkan.Native("vkQueueSubmit", 0xfffffffcu32)).code == ERR_DEVICE_LOST)
+    assert(map_failure(vulkan.Native("vkCreateInstance", 0xfffffff7u32)).code == ERR_UNSUPPORTED)
+    assert(map_failure(vulkan.Native("poll", 0xffffffffu32)).code != ERR_OOM)
+    Ok(())
+}

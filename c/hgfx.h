@@ -47,6 +47,7 @@ enum {
     HGFX_ERR_UNSUPPORTED    = -6,
     HGFX_ERR_NO_FOCUS       = -7,  /* Wayland clipboard: no keyboard focus or input serial */
     HGFX_ERR_TIMEOUT        = -8,  /* Wayland clipboard: the owner did not send its text */
+    HGFX_ERR_EVENT_OVERFLOW = -9,  /* Wayland event queue lost events */
 };
 
 /* hgfx_create flags */

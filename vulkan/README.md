@@ -217,7 +217,7 @@ slots, grows to eight for geometry and loans up to 65,535 text bytes. It
 retries once and requires all five header words to match. Geometry carries
 NUL-separated make and model strings with byte offsets and lengths.
 Status −2 signals invalid data. Status −1 means fatal queue loss and
-propagates as `EventOverflow`. The runtime closes rejected and undrained fds.
+propagates as `EventOverflow`, exposed by gfx as `ERR_EVENT_OVERFLOW`. The runtime closes rejected and undrained fds.
 
 A blocked flush returns 0xffffffff. The pump arms POLLOUT alongside POLLIN
 on its zero-timeout poll and retries the flush once on writable readiness.
