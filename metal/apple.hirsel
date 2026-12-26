@@ -36,11 +36,25 @@ pub type AppleCall {
 
 type CallScratch {
     words: List[u64],
-    result: List[u64]
+    result: List[u64],
+    literals: List[u64],
+    geometry: Bytes
+}
+
+fn empty_scratch() -> CallScratch {
+    CallScratch(words: [], result: [], literals: [], geometry: [])
 }
 
 fn call_scratch() -> Cell[CallScratch] {
-    cell.new(CallScratch(words: list.with_capacity(13), result: [0]))
+    let mut literals: List[u64] = []
+    list.fill(mut literals, LITERAL_COUNT, 0)
+    cell
+        .new(CallScratch(
+        words: list.with_capacity(13),
+        result: [0],
+        literals: take literals,
+        geometry: list.with_capacity(32),
+    ))
 }
 
 fn dispatch(
@@ -52,7 +66,7 @@ fn dispatch(
     input: Bytes,
     mut out: Bytes,
 ) -> Result[u64, GfxError] waits {
-    let mut scratch = cell.replace(session.scratch, CallScratch(words: [], result: []))
+    let mut scratch = cell.replace(session.scratch, empty_scratch())
     let response = dispatch_into(session, obj, name, kind, args, input, mut out, mut scratch)
     cell.set(session.scratch, take scratch)
     take response
@@ -69,8 +83,14 @@ fn dispatch_into(
     mut scratch: CallScratch,
 ) -> Result[u64, GfxError] waits {
     let size = list.len(out)
-    let p = project_into(obj, name, kind, args, input, size, mut scratch.words)
+    let (
+        p,
+        literal,
+    ) = project_into(obj, name, kind, args, input, size, mut scratch.words)
         ?=> |e| GfxError(code: e.code, message: "projection \(name)")
+    if let Some(slot) = literal && scratch.literals[slot] != 0 {
+        return Ok(scratch.literals[slot])
+    }
     scratch.result[0] = 0
     let status = transport(session, p, obj, name, scratch.words, input, mut out, mut scratch.result)
     if status == -1 {
@@ -85,6 +105,9 @@ fn dispatch_into(
     let word = scratch.result[0]
     if (kind == Boolean && word > 1) || (kind == Short && word > 65535) {
         return Error(GfxError(code: ERR_INVALID_ARG, message: "result \(name) \(word)"))
+    }
+    if let Some(slot) = literal && word != 0 {
+        scratch.literals[slot] = word
     }
     match kind {
         Integer | Boolean | Short | Real | ExportedObject => Ok(word),
@@ -181,7 +204,9 @@ fn geometry(
     if obj == 0 {
         return Error(error_for_code(ERR_DEVICE_LOST))
     }
-    let mut out: Bytes = []
+    let mut scratch = cell.replace(os.scratch, empty_scratch())
+    let mut out = replace(mut scratch.geometry, [])
+    list.clear(mut out)
     list.fill(
         mut out,
         if kind == Point {
@@ -191,21 +216,31 @@ fn geometry(
         },
         0,
     )
-    let _ = dispatch(os, obj, name, kind, args, b"", mut out)?
+    let result = dispatch_into(os, obj, name, kind, args, b"", mut out, mut scratch)
+    let values = match take result {
+        Ok(_) => Ok(coordinates(kind, out)),
+        Error(take err) => Error(take err),
+    }
+    scratch.geometry = take out
+    cell.set(os.scratch, take scratch)
+    take values
+}
+
+fn coordinates(kind: Returns, out: Bytes) -> Inline[f64, 4] {
     if kind == Point {
-        return Ok([
+        return [
             float.from_bits64(list.word_le(out, 0)),
             float.from_bits64(list.word_le(out, 8)),
             0.0,
             0.0,
-        ])
+        ]
     }
-    Ok([
+    [
         float.from_bits64(list.word_le(out, 0)),
         float.from_bits64(list.word_le(out, 8)),
         float.from_bits64(list.word_le(out, 16)),
         float.from_bits64(list.word_le(out, 24)),
-    ])
+    ]
 }
 
 fn ns_string(os: Gfx, utf8: Bytes) -> Result[u64, GfxError] waits {

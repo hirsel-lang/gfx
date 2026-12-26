@@ -134,7 +134,11 @@ the scale. Command-buffer GPU start and end times are separate frame telemetry.
 result kinds and operand shapes from `tools/native-toolchain/system-abi.json`
 at Hirsel revision `8624fade6620`. `projection.hirsel` checks the receiver, tags, lengths, ranges,
 class and selector literals before flattening each scalar to one word. Loan
-operands consume no words. The virtual handler sees this same projection.
+operands consume no words. After validation, each session reuses the nonzero
+handles for the 19 permitted classes and the nextDrawable selector. Those
+handles live until session close. Each window event pump drains the previous
+autorelease pool, including when an occluded window submits no frames.
+The virtual handler sees the same projection on each transport call.
 
 The live binding runs on `Initial` with
 `Foreign=hirsel.ai/gfx/metal@1/metal/MetalService`. The top-level gfx grant
@@ -222,3 +226,13 @@ scatter, command encoding, late camera writes, submission and retirement.
 GPU readback checks both halves of each image drawn by direct and indirect
 indexed calls, plus the first and last camera values and the final scatter word.
 The bound measures Hirsel allocations. Metal still owns its native objects.
+
+The same workspace can exercise AppKit in an occluded session. The window
+law makes 17,408 timed input and pointer polls without submitting a frame,
+then queries the surface and attempts acquisition under the same zero-byte
+bound. This exceeds the System session's 16,384 handle slots.
+
+```sh
+hirsel test metal --all --exact local/gfx_metal_law@0/frame/metal_window_poll_lifetime \
+  --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx
+```

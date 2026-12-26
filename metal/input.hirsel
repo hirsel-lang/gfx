@@ -141,15 +141,17 @@ fn cursor(os: Gfx, window: u64, locked: bool) -> Result[(), GfxError] waits {
     let c = cls(os, "NSCursor")?
     if locked {
         let frame = geometry(os, window, "frame", Rect, [])?
-        let main = object(os, screens(os)?, "objectAtIndex:", [Word(0)])?
+        let main = object(os, screens(os)?, "objectAtIndex:", inline.as_list([Word(0)]))?
         let desktop = geometry(os, main, "frame", Rect, [])?
         let _ = external(
             os,
             "CGWarpMouseCursorPosition",
-            [Pair(frame[0] + frame[2] * 0.5, desktop[3] - frame[1] - frame[3] * 0.5)],
+            inline
+                .as_list([Pair(frame[0] + frame[2] * 0.5, desktop[3] - frame[1] - frame[3] * 0.5)]),
         )?
     }
-    if external(os, "CGAssociateMouseAndMouseCursorPosition", [Word(bit(!locked))])? != 0 {
+    if external(os, "CGAssociateMouseAndMouseCursorPosition", inline.as_list([Word(bit(!locked))]))?
+        != 0 {
         return Error(error_for_code(ERR_UNSUPPORTED))
     }
     send(
@@ -215,7 +217,7 @@ fn modifier(code: u32, flags: u64) -> Option[bool] noalloc {
 }
 
 fn character(os: Gfx, s: u64, index: u64) -> Result[u32, GfxError] waits {
-    Ok(int.truncate(invoke(os, s, "characterAtIndex:", Short, [Word(index)], b"")?))
+    Ok(int.truncate(invoke(os, s, "characterAtIndex:", Short, inline.as_list([Word(index)]), b"")?))
 }
 
 fn text_input(mut d: Device, ev: u64, code: u32, when: EventTime) -> Result[(), GfxError] waits {
@@ -287,7 +289,7 @@ fn position(mut d: Device, ev: u64, drag: bool, when: EventTime) -> Result[(), G
         d.window.content,
         "convertPoint:fromView:",
         Point,
-        [Pair(p[0], p[1]), Word(0)],
+        inline.as_list([Pair(p[0], p[1]), Word(0)]),
     )?
     let bounds = geometry(d.os, d.window.content, "bounds", Rect, [])?
     let x = xy[0] - bounds[0]
@@ -380,6 +382,7 @@ fn pump(mut d: Device) -> Result[(), GfxError] waits {
     if d.window.handle == 0 || d.window.closed {
         return Ok(())
     }
+    reset_pool(mut d)?
     let app = d.window.app
     let past = object(d.os, cls(d.os, "NSDate")?, "distantPast", [])?
     let mode = required(
@@ -392,7 +395,7 @@ fn pump(mut d: Device) -> Result[(), GfxError] waits {
             d.os,
             app,
             "nextEventMatchingMask:untilDate:inMode:dequeue:",
-            [Word(0xffffffffffffffff), Word(past), Word(mode), Word(1)],
+            inline.as_list([Word(0xffffffffffffffff), Word(past), Word(mode), Word(1)]),
         )?
         if ev == 0 {
             break

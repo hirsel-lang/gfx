@@ -67,7 +67,7 @@ fn sync_size(mut d: Device) -> Result[(), GfxError] waits {
         w.content,
         "convertSizeToBacking:",
         Point,
-        [Pair(bounds[2], bounds[3])],
+        inline.as_list([Pair(bounds[2], bounds[3])]),
     )?
     let scale = real(d.os, w.handle, "backingScaleFactor")?
     let width = pixels(size[0])
@@ -77,8 +77,8 @@ fn sync_size(mut d: Device) -> Result[(), GfxError] waits {
         || width != d.surface.pixel_w
         || height != d.surface.pixel_h
         || pixels(scale * 120.0) != d.surface.scale_x120 {
-        send(d.os, w.layer, "setContentsScale:", [Double(scale)])?
-        send(d.os, w.layer, "setDrawableSize:", [Pair(size[0], size[1])])?
+        send(d.os, w.layer, "setContentsScale:", inline.as_list([Double(scale)]))?
+        send(d.os, w.layer, "setDrawableSize:", inline.as_list([Pair(size[0], size[1])]))?
         d.surface.pixel_w = width
         d.surface.pixel_h = height
         d.surface.scale_x120 = pixels(scale * 120.0)

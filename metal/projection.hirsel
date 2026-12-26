@@ -1,23 +1,39 @@
-fn class_literal(data: Bytes) -> bool {
-    data == b"NSApplication\x00"
-        || data == b"NSAutoreleasePool\x00"
-        || data == b"NSCursor\x00"
-        || data == b"NSDate\x00"
-        || data == b"NSInvocationOperation\x00"
-        || data == b"NSOperationQueue\x00"
-        || data == b"NSPasteboard\x00"
-        || data == b"NSScreen\x00"
-        || data == b"NSString\x00"
-        || data == b"NSWindow\x00"
-        || data == b"CAMetalLayer\x00"
-        || data == b"MTLBlitPassDescriptor\x00"
-        || data == b"MTLComputePassDescriptor\x00"
-        || data == b"MTLCounterSampleBufferDescriptor\x00"
-        || data == b"MTLDepthStencilDescriptor\x00"
-        || data == b"MTLRenderPassDescriptor\x00"
-        || data == b"MTLRenderPipelineDescriptor\x00"
-        || data == b"MTLSamplerDescriptor\x00"
-        || data == b"MTLTextureDescriptor\x00"
+const LITERAL_COUNT: u64 = 20
+
+fn literal_slot(p: Prototype, data: Bytes) -> Option[u64] {
+    if p.count == 0 {
+        return None
+    }
+    match p.operands[0] {
+        LiteralClass => match data {
+            b"NSApplication\x00" => Some(0),
+            b"NSAutoreleasePool\x00" => Some(1),
+            b"NSCursor\x00" => Some(2),
+            b"NSDate\x00" => Some(3),
+            b"NSInvocationOperation\x00" => Some(4),
+            b"NSOperationQueue\x00" => Some(5),
+            b"NSPasteboard\x00" => Some(6),
+            b"NSScreen\x00" => Some(7),
+            b"NSString\x00" => Some(8),
+            b"NSWindow\x00" => Some(9),
+            b"CAMetalLayer\x00" => Some(10),
+            b"MTLBlitPassDescriptor\x00" => Some(11),
+            b"MTLComputePassDescriptor\x00" => Some(12),
+            b"MTLCounterSampleBufferDescriptor\x00" => Some(13),
+            b"MTLDepthStencilDescriptor\x00" => Some(14),
+            b"MTLRenderPassDescriptor\x00" => Some(15),
+            b"MTLRenderPipelineDescriptor\x00" => Some(16),
+            b"MTLSamplerDescriptor\x00" => Some(17),
+            b"MTLTextureDescriptor\x00" => Some(18),
+            _ => None,
+        },
+        LiteralSelector => if data == b"nextDrawable\x00" {
+            Some(19)
+        } else {
+            None
+        },
+        _ => None,
+    }
 }
 
 fn word_fits(tag: Operand, value: u64, words: List[u64], size: u64) -> bool {
@@ -113,7 +129,7 @@ fn pack_argument(tag: Operand, arg: Argument, size: u64, mut words: List[u64]) -
     true
 }
 
-fn valid_loans(p: Prototype, data: Bytes, out: u64) -> bool {
+fn valid_loans(p: Prototype, data: Bytes, out: u64, literal: Option[u64]) -> bool {
     let n = list.len(data)
     if p.kind == CopyIn {
         return n > 0 && out == 0
@@ -124,8 +140,7 @@ fn valid_loans(p: Prototype, data: Bytes, out: u64) -> bool {
     if p.count > 0 {
         match p.operands[0] {
             Source => return out == 0,
-            LiteralClass => return out == 0 && class_literal(data),
-            LiteralSelector => return out == 0 && data == b"nextDrawable\x00",
+            LiteralClass | LiteralSelector => return out == 0 && literal != None,
             TimebaseOut => return n == 0 && out == 8,
             CpuOut => return n == 0 && out == 16,
             _ => {},
@@ -148,11 +163,12 @@ fn project_into(
     input: Bytes,
     out: u64,
     mut words: List[u64],
-) -> Result[Prototype, GfxError] {
+) -> Result[(Prototype, Option[u64]), GfxError] {
     let p = prototype(name, kind)?
+    let literal = literal_slot(p, input)
     if (receiver == 0) != (p.target == SystemEntry)
         || list.len(args) != p.count
-        || !valid_loans(p, input, out) {
+        || !valid_loans(p, input, out, literal) {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     let size = if kind == CopyOut {
@@ -169,5 +185,5 @@ fn project_into(
     if name == "resolveCounterRange:" && words[0] + words[1] > 64 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
-    Ok(p)
+    Ok((p, literal))
 }

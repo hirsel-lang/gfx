@@ -7,7 +7,7 @@ fn project(
     out: u64,
 ) -> Result[AppleCall, GfxError] {
     let mut words: List[u64] = []
-    let p = project_into(receiver, name, kind, args, input, out, mut words)?
+    let (p, _) = project_into(receiver, name, kind, args, input, out, mut words)?
     Ok(AppleCall(op: p.op, target: p.target, receiver, name: clone(name), kind, words: take words))
 }
 

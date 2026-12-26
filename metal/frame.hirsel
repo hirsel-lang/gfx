@@ -199,8 +199,9 @@ fn begin(mut d: Device, attempt: bool) -> Result[TryFrameBegin, GfxError] waits 
     if d.active {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
-    reset_pool(mut d)?
-    if d.window.handle != 0 {
+    if d.window.handle == 0 {
+        reset_pool(mut d)?
+    } else {
         pump(mut d)?
         if d.window.closed || (get(d.os, d.window.handle, "occlusionState", [])? & 2) == 0 {
             return Ok(Started(Occluded))

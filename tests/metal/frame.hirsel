@@ -223,3 +223,41 @@ fn metal_frame_zero_bytes(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.G
     }
     Ok(())
 }
+
+fn poll_window(
+    mut ctx: gpu.Context,
+    mut events: Bytes,
+    mut samples: Bytes,
+    mut meta: List[u64],
+) -> Result[(), gpu.GfxError] waits {
+    for _ in 0u64 .. 8704 {
+        let keys = gpu.poll_input_timed(mut ctx, mut events)?
+        for i in 0 .. keys.event_count {
+            assert((list.word_le(events, i * gpu.TIMED_INPUT_EVENT_BYTES) : u32) != gpu.EVENT_CLOSE)
+        }
+        let pointer = gpu.poll_pointer_samples_timed(mut ctx, mut samples, mut meta)?
+        assert(pointer.epoch == meta[1] && int.widen(pointer.flags) == meta[2])
+    }
+    let surface = gpu.get_surface_info(mut ctx)?
+    assert(surface.backend_id == gpu.BACKEND_METAL && (surface.caps_bits & gpu.CAP_HEADLESS) == 0)
+    assert(surface.pixel_w != 0 && surface.pixel_h != 0)
+    let _ = gpu.try_frame_begin(mut ctx)?
+    Ok(())
+}
+
+@test
+fn metal_window_poll_lifetime(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let mut ctx = gpu.create(f, 128, 96, 0, "Metal event lifetime", [])?
+    let mut events: Bytes = []
+    let mut samples: Bytes = []
+    let mut meta: List[u64] = [0, 0, 0]
+    list.fill(mut events, 64 * gpu.TIMED_INPUT_EVENT_BYTES, 0)
+    list.fill(mut samples, 64 * gpu.TIMED_POINTER_SAMPLE_BYTES, 0)
+    let run = bound bytes 0 {
+        poll_window(mut ctx, mut events, mut samples, mut meta)
+    }
+    match take run {
+        Ok(take result) => take result,
+        Error(_) => fail("Metal window polling allocated"),
+    }
+}
