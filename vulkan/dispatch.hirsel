@@ -9,11 +9,11 @@ pub type Wayland {
 }
 
 pub opaque resource type Session {
-    grant: Foreign[VulkanService],
+    grant: Foreign[gfx.Gfx],
     handle: foreign.Ptr[SessionKind]
 } drop(s) {
     match target.os {
-        Linux => platform.session_release(s.grant, s.handle),
+        Linux => native.vk_close(s.grant, s.handle),
         Macos => (),
         Ios => (),
         Freestanding => (),
@@ -27,14 +27,14 @@ pub type Service =
     )
     | Live(Session)
 
-pub fn open_service(grant: Foreign[VulkanService]) -> Result[Service, Failure] waits {
+pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Service, Failure] waits {
     match target.os {
-        Linux => match platform.session_new(grant) {
+        Linux => match native.vk_open(grant) {
             None => Error(Unavailable("vulkan.session.open")),
             Some(handle) => match Session(grant: grant, handle: handle) {
                 Ok(take session) => Ok(Live(take session)),
                 Error((_, (f, p))) => {
-                    platform.session_release(f, p)
+                    native.vk_close(f, p)
                     Error(Unavailable("vulkan.session.open"))
                 },
             },
@@ -56,7 +56,7 @@ fn live_call(
 ) -> i32 waits {
     match target.os {
         Linux => match family {
-            Vulkan => platform.vk_call(
+            Vulkan => native.vk_call(
                 s.grant,
                 s.handle,
                 code,
@@ -67,7 +67,7 @@ fn live_call(
                 mut result,
             ),
             WaylandClient
-                | ProtocolUpload => platform.wl_call(
+                | ProtocolUpload => native.wl_call(
                 s.grant,
                 s.handle,
                 code,
@@ -77,7 +77,7 @@ fn live_call(
                 mut p.data,
                 mut result,
             ),
-            Xkb => platform.key_call(
+            Xkb => native.key_call(
                 s.grant,
                 s.handle,
                 code,
@@ -142,7 +142,7 @@ fn read_event(
         Virtual(_, Some(wl)) => Ok((wl.next)(queue, mut meta, mut args, mut text)),
         Virtual(_, None) => Error(Unavailable("wayland-client.next")),
         Live(s) => match target.os {
-            Linux => Ok(platform.wl_event(s.grant, s.handle, queue, mut meta, mut args, mut text)),
+            Linux => Ok(native.wl_event(s.grant, s.handle, queue, mut meta, mut args, mut text)),
             Macos => Error(Unsupported),
             Ios => Error(Unsupported),
             Freestanding => Error(Unsupported),

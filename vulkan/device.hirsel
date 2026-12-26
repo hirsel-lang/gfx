@@ -303,6 +303,10 @@ pub fn create(
     }
 }
 
+pub fn owner_id(c: Context) -> u64 {
+    c.device
+}
+
 pub fn wait_idle(os: Service, c: Context) -> Result[(), Failure] waits {
     simple(os, "vkDeviceWaitIdle", [c.device])
 }

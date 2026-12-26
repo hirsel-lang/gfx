@@ -18,8 +18,6 @@ pub type Failure =
     | Recreate
     | EventOverflow
 
-pub opaque type VulkanService {}
-
 pub opaque type SessionKind {}
 
 fn block(size: u64) -> Packet {

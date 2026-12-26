@@ -1,9 +1,9 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.6.1",
+    version: "1.7.0",
     min_hirsel: "0.5.0",
-    description: Some("Direct Metal 3 and Vulkan 1.3 GPU rendering, windowing, and raw input library."),
-    topics: Some(["graphics", "vulkan", "metal", "windowing", "rendering"]),
+    description: Some("Direct Vulkan 1.3 and Wayland graphics, windowing, and raw input library."),
+    topics: Some(["graphics", "vulkan", "wayland", "windowing", "rendering"]),
     charge: ChargeV1,
     sources: [
         ("gfx.hirsel", "gfx"),
@@ -11,10 +11,23 @@ pkg_v1.Package(
         ("pacer.hirsel", "pacer"),
         ("voxel.hirsel", "voxel"),
         ("native.hirsel", "native"),
+        ("vulkan/abi.hirsel", "vulkan"),
+        ("vulkan/dispatch.hirsel", "vulkan"),
+        ("vulkan/projection.hirsel", "vulkan"),
+        ("vulkan/layout.hirsel", "vulkan"),
+        ("vulkan/device.hirsel", "vulkan"),
+        ("vulkan/frame.hirsel", "vulkan"),
+        ("vulkan/timing.hirsel", "vulkan"),
+        ("vulkan/probe.hirsel", "vulkan"),
+        ("vulkan/resources.hirsel", "vulkan"),
+        ("vulkan/pipeline.hirsel", "vulkan"),
+        ("vulkan/commands.hirsel", "vulkan"),
+        ("vulkan/wayland.hirsel", "vulkan"),
+        ("vulkan/input.hirsel", "vulkan"),
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
-        sources: [("tests.hirsel", "tests")],
+        sources: [("tests.hirsel", "tests"), ("vulkan/laws.hirsel", "vulkan")],
         root_limit: Some(67108864),
         grants: [ReadOnlyDir("package")],
         runs: [],
@@ -22,30 +35,21 @@ pkg_v1.Package(
     foreign: Some([
         (
             "native",
-            Native(
+            System(
                 symbols: "hgfx_",
                 thread: Some(Initial),
-                archives: [
-                    ArchiveFile(
-                        target: "aarch64-apple-darwin",
-                        file: "native/aarch64-apple-darwin/libhgfx.a",
-                        sha256: "f5b6808984bd41729c997192c0ed3b2736790f04e0a49022639afa26698f209f",
-                        system: Some([
-                            "AppKit",
-                            "CoreFoundation",
-                            "CoreGraphics",
-                            "Foundation",
-                            "GameController",
-                            "Metal",
-                            "QuartzCore",
-                            "objc",
-                        ]),
-                    ),
-                    ArchiveFile(
+                targets: [
+                    SystemTarget(
                         target: "x86_64-unknown-linux-gnu",
-                        file: "native/x86_64-unknown-linux-gnu/libhgfx.a",
-                        sha256: "bed4110bd755b8bb8e56b00ef3bf73dae8ee038fa0d8e2b462f82d74cecbc938",
-                        system: Some(["vulkan", "wayland-client", "xkbcommon"]),
+                        system: ["vulkan", "wayland-client", "xkbcommon"],
+                        bindings: [
+                            ("vk_open", "vulkan.session.open"),
+                            ("vk_close", "vulkan.session.release"),
+                            ("vk_call", "vulkan.packet"),
+                            ("wl_call", "wayland-client.packet"),
+                            ("key_call", "xkbcommon.packet"),
+                            ("wl_event", "wayland-client.next"),
+                        ],
                     ),
                 ],
             ),

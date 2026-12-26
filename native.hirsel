@@ -1,266 +1,50 @@
-//! Foreign C ABI declarations for the libhgfx native GPU and windowing symbols.
+//! Linux System operations used by the archive-free Vulkan session.
+//! The package manifest binds these calls to the direct Vulkan, Wayland and
+//! xkbcommon providers. Every call is synchronous and runs on the initial
+//! thread, matching the session's ownership rule.
 
-// Foreign declarations for all 41 `hgfx_*` symbols (c/hgfx.h).
-// The manifest pins this interface to the process's initial thread.
-/// Returns 1 when called on the process's initial OS thread, 0 otherwise.
-pub fn is_initial_thread(f: Foreign[gfx.Gfx]) -> u32 waits
+pub fn vk_open(f: Foreign[gfx.Gfx]) -> Option[foreign.Ptr[vulkan.SessionKind]] waits
 
-/// Copies the last context-creation error message (UTF-8) into `out` and returns its byte length.
-pub fn last_create_error(f: Foreign[gfx.Gfx], mut out: Bytes) -> i32 waits
+pub fn vk_close(f: Foreign[gfx.Gfx], take s: foreign.Ptr[vulkan.SessionKind]) waits
 
-pub fn create(
+pub fn vk_call(
     f: Foreign[gfx.Gfx],
-    width: u32,
-    height: u32,
-    flags: u32,
-    title_utf8: Bytes,
-    pso_cache: Bytes,
-) -> Option[foreign.Ptr[gfx.ContextHandle]] waits
-
-pub fn destroy(f: Foreign[gfx.Gfx], take ctx: foreign.Ptr[gfx.ContextHandle]) -> i32 waits
-
-pub fn set_present_mode(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mode: u32,
+    s: foreign.Ptr[vulkan.SessionKind],
+    op: u32,
+    args: List[u64],
+    mask: u64,
+    offsets: List[u64],
+    mut data: Bytes,
+    mut result: List[u64],
 ) -> i32 waits
 
-/// Writes one record per display, gfx.DISPLAY_WORDS u32 words each, while they fit, and returns
-/// the display count or a negative HGFX error.
-pub fn get_displays(
+pub fn wl_call(
     f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut out_u32: List[u32],
+    s: foreign.Ptr[vulkan.SessionKind],
+    op: u32,
+    args: List[u64],
+    mask: u64,
+    offsets: List[u64],
+    mut data: Bytes,
+    mut result: List[u64],
 ) -> i32 waits
 
-/// Writes the modes of `display_id`, gfx.MODE_WORDS u32 words each, native first and then
-/// largest first, while they fit, and returns the mode count or a negative HGFX error.
-pub fn get_display_modes(
+pub fn key_call(
     f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    display_id: u32,
-    mut out_u32: List[u32],
+    s: foreign.Ptr[vulkan.SessionKind],
+    op: u32,
+    args: List[u64],
+    mask: u64,
+    offsets: List[u64],
+    mut data: Bytes,
+    mut result: List[u64],
 ) -> i32 waits
 
-/// kind 0 windowed at width x height logical units, 1 borderless on the display, 2 exclusive
-/// in a listed mode of width x height pixels at refresh_mhz.
-pub fn set_window_placement(
+pub fn wl_event(
     f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    kind: u32,
-    display_id: u32,
-    width: u32,
-    height: u32,
-    refresh_mhz: u32,
-) -> i32 waits
-
-/// Puts `text_utf8` on the system clipboard as text and returns 0 or a negative HGFX error.
-pub fn set_clipboard_text(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    text_utf8: Bytes,
-) -> i32 waits
-
-/// Reads the clipboard's text, writes as many of its UTF-8 bytes as fit to `out` and its full
-/// length to `len_out[0]`, and returns 0, gfx.STATUS_NO_TEXT or a negative HGFX error.
-pub fn get_clipboard_text(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut out: Bytes,
-    mut len_out: List[u64],
-) -> i32 waits
-
-pub fn set_cursor_locked(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    locked: u32,
-) -> i32 waits
-
-pub fn get_surface_info(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut out_u32: List[u32],
-) -> i32 waits
-
-pub fn present_counts(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut counts: List[u64],
-) -> i32 waits
-
-pub fn validation_counts(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut counts: List[u64],
-) -> i32 waits
-
-pub fn poll_input(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut events_out: Bytes,
-    mut raw_mouse_out: List[i64],
-) -> i32 waits
-
-pub fn poll_pointer_samples(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut samples: Bytes,
+    s: foreign.Ptr[vulkan.SessionKind],
+    queue: u64,
     mut meta: List[u64],
+    mut args: List[u64],
+    mut text: Bytes,
 ) -> i32 waits
-
-pub fn drain_raw_mouse(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut raw_mouse_out: List[i64],
-) -> i32 waits
-
-pub fn load_shader_library(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    blob: Bytes,
-) -> i32 waits
-
-pub fn create_compute_pipeline(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    shader_or_entry: Bytes,
-    spec_u32: List[u32],
-    push_const_bytes: u32,
-) -> Option[foreign.Ptr[gfx.PipelineHandle]] waits
-
-pub fn create_graphics_pipeline(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    vs_blob: Bytes,
-    fs_blob: Bytes,
-    desc_u32: List[u32],
-) -> Option[foreign.Ptr[gfx.PipelineHandle]] waits
-
-pub fn destroy_pipeline(f: Foreign[gfx.Gfx], take pso: foreign.Ptr[gfx.PipelineHandle]) -> i32 waits
-
-pub fn pipeline_id(f: Foreign[gfx.Gfx], pso: foreign.Ptr[gfx.PipelineHandle]) -> u32 waits
-
-pub fn save_pso_cache(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut out: Bytes,
-) -> i64 waits
-
-pub fn create_buffer(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    size_bytes: u64,
-    usage_flags: u32,
-) -> Option[foreign.Ptr[gfx.BufferHandle]] waits
-
-pub fn create_scatter_buffer(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    size_bytes: u64,
-    usage_flags: u32,
-    frame_slot: u64,
-    mut identity: List[u64],
-) -> Option[foreign.Ptr[gfx.BufferHandle]] waits
-
-pub fn upload_scatter(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    frame_id: u64,
-    spans: List[u64],
-    a: Bytes,
-    b: Bytes,
-    c: Bytes,
-    words: List[u32],
-) -> i32 waits
-
-pub fn destroy_buffer(f: Foreign[gfx.Gfx], take buf: foreign.Ptr[gfx.BufferHandle]) -> i32 waits
-
-pub fn buffer_bindless_id(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    buf: foreign.Ptr[gfx.BufferHandle],
-) -> u32 waits
-
-pub fn upload_u8(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    dst: foreign.Ptr[gfx.BufferHandle],
-    dst_off: u64,
-    src: Bytes,
-) -> i32 waits
-
-pub fn upload_u32(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    dst: foreign.Ptr[gfx.BufferHandle],
-    dst_off: u64,
-    src: List[u32],
-) -> i32 waits
-
-pub fn upload_f32(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    dst: foreign.Ptr[gfx.BufferHandle],
-    dst_off: u64,
-    src: List[f32],
-) -> i32 waits
-
-pub fn download_u8(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    src: foreign.Ptr[gfx.BufferHandle],
-    src_off: u64,
-    mut dst: Bytes,
-) -> i32 waits
-
-pub fn create_texture(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    desc_u32: List[u32],
-) -> Option[foreign.Ptr[gfx.TextureHandle]] waits
-
-pub fn destroy_texture(f: Foreign[gfx.Gfx], take tex: foreign.Ptr[gfx.TextureHandle]) -> i32 waits
-
-pub fn texture_bindless_id(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    tex: foreign.Ptr[gfx.TextureHandle],
-    mip_or_all: u32,
-) -> u32 waits
-
-pub fn upload_texture_u8(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    dst: foreign.Ptr[gfx.TextureHandle],
-    mip: u32,
-    layer: u32,
-    src: Bytes,
-) -> i32 waits
-
-pub fn frame_begin(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut timing_out: List[u64],
-) -> i32 waits
-
-pub fn try_frame_begin(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    mut timing_out: List[u64],
-) -> i32 waits
-
-pub fn frame_encode(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    cmd_bytes: Bytes,
-) -> i32 waits
-
-pub fn frame_latch_and_submit(
-    f: Foreign[gfx.Gfx],
-    ctx: foreign.Ptr[gfx.ContextHandle],
-    camera_ubo: foreign.Ptr[gfx.BufferHandle],
-    camera_off: u64,
-    camera_f32: List[f32],
-) -> i32 waits
-
-pub fn wait_idle(f: Foreign[gfx.Gfx], ctx: foreign.Ptr[gfx.ContextHandle]) -> i32 waits

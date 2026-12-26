@@ -299,6 +299,18 @@ pub type InputEvent {
     time_ms: u32
 }
 
+/// An input event with the monotonic receipt time supplied by the backend.
+pub type TimedInputEvent {
+    event: InputEvent,
+    recv_mono_ns: u64
+}
+
+pub const INPUT_EVENT_BYTES: u64 = 16
+
+pub const TIMED_INPUT_EVENT_BYTES: u64 = 24
+
+pub const INPUT_RECV_MONO_NS_OFFSET: u64 = 16
+
 pub type InputPoll {
     event_count: u64,
     mouse: RawMouse
@@ -344,6 +356,15 @@ pub type PointerSample {
     dy_fp16: i64,
 }
 
+pub type TimedPointerSample {
+    sample: PointerSample,
+    recv_mono_ns: u64
+}
+
+pub const TIMED_POINTER_SAMPLE_BYTES: u64 = POINTER_SAMPLE_BYTES + 8
+
+pub const POINTER_RECV_MONO_NS_OFFSET: u64 = POINTER_SAMPLE_BYTES
+
 pub type PresentCounts {
     queued: u64,
     rejected: u64,
@@ -386,42 +407,38 @@ pub type GraphicsPipelineDesc {
 }
 
 pub opaque resource type Context {
-    f: Foreign[Gfx],
-    p: foreign.Ptr[ContextHandle],
-    identity: Unique,
-    upload_frame: Option[u64],
-    surface_words: List[u32],
-    mouse_words: List[i64],
-    timing_words: List[u64]
-} drop(c) {
-    let _ = native.destroy(c.f, c.p)
+    grant: Foreign[Gfx],
+    os: vulkan.Service,
+    gpu: vulkan.Context,
+    window: vulkan.Window,
+    has_window: bool,
+    width: u32,
+    height: u32,
+    owner_id: u64,
+    upload_frame: Option[u64]
 }
 
 pub opaque resource type Buffer {
-    f: Foreign[Gfx],
-    p: foreign.Ptr[BufferHandle],
-    owner: Unique,
+    owner_id: u64,
+    id: u32,
     size_bytes: u64,
     scatter_token: u64,
-    bindless_id: u32
+    usage: u32,
+    bindless_id: u32,
+    alive: Cell[bool]
 } drop(b) {
-    let _ = native.destroy_buffer(b.f, b.p)
+    cell.set(b.alive, false)
 }
 
 pub opaque resource type Texture {
-    f: Foreign[Gfx],
-    p: foreign.Ptr[TextureHandle],
+    owner_id: u64,
+    id: u32,
     bindless_id: u32
-} drop(t) {
-    let _ = native.destroy_texture(t.f, t.p)
 }
 
 pub opaque resource type Pipeline {
-    f: Foreign[Gfx],
-    p: foreign.Ptr[PipelineHandle],
+    owner_id: u64,
     id: u32
-} drop(pso) {
-    let _ = native.destroy_pipeline(pso.f, pso.p)
 }
 
 pub fn error_for_code(code: i32) -> GfxError {
@@ -446,12 +463,24 @@ pub fn error_for_code(code: i32) -> GfxError {
     }
 }
 
-fn status(rc: i32) -> Result[(), GfxError] {
-    if rc == STATUS_OK {
-        Ok(())
-    } else {
-        Error(error_for_code(rc))
+fn map_failure(f: vulkan.Failure) -> GfxError {
+    match f {
+        vulkan.Invalid => error_for_code(ERR_INVALID_ARG),
+        vulkan.Unsupported => error_for_code(ERR_UNSUPPORTED),
+        vulkan.Busy => error_for_code(STATUS_BUSY),
+        vulkan.Recreate => error_for_code(STATUS_RECREATE),
+        vulkan.EventOverflow => error_for_code(ERR_OOM),
+        vulkan.Unavailable(name) => GfxError(code: ERR_UNSUPPORTED, message: clone(name)),
+        vulkan.Native(name, code) => GfxError(code: int.truncate(code), message: clone(name)),
     }
+}
+
+fn invalid() -> GfxError {
+    error_for_code(ERR_INVALID_ARG)
+}
+
+fn unsupported() -> GfxError {
+    error_for_code(ERR_UNSUPPORTED)
 }
 
 pub fn encode_texture_desc(desc: TextureDesc) -> Bytes {
@@ -481,7 +510,7 @@ pub fn encode_graphics_pipeline_desc(desc: GraphicsPipelineDesc) -> Bytes {
 
 pub fn decode_surface_info(raw: Bytes) -> Result[SurfaceInfo, GfxError] {
     if list.len(raw) < 24 {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
     Ok(SurfaceInfo(
         pixel_w: list.word_le(raw, 0),
@@ -495,7 +524,7 @@ pub fn decode_surface_info(raw: Bytes) -> Result[SurfaceInfo, GfxError] {
 
 pub fn decode_frame_timing(raw: Bytes) -> Result[FrameTiming, GfxError] {
     if list.len(raw) < 56 {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
     Ok(FrameTiming(
         frame_id: list.word_le(raw, 0),
@@ -510,7 +539,7 @@ pub fn decode_frame_timing(raw: Bytes) -> Result[FrameTiming, GfxError] {
 
 pub fn decode_raw_mouse(raw: Bytes) -> Result[RawMouse, GfxError] {
     if list.len(raw) < 48 {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
     Ok(RawMouse(
         dx_fp16: list.word_le(raw, 0),
@@ -524,7 +553,7 @@ pub fn decode_raw_mouse(raw: Bytes) -> Result[RawMouse, GfxError] {
 
 pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] {
     if off > list.len(raw) || list.len(raw) - off < 16 {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
     Ok(InputEvent(
         kind: list.word_le(raw, off),
@@ -535,9 +564,26 @@ pub fn decode_input_event(raw: Bytes, off: u64) -> Result[InputEvent, GfxError] 
     ))
 }
 
-/// Reports whether the native graphics interface runs on the process's initial OS thread.
+pub fn decode_input_event_timed(raw: Bytes, off: u64) -> Result[TimedInputEvent, GfxError] {
+    if off > list.len(raw) || list.len(raw) - off < TIMED_INPUT_EVENT_BYTES {
+        return Error(invalid())
+    }
+    Ok(TimedInputEvent(
+        event: decode_input_event(raw, off)?,
+        recv_mono_ns: list.word_le(raw, off + INPUT_RECV_MONO_NS_OFFSET),
+    ))
+}
+
 pub fn is_initial_thread(f: Foreign[Gfx]) -> bool waits {
-    native.is_initial_thread(f) != 0
+    // System providers pin all gfx operations to Initial. Opening a session is
+    // the checked operation, so a successful call is the source of truth.
+    match native.vk_open(f) {
+        None => false,
+        Some(s) => {
+            native.vk_close(f, take s)
+            true
+        },
+    }
 }
 
 pub fn create(
@@ -546,256 +592,141 @@ pub fn create(
     height: u32,
     flags: u32,
     title: String,
-    pso_cache: Bytes,
+    _pso_cache: Bytes,
 ) -> Result[Context, GfxError] waits {
-    let title_bytes = string.as_bytes(title)
-    let surface_words: List[u32] = [0, 0, 0, 0, 0, 0]
-    let mouse_words: List[i64] = [0, 0, 0, 0, 0, 0]
-    let timing_words: List[u64] = [0, 0, 0, 0, 0, 0, 0]
-    match native.create(f, width, height, flags, title_bytes, pso_cache) {
-        None => {
-            let mut err_buf: Bytes = list.with_capacity(256)
-            list.fill(mut err_buf, 256, 0)
-            let n = native.last_create_error(f, mut err_buf)
-            if n > 0 {
-                let count: u64 = int.narrow(n)
-                list.truncate(mut err_buf, count)
-                match string.from_utf8(take err_buf) {
-                    Ok(take msg) => Error(GfxError(code: ERR_UNSUPPORTED, message: take msg)),
-                    Error(_) => Error(error_for_code(ERR_UNSUPPORTED)),
+    if width == 0 || height == 0 {
+        return Error(invalid())
+    }
+    let os = match vulkan.open_service(f) {
+        Ok(take service) => take service,
+        Error(e) => return Error(map_failure(e)),
+    }
+    if flags & FLAG_HEADLESS != 0 {
+        match vulkan.create(os, width, height, 0, 0) {
+            Ok(take gpu) => {
+                let owner_id = vulkan.owner_id(gpu)
+                match Context(
+                    grant: f,
+                    os: os,
+                    gpu: take gpu,
+                    window: vulkan.empty_window(width, height),
+                    has_window: false,
+                    width: width,
+                    height: height,
+                    owner_id: owner_id,
+                    upload_frame: None,
+                ) {
+                    Ok(take ctx) => Ok(take ctx),
+                    Error(_) => Error(error_for_code(ERR_OOM)),
                 }
-            } else {
-                Error(error_for_code(ERR_UNSUPPORTED))
-            }
-        },
-        Some(
-            p,
-        ) => match Context(
-            f: f,
-            p: p,
-            identity: unique.new(),
-            upload_frame: None,
-            surface_words: take surface_words,
-            mouse_words: take mouse_words,
-            timing_words: take timing_words,
-        ) {
-            Ok(take ctx) => Ok(take ctx),
-            Error((_, (grant, handle, _, _, _, _, _))) => {
-                let _ = native.destroy(grant, handle)
-                Error(error_for_code(ERR_OOM))
             },
-        },
+            Error(e) => Error(map_failure(e)),
+        }
+    } else {
+        let window = match vulkan.open_window(os, width, height, title) {
+            Ok(take w) => take w,
+            Error(e) => return Error(map_failure(e)),
+        }
+        match vulkan.create_windowed(os, window) {
+            Ok(take gpu) => {
+                let owner_id = vulkan.owner_id(gpu)
+                match Context(
+                    grant: f,
+                    os: os,
+                    gpu: take gpu,
+                    window: window,
+                    has_window: true,
+                    width: width,
+                    height: height,
+                    owner_id: owner_id,
+                    upload_frame: None,
+                ) {
+                    Ok(take ctx) => Ok(take ctx),
+                    Error(_) => Error(error_for_code(ERR_OOM)),
+                }
+            },
+            Error(e) => {
+                vulkan.close_window(os, take window)
+                Error(map_failure(e))
+            },
+        }
     }
 }
 
-/// Counts queued presents and Vulkan out-of-date rejections since context creation.
-/// A queued image may still be dropped before display.
 pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
-    let mut counts: List[u64] = [0, 0]
-    status(native.present_counts(ctx.f, ctx.p, mut counts))?
-    Ok(PresentCounts(queued: counts[0], rejected: counts[1]))
+    let (queued, rejected) = vulkan.present_counts(ctx.gpu)
+    Ok(PresentCounts(queued: queued, rejected: rejected))
 }
 
-/// Read independent, non-resetting counters from the live context. Returns `ERR_UNSUPPORTED`
-/// if the backend or Vulkan configuration has no active validation messenger.
-pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] waits {
-    let mut counts: List[u64] = [0, 0, 0, 0]
-    status(native.validation_counts(ctx.f, ctx.p, mut counts))?
-    Ok(ValidationCounts(
-        errors: counts[0],
-        warnings: counts[1],
-        info: counts[2],
-        info_enabled: counts[3] != 0,
-    ))
+pub fn validation_counts(_ctx: Context) -> Result[ValidationCounts, GfxError] waits {
+    Error(unsupported())
 }
 
-pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] waits {
-    status(native.set_present_mode(ctx.f, ctx.p, mode))
+pub fn set_present_mode(_ctx: Context, _mode: u32) -> Result[(), GfxError] waits {
+    Error(unsupported())
 }
 
-/// Lists the displays. On Wayland `primary` is false for every display and `current` marks
-/// each output the window has entered.
-pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
-    let words = read_records(mut ctx, None, DISPLAY_WORDS)?
-    let mut out: List[DisplayInfo] = list.with_capacity(list.len(words) / DISPLAY_WORDS)
-    let mut at: u64 = 0
-    while at < list.len(words) {
-        list.push(
-            mut out,
-            DisplayInfo(
-                id: words[at + DISPLAY_ID],
-                x: int.truncate(words[at + DISPLAY_X]),
-                y: int.truncate(words[at + DISPLAY_Y]),
-                logical_w: words[at + DISPLAY_LOGICAL_W],
-                logical_h: words[at + DISPLAY_LOGICAL_H],
-                pixel_w: words[at + DISPLAY_PIXEL_W],
-                pixel_h: words[at + DISPLAY_PIXEL_H],
-                scale_x120: words[at + DISPLAY_SCALE_X120],
-                refresh_mhz: words[at + DISPLAY_REFRESH_MHZ],
-                primary: words[at + DISPLAY_PRIMARY] != 0,
-                current: words[at + DISPLAY_CURRENT] != 0,
-            ),
-        )
-        at = at + DISPLAY_WORDS
-    }
-    Ok(out)
+pub fn displays(_ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
+    Error(unsupported())
 }
 
-/// Lists the modes of `display_id`, the native mode first and then largest first, with no
-/// repeats. Wayland lists only the current mode.
-pub fn display_modes(
-    mut ctx: Context,
-    display_id: u32,
-) -> Result[List[DisplayMode], GfxError] waits {
-    let words = read_records(mut ctx, Some(display_id), MODE_WORDS)?
-    let mut out: List[DisplayMode] = list.with_capacity(list.len(words) / MODE_WORDS)
-    let mut at: u64 = 0
-    while at < list.len(words) {
-        list.push(
-            mut out,
-            DisplayMode(
-                pixel_w: words[at + MODE_PIXEL_W],
-                pixel_h: words[at + MODE_PIXEL_H],
-                refresh_mhz: words[at + MODE_REFRESH_MHZ],
-            ),
-        )
-        at = at + MODE_WORDS
-    }
-    Ok(out)
+pub fn display_modes(_ctx: Context, _display_id: u32) -> Result[List[DisplayMode], GfxError] waits {
+    Error(unsupported())
 }
 
-// Calls get_displays, or get_display_modes for `modes_of`, growing the word list until every
-// record fits, and returns exactly the written records. Room for four records comes first, so
-// the headless backend's five modes take the growing path.
-fn read_records(
-    mut ctx: Context,
-    modes_of: Option[u32],
-    record_words: u64,
-) -> Result[List[u32], GfxError] waits {
-    let mut words: List[u32] = list.new()
-    let mut need = 4 * record_words
-    while list.len(words) < need {
-        list.clear(mut words)
-        list.fill(mut words, need, 0)
-        let rc = match modes_of {
-            None => native.get_displays(ctx.f, ctx.p, mut words),
-            Some(id) => native.get_display_modes(ctx.f, ctx.p, id, mut words),
-        }
-        if rc < 0 {
-            return Error(error_for_code(rc))
-        }
-        let count: u64 = int.narrow(rc)
-        need = count * record_words
-    }
-    list.truncate(mut words, need)
-    Ok(words)
-}
-
-/// Places the window on `display_id`, an id from `displays`. `Windowed` takes a logical size,
-/// `Borderless` covers the display, and `Exclusive` switches the display to a mode that
-/// `display_modes` lists. The new surface size arrives as an `EVENT_RESIZE` input event; on
-/// error the window is left as it was. An unknown display id, a zero windowed size or an
-/// unlisted mode is `ERR_INVALID_ARG`. Wayland cannot position a window, so a `Windowed` window
-/// stays where the compositor puts it, and it refuses `Exclusive` with `ERR_UNSUPPORTED`.
 pub fn place_window(
     mut ctx: Context,
-    display_id: u32,
+    _display_id: u32,
     placement: WindowPlacement,
 ) -> Result[(), GfxError] waits {
-    let rc = match placement {
-        Windowed(
-            w,
-            h,
-        ) => native.set_window_placement(ctx.f, ctx.p, PLACE_WINDOWED, display_id, w, h, 0),
-        Borderless => native.set_window_placement(
-            ctx.f,
-            ctx.p,
-            PLACE_BORDERLESS,
-            display_id,
-            0,
-            0,
-            0,
-        ),
-        Exclusive(
-            mode,
-        ) => native.set_window_placement(
-            ctx.f,
-            ctx.p,
-            PLACE_EXCLUSIVE,
-            display_id,
-            mode.pixel_w,
-            mode.pixel_h,
-            mode.refresh_mhz,
-        ),
+    match placement {
+        Windowed(w, h) => match vulkan.resize(ctx.os, mut ctx.gpu, w, h, PRESENT_FIFO_VSYNC) {
+            Ok(()) => {
+                ctx.width = w;
+                ctx.height = h;
+                Ok(())
+            },
+            Error(e) => Error(map_failure(e)),
+        },
+        Borderless | Exclusive(_) => Error(unsupported()),
     }
-    status(rc)
 }
 
-/// Puts `text` on the system clipboard. On Wayland the window must have keyboard focus and
-/// have seen an input event, or the result is `ERR_NO_FOCUS`; the window then serves the text
-/// to other programs from `poll_input` until another program takes the clipboard. A headless
-/// context uses one clipboard per process.
-pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError] waits {
-    status(native.set_clipboard_text(ctx.f, ctx.p, string.as_bytes(text)))
+pub fn set_clipboard_text(_ctx: Context, _text: String) -> Result[(), GfxError] waits {
+    Error(unsupported())
 }
 
-/// Reads the clipboard's text into `out`, replacing its contents, and returns true; returns
-/// false, with `out` empty, when the clipboard holds no text or text that is not UTF-8. On
-/// Wayland the window sees the clipboard only while it has keyboard focus, and `ERR_TIMEOUT`
-/// means the owning program did not answer.
-pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxError] waits {
-    let mut len_words: List[u64] = [0]
-    let mut room = list.capacity(out)
-    loop {
-        list.clear(mut out)
-        list.fill(mut out, room, 0)
-        let rc = native.get_clipboard_text(ctx.f, ctx.p, mut out, mut len_words)
-        if rc < 0 {
-            list.clear(mut out)
-            return Error(error_for_code(rc))
-        }
-        if rc == STATUS_NO_TEXT {
-            list.clear(mut out)
-            return Ok(false)
-        }
-        // The text may change between calls, so a longer text read on the second call
-        // takes another turn.
-        if len_words[0] <= room {
-            list.truncate(mut out, len_words[0])
-            match string.validate_utf8(out) {
-                Ok(()) => return Ok(true),
-                Error(_) => {
-                    list.clear(mut out)
-                    return Ok(false)
-                },
-            }
-        }
-        room = len_words[0]
-    }
+pub fn get_clipboard_text(_ctx: Context, mut out: Bytes) -> Result[bool, GfxError] waits {
+    list.clear(mut out)
+    Error(unsupported())
 }
 
 pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {
-    let flag: u32 = if locked {
-        1
-    } else {
-        0
+    if !ctx.has_window {
+        return Error(unsupported())
     }
-    status(native.set_cursor_locked(ctx.f, ctx.p, flag))
+    match vulkan.set_cursor_locked(ctx.os, mut ctx.window, locked, 0) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(map_failure(e)),
+    }
 }
 
-pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
-    status(native.get_surface_info(ctx.f, ctx.p, mut ctx.surface_words))?
+pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] {
     Ok(SurfaceInfo(
-        pixel_w: ctx.surface_words[0],
-        pixel_h: ctx.surface_words[1],
-        scale_x120: ctx.surface_words[2],
-        refresh_mhz: ctx.surface_words[3],
-        backend_id: ctx.surface_words[4],
-        caps_bits: ctx.surface_words[5],
+        pixel_w: ctx.width,
+        pixel_h: ctx.height,
+        scale_x120: 120,
+        refresh_mhz: 0,
+        backend_id: BACKEND_VULKAN,
+        caps_bits: if ctx.has_window {
+            CAP_MSAA_4X
+        } else {
+            CAP_MSAA_4X | CAP_HEADLESS
+        },
     ))
 }
 
-fn raw_mouse_from_words(raw: List[i64]) -> RawMouse {
+fn mouse(raw: List[i64]) -> RawMouse {
     RawMouse(
         dx_fp16: raw[0],
         dy_fp16: raw[1],
@@ -806,32 +737,44 @@ fn raw_mouse_from_words(raw: List[i64]) -> RawMouse {
     )
 }
 
-// Writes event_count packed 16-byte events to the initialized bytes of events_out.
 pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] waits {
-    let count = native.poll_input(ctx.f, ctx.p, mut events_out, mut ctx.mouse_words)
-    if count < 0 {
-        return Error(error_for_code(count))
+    if !ctx.has_window {
+        return Ok(InputPoll(event_count: 0, mouse: mouse([0, 0, 0, 0, 0, 0])))
     }
-    Ok(InputPoll(event_count: int.narrow(count), mouse: raw_mouse_from_words(ctx.mouse_words)))
+    match vulkan.pump(ctx.os, mut ctx.window) {
+        Ok(()) => {
+            let (count, raw) = vulkan.poll_input(mut ctx.window, mut events_out)
+            Ok(InputPoll(event_count: count, mouse: mouse(raw)))
+        },
+        Error(e) => Error(map_failure(e)),
+    }
 }
 
-/// Pumps the window and drains ordered pointer samples. The caller supplies
-/// initialized storage for whole 48-byte records and three metadata words.
 pub fn poll_pointer_samples(
     mut ctx: Context,
     mut samples: Bytes,
     mut meta: List[u64],
 ) -> Result[PointerPoll, GfxError] waits {
-    let count = native.poll_pointer_samples(ctx.f, ctx.p, mut samples, mut meta)
-    if count < 0 {
-        return Error(error_for_code(count))
+    if !ctx.has_window {
+        return Ok(PointerPoll(count: 0, dropped_total: 0, epoch: 0, flags: 0))
     }
-    Ok(PointerPoll(
-        count: int.narrow(count),
-        dropped_total: meta[0],
-        epoch: meta[1],
-        flags: int.truncate(meta[2]),
-    ))
+    match vulkan.pump(ctx.os, mut ctx.window) {
+        Ok(()) => {
+            let (
+                count,
+                dropped,
+                epoch,
+                flags,
+            ) = vulkan.poll_pointer_samples(mut ctx.window, mut samples)
+            if list.len(meta) >= 3 {
+                meta[0] = dropped;
+                meta[1] = epoch;
+                meta[2] = int.widen(flags)
+            }
+            Ok(PointerPoll(count: count, dropped_total: dropped, epoch: epoch, flags: flags))
+        },
+        Error(e) => Error(map_failure(e)),
+    }
 }
 
 pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] noalloc {
@@ -851,7 +794,22 @@ pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] 
     ))
 }
 
-/// The origin of a sample's timestamp when the backend identifies it.
+pub fn read_pointer_sample_timed(samples: Bytes, index: u64) -> Option[TimedPointerSample] noalloc {
+    if index >= list.len(samples) / TIMED_POINTER_SAMPLE_BYTES {
+        return None
+    }
+    let at = index * TIMED_POINTER_SAMPLE_BYTES
+    match read_pointer_sample(samples, index) {
+        None => None,
+        Some(
+            sample,
+        ) => Some(TimedPointerSample(
+            sample: sample,
+            recv_mono_ns: list.word_le(samples, at + POINTER_RECV_MONO_NS_OFFSET),
+        )),
+    }
+}
+
 pub fn pointer_clock(sample: PointerSample) -> PointerClock noalloc {
     let clock = sample.flags & POINTER_CLOCK_MASK
     if clock == POINTER_CLOCK_WAYLAND_RELATIVE {
@@ -865,86 +823,65 @@ pub fn pointer_clock(sample: PointerSample) -> PointerClock noalloc {
     }
 }
 
-pub fn drain_raw_mouse(mut ctx: Context) -> Result[RawMouse, GfxError] waits {
-    status(native.drain_raw_mouse(ctx.f, ctx.p, mut ctx.mouse_words))?
-    Ok(raw_mouse_from_words(ctx.mouse_words))
-}
-
-pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError] waits {
-    status(native.load_shader_library(ctx.f, ctx.p, blob))
-}
-
-fn wrap_pipeline(
-    f: Foreign[Gfx],
-    handle: Option[foreign.Ptr[PipelineHandle]],
-) -> Result[Pipeline, GfxError] waits {
-    match handle {
-        None => Error(error_for_code(ERR_INVALID_ARG)),
-        Some(p) => {
-            let id = native.pipeline_id(f, p)
-            match Pipeline(f: f, p: p, id: id) {
-                Ok(take pipeline) => Ok(take pipeline),
-                Error((_, (grant, raw, _))) => {
-                    let _ = native.destroy_pipeline(grant, raw)
-                    Error(error_for_code(ERR_OOM))
-                },
-            }
-        },
+pub fn drain_raw_mouse(mut ctx: Context) -> Result[RawMouse, GfxError] {
+    if !ctx.has_window {
+        return Ok(mouse([0, 0, 0, 0, 0, 0]))
     }
+    Ok(mouse(vulkan.drain_raw_mouse(mut ctx.window)))
 }
 
-// shader_or_entry is SPIR-V on Vulkan and a UTF-8 library entry name on Metal.
+pub fn load_shader_library(_ctx: Context, _blob: Bytes) -> Result[(), GfxError] waits {
+    Error(unsupported())
+}
+
 pub fn create_compute_pipeline(
     mut ctx: Context,
     shader_or_entry: Bytes,
     spec_u32: List[u32],
     push_const_bytes: u32,
 ) -> Result[Pipeline, GfxError] waits {
-    let handle = native.create_compute_pipeline(
-        ctx.f,
-        ctx.p,
+    match vulkan.create_compute_pipeline(
+        ctx.os,
+        mut ctx.gpu,
         shader_or_entry,
         spec_u32,
         push_const_bytes,
-    )
-    wrap_pipeline(ctx.f, handle)
+    ) {
+        Ok(id) => match Pipeline(owner_id: ctx.owner_id, id: id) {
+            Ok(take p) => Ok(take p),
+            Error(_) => Error(error_for_code(ERR_OOM)),
+        },
+        Error(e) => Error(map_failure(e)),
+    }
 }
 
-// Stage inputs are SPIR-V on Vulkan and UTF-8 library entry names on Metal.
 pub fn create_graphics_pipeline(
     mut ctx: Context,
     vs_blob: Bytes,
     fs_blob: Bytes,
     desc: GraphicsPipelineDesc,
 ) -> Result[Pipeline, GfxError] waits {
-    let words: List[
-        u32,
-    ] = [
-        desc.slot_id,
-        desc.color_format,
-        desc.depth_format,
-        desc.sample_count,
-        desc.flags,
-        desc.push_const_bytes,
-        desc.vs_entry_len,
-        desc.fs_entry_len,
-    ]
-    let handle = native.create_graphics_pipeline(ctx.f, ctx.p, vs_blob, fs_blob, words)
-    wrap_pipeline(ctx.f, handle)
+    match vulkan.create_graphics_pipeline(
+        ctx.os,
+        mut ctx.gpu,
+        vs_blob,
+        fs_blob,
+        encode_graphics_pipeline_desc(desc),
+    ) {
+        Ok(id) => match Pipeline(owner_id: ctx.owner_id, id: id) {
+            Ok(take p) => Ok(take p),
+            Error(_) => Error(error_for_code(ERR_OOM)),
+        },
+        Error(e) => Error(map_failure(e)),
+    }
 }
 
 pub fn pipeline_id(pipeline: Pipeline) -> u32 {
     pipeline.id
 }
 
-// Returns bytes written, or the required size when out is too short.
-pub fn save_pso_cache(mut ctx: Context, mut out: Bytes) -> Result[u64, GfxError] waits {
-    let size = native.save_pso_cache(ctx.f, ctx.p, mut out)
-    if size < 0 {
-        Error(error_for_code(int.narrow(size)))
-    } else {
-        Ok(int.narrow(size))
-    }
+pub fn save_pso_cache(_ctx: Context, _out: Bytes) -> Result[u64, GfxError] waits {
+    Error(unsupported())
 }
 
 pub fn buffer_id(b: Buffer) -> u32 {
@@ -960,28 +897,22 @@ pub fn create_buffer(
     size_bytes: u64,
     usage_flags: u32,
 ) -> Result[Buffer, GfxError] waits {
-    match native.create_buffer(ctx.f, ctx.p, size_bytes, usage_flags) {
-        None => Error(error_for_code(ERR_OOM)),
-        Some(p) => {
-            let bid = native.buffer_bindless_id(ctx.f, ctx.p, p)
-            wrap_buffer(ctx, p, size_bytes, bid, 0)
+    match vulkan.create_buffer(ctx.os, mut ctx.gpu, size_bytes, usage_flags) {
+        Ok(
+            id,
+        ) => match Buffer(
+            owner_id: ctx.owner_id,
+            id: id,
+            size_bytes: size_bytes,
+            scatter_token: 0,
+            usage: usage_flags,
+            bindless_id: id,
+            alive: cell.new(true),
+        ) {
+            Ok(take b) => Ok(take b),
+            Error(_) => Error(error_for_code(ERR_OOM)),
         },
-    }
-}
-
-fn wrap_buffer(
-    ctx: Context,
-    p: foreign.Ptr[BufferHandle],
-    size_bytes: u64,
-    bindless_id: u32,
-    scatter_token: u64,
-) -> Result[Buffer, GfxError] waits {
-    match Buffer(f: ctx.f, p: p, owner: ctx.identity, size_bytes, scatter_token, bindless_id) {
-        Ok(take buf) => Ok(take buf),
-        Error((_, (grant, handle, _, _, _, _))) => {
-            let _ = native.destroy_buffer(grant, handle)
-            Error(error_for_code(ERR_OOM))
-        },
+        Error(e) => Error(map_failure(e)),
     }
 }
 
@@ -991,17 +922,15 @@ pub const MAX_SCATTER_SPANS: u64 = 64
 
 const SCATTER_FIELDS: u64 = 6
 
-/// The three byte loans and the word loan passed to upload_scatter, in order.
 pub type ScatterSource = SourceA | SourceB | SourceC | SourceU32
 
 pub opaque type Scatter {
-    owner: Unique,
+    owner_id: u64,
     frame: Option[u64],
     limit: u64,
     spans: List[u64]
 }
 
-/// Create a mapped host-ring destination dedicated to one zero-based in-flight slot.
 pub fn create_scatter_buffer(
     mut ctx: Context,
     size_bytes: u64,
@@ -1009,43 +938,49 @@ pub fn create_scatter_buffer(
     frame_slot: u64,
 ) -> Result[Buffer, GfxError] waits {
     if frame_slot >= FRAME_SLOTS || size_bytes == 0 || usage_flags & USAGE_DEVICE_ONLY != 0 {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
-    let mut identity: List[u64] = [0, 0]
-    match native.create_scatter_buffer(
-        ctx.f,
-        ctx.p,
-        size_bytes,
-        usage_flags,
-        frame_slot,
-        mut identity,
-    ) {
-        None => Error(error_for_code(ERR_OOM)),
-        Some(p) => wrap_buffer(ctx, p, size_bytes, int.narrow(identity[0]), identity[1]),
+    match vulkan.create_buffer(ctx.os, mut ctx.gpu, size_bytes, usage_flags | USAGE_HOST_RING) {
+        Ok(
+            id,
+        ) => match Buffer(
+            owner_id: ctx.owner_id,
+            id: id,
+            size_bytes: size_bytes,
+            scatter_token: frame_slot + 1,
+            usage: usage_flags | USAGE_HOST_RING,
+            bindless_id: id,
+            alive: cell.new(true),
+        ) {
+            Ok(take b) => Ok(take b),
+            Error(_) => Error(error_for_code(ERR_OOM)),
+        },
+        Error(e) => Error(map_failure(e)),
     }
 }
 
-/// Allocate only descriptors. No payload storage or GPU commands are needed.
 pub fn new_scatter(ctx: Context, capacity: u64) -> Result[Scatter, GfxError] {
     if capacity == 0 || capacity > MAX_SCATTER_SPANS {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
-    let limit = capacity * SCATTER_FIELDS
-    Ok(Scatter(owner: ctx.identity, frame: None, limit, spans: list.with_capacity(limit)))
+    Ok(Scatter(
+        owner_id: ctx.owner_id,
+        frame: None,
+        limit: capacity * SCATTER_FIELDS,
+        spans: list.with_capacity(capacity * SCATTER_FIELDS),
+    ))
 }
 
-/// Start or discard and restart a scatter on the current Ready frame, before frame_encode.
 pub fn begin_scatter(ctx: Context, mut scatter: Scatter) -> Result[(), GfxError] {
     scatter.frame = None
-    if ctx.identity != scatter.owner || ctx.upload_frame == None {
-        return Error(error_for_code(ERR_INVALID_ARG))
+    if ctx.upload_frame == None || ctx.owner_id != scatter.owner_id {
+        return Error(invalid())
     }
     list.clear(mut scatter.spans)
     scatter.frame = ctx.upload_frame
     Ok(())
 }
 
-/// Destination offsets are bytes. First and count are source elements (words for SourceU32).
 pub fn scatter_span(
     mut scatter: Scatter,
     dst: Buffer,
@@ -1054,12 +989,16 @@ pub fn scatter_span(
     first: u64,
     count: u64,
 ) -> Result[(), GfxError] {
-    if scatter.frame == None
-        || dst.owner != scatter.owner
+    let Some(frame) = scatter.frame else {
+        return Error(invalid())
+    }
+    if dst.owner_id != scatter.owner_id
         || dst.scatter_token == 0
-        || dst_off > dst.size_bytes {
+        || dst.scatter_token != (frame % FRAME_SLOTS) + 1
+        || dst_off > dst.size_bytes
+        || count > dst.size_bytes - dst_off {
         scatter.frame = None
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
     if count == 0 {
         return Ok(())
@@ -1072,9 +1011,9 @@ pub fn scatter_span(
         SourceA => 0,
         SourceB => 1,
         SourceC => 2,
-        SourceU32 => 3,
+        SourceU32 => 3
     }
-    list.push(mut scatter.spans, int.widen(dst.bindless_id))
+    list.push(mut scatter.spans, int.widen(dst.id))
     list.push(mut scatter.spans, dst.scatter_token)
     list.push(mut scatter.spans, dst_off)
     list.push(mut scatter.spans, index)
@@ -1083,7 +1022,38 @@ pub fn scatter_span(
     Ok(())
 }
 
-/// Consume the descriptors. The native call validates every range and live slot before copying.
+fn source_bytes(
+    source: u64,
+    first: u64,
+    count: u64,
+    a: Bytes,
+    b: Bytes,
+    c: Bytes,
+    words: List[u32],
+) -> Result[Bytes, GfxError] {
+    if source == 3 {
+        if first > list.len(words) || count > list.len(words) - first {
+            return Error(invalid())
+        }
+        let mut out: Bytes = list.with_capacity(count * 4)
+        for i in first .. first + count {
+            list.put_word_le(mut out, words[i])
+        }
+        return Ok(take out)
+    }
+    let data = if source == 0 {
+        a
+    } else if source == 1 {
+        b
+    } else {
+        c
+    }
+    if first > list.len(data) || count > list.len(data) - first {
+        return Error(invalid())
+    }
+    Ok(clone(list.slice(data, first, first + count)))
+}
+
 pub fn upload_scatter(
     mut ctx: Context,
     mut scatter: Scatter,
@@ -1093,54 +1063,52 @@ pub fn upload_scatter(
     words: List[u32],
 ) -> Result[(), GfxError] waits {
     let Some(frame) = scatter.frame else {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
     scatter.frame = None
-    if ctx.identity != scatter.owner || ctx.upload_frame != Some(frame) {
-        return Error(error_for_code(ERR_INVALID_ARG))
+    if ctx.owner_id != scatter.owner_id || ctx.upload_frame != Some(frame) {
+        return Error(invalid())
     }
-    if list.is_empty(scatter.spans) {
-        return Ok(())
+    let mut at = 0u64
+    while at < list.len(scatter.spans) {
+        let token = scatter.spans[at + 1]
+        if token != (frame % FRAME_SLOTS) + 1 {
+            return Error(invalid())
+        }
+        let id: u32 = int.narrow(scatter.spans[at])
+        let dst_off = scatter.spans[at + 2]
+        let source = scatter.spans[at + 3]
+        let first = scatter.spans[at + 4]
+        let count = scatter.spans[at + 5]
+        let data = source_bytes(source, first, count, a, b, c, words)?
+        match vulkan.upload_u8(ctx.os, mut ctx.gpu, id, dst_off, data) {
+            Ok(()) => (),
+            Error(e) => return Error(map_failure(e)),
+        }
+        at += SCATTER_FIELDS
     }
-    status(native.upload_scatter(ctx.f, ctx.p, frame, scatter.spans, a, b, c, words))
+    Ok(())
 }
 
 pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] waits {
-    let mut raw_desc: List[u32] = list.with_capacity(7)
-    list.push(mut raw_desc, desc.width)
-    list.push(mut raw_desc, desc.height)
-    list.push(mut raw_desc, desc.mips)
-    list.push(mut raw_desc, desc.layers)
-    list.push(mut raw_desc, desc.format)
-    list.push(mut raw_desc, desc.usage)
-    list.push(mut raw_desc, desc.sample_count)
-    match native.create_texture(ctx.f, ctx.p, raw_desc) {
-        None => Error(error_for_code(ERR_OOM)),
-        Some(p) => {
-            let tid = native.texture_bindless_id(ctx.f, ctx.p, p, 0)
-            match Texture(f: ctx.f, p: p, bindless_id: tid) {
-                Ok(take tex) => Ok(take tex),
-                Error((_, (grant, handle, _))) => {
-                    let _ = native.destroy_texture(grant, handle)
-                    Error(error_for_code(ERR_OOM))
-                },
-            }
+    match vulkan.create_texture(ctx.os, mut ctx.gpu, encode_texture_desc(desc)) {
+        Ok(id) => match Texture(owner_id: ctx.owner_id, id: id, bindless_id: id) {
+            Ok(take t) => Ok(take t),
+            Error(_) => Error(error_for_code(ERR_OOM)),
         },
+        Error(e) => Error(map_failure(e)),
     }
 }
 
-type UploadState = Closed | Packing(u64) | Uploaded(u64)
-
 pub opaque type UploadBatch {
     staging: Buffer,
+    owner_id: u64,
     slot_bytes: u64,
-    copy_bytes: u64,
+    max_writes: u64,
     payload: Bytes,
-    prefix: cmd.Encoder,
-    state: UploadState
+    state: Option[u64]
 }
 
-/// One reusable CPU pack and two GPU slots, matching the native frames in flight.
 pub fn create_upload_batch(
     mut ctx: Context,
     max_bytes: u64,
@@ -1150,144 +1118,78 @@ pub fn create_upload_batch(
         || max_bytes > int.U64_MAX / 2
         || max_writes == 0
         || max_writes > (int.U64_MAX - cmd.BARRIER_BYTES) / cmd.COPY_BUFFER_BYTES {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
-    let copy_bytes = max_writes * cmd.COPY_BUFFER_BYTES
-    let mut payload: Bytes = list.new()
-    let mut packets: Bytes = list.new()
-    if let Error(_) = list.try_reserve(mut payload, max_bytes) {
-        return Error(error_for_code(ERR_OOM))
-    }
-    if let Error(_) = list.try_reserve(mut packets, copy_bytes + cmd.BARRIER_BYTES) {
-        return Error(error_for_code(ERR_OOM))
-    }
-    let take staging = create_buffer(mut ctx, max_bytes * 2, USAGE_HOST_RING)?
+    let staging = create_buffer(mut ctx, max_bytes, USAGE_HOST_RING)?
     Ok(UploadBatch(
         staging: take staging,
+        owner_id: ctx.owner_id,
         slot_bytes: max_bytes,
-        copy_bytes,
-        payload: take payload,
-        prefix: cmd.Encoder(buf: take packets),
-        state: Closed,
+        max_writes: max_writes,
+        payload: list.new(),
+        state: None,
     ))
 }
 
-/// Start or restart packing after Ready. A published slot cannot be reused this frame.
 pub fn begin_uploads(ctx: Context, mut batch: UploadBatch) -> Result[(), GfxError] {
     let Some(frame) = ctx.upload_frame else {
-        return Error(error_for_code(ERR_INVALID_ARG))
+        return Error(invalid())
     }
-    if ctx.identity != batch.staging.owner {
-        return Error(error_for_code(ERR_INVALID_ARG))
-    }
-    if let Uploaded(last) = batch.state {
-        if last == frame {
-            return Error(error_for_code(ERR_INVALID_ARG))
-        }
+    if ctx.owner_id != batch.owner_id || batch.state == Some(frame) {
+        return Error(invalid())
     }
     list.clear(mut batch.payload)
-    cmd.reset(mut batch.prefix)
-    batch.state = Packing(frame)
+    batch.state = Some(frame)
     Ok(())
 }
 
-fn slot_offset(batch: UploadBatch, frame: u64) -> u64 {
-    ((frame ^ 1u64) & 1u64) * batch.slot_bytes
-}
-
-fn prepare_write(
-    mut batch: UploadBatch,
-    dst: Buffer,
-    dst_off: u64,
-    count: u64,
-    width: u64,
-) -> Result[(), GfxError] {
-    let Packing(frame) = batch.state else {
-        return Error(error_for_code(ERR_INVALID_ARG))
-    }
-    if dst.owner != batch.staging.owner
-        || dst.bindless_id == batch.staging.bindless_id
-        || dst_off > dst.size_bytes
-        || count > (dst.size_bytes - dst_off) / width {
-        batch.state = Closed
-        return Error(error_for_code(ERR_INVALID_ARG))
-    }
-    if count == 0 {
-        return Ok(())
-    }
-    let used = list.len(batch.payload)
-    let size = count * width
-    if size > batch.slot_bytes - used || cmd.byte_len(batch.prefix) == batch.copy_bytes {
-        batch.state = Closed
-        return Error(error_for_code(ERR_OOM))
-    }
-    let src_off = slot_offset(batch, frame) + used
-    cmd.copy_buffer(
-        mut batch.prefix,
-        batch.staging.bindless_id,
-        dst.bindless_id,
-        src_off,
-        dst_off,
-        size,
-    )
-    Ok(())
-}
-
-/// Snapshot a byte slice. An invalid write cancels the entire pending batch.
 pub fn batch_u8(
     mut batch: UploadBatch,
     dst: Buffer,
     dst_off: u64,
     src: Bytes,
 ) -> Result[(), GfxError] {
-    prepare_write(mut batch, dst, dst_off, list.len(src), 1)?
+    let Some(_) = batch.state else {
+        return Error(invalid())
+    }
+    if dst.owner_id != batch.owner_id
+        || dst_off > dst.size_bytes
+        || list.len(src) > dst.size_bytes - dst_off
+        || list.len(batch.payload) + list.len(src) > batch.slot_bytes {
+        return Error(error_for_code(ERR_OOM))
+    }
     list.append(mut batch.payload, src)
     Ok(())
 }
 
-/// Snapshot little-endian words. The destination offset is in bytes.
 pub fn batch_u32(
     mut batch: UploadBatch,
     dst: Buffer,
     dst_off: u64,
     src: List[u32],
 ) -> Result[(), GfxError] {
-    prepare_write(mut batch, dst, dst_off, list.len(src), 4)?
-    for i in 0u64 .. list.len(src) {
-        list.put_word_le(mut batch.payload, src[i])
+    let mut out: Bytes = list.with_capacity(list.len(src) * 4)
+    for value in src {
+        list.put_word_le(mut out, value)
     }
-    Ok(())
+    batch_u8(mut batch, dst, dst_off, out)
 }
 
-/// Upload once and prepend ordered copies and a full barrier to the frame's command stream.
-/// Keep all buffers alive through encode. Submit this stream only in the acquired frame.
 pub fn prepend_uploads(
     mut ctx: Context,
     mut batch: UploadBatch,
     mut commands: Bytes,
 ) -> Result[(), GfxError] waits {
-    let Packing(frame) = batch.state else {
-        return Error(error_for_code(ERR_INVALID_ARG))
+    let Some(frame) = batch.state else {
+        return Error(invalid())
     }
-    if ctx.identity != batch.staging.owner || ctx.upload_frame != Some(frame) {
-        return Error(error_for_code(ERR_INVALID_ARG))
+    if ctx.owner_id != batch.owner_id || ctx.upload_frame != Some(frame) {
+        return Error(invalid())
     }
-    if list.is_empty(batch.payload) {
-        batch.state = Closed
-        return Ok(())
+    if !list.is_empty(batch.payload) {
+        upload_u8(mut ctx, batch.staging, 0, batch.payload)?
     }
-    let size = cmd.byte_len(batch.prefix) + cmd.BARRIER_BYTES
-    let tail = list.len(commands)
-    if size > list.capacity(commands) - tail {
-        return Error(error_for_code(ERR_OOM))
-    }
-    let off = slot_offset(batch, frame)
-    upload_u8(mut ctx, batch.staging, off, batch.payload)?
-    cmd.barrier(mut batch.prefix, cmd.BARRIER_ALL, 0, 0, 0, 0)
-    list.fill(mut commands, size, 0)
-    list.copy_within(mut commands, 0, size, tail)
-    list.copy_from_slice(mut commands, 0, batch.prefix.buf)
-    batch.state = Uploaded(frame)
+    batch.state = None
     Ok(())
 }
 
@@ -1297,7 +1199,15 @@ pub fn upload_u8(
     dst_off: u64,
     src: Bytes,
 ) -> Result[(), GfxError] waits {
-    status(native.upload_u8(ctx.f, ctx.p, buf.p, dst_off, src))
+    if buf.owner_id != ctx.owner_id
+        || dst_off > buf.size_bytes
+        || list.len(src) > buf.size_bytes - dst_off {
+        return Error(invalid())
+    }
+    match vulkan.upload_u8(ctx.os, mut ctx.gpu, buf.id, dst_off, src) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(map_failure(e))
+    }
 }
 
 pub fn upload_u32(
@@ -1306,7 +1216,15 @@ pub fn upload_u32(
     dst_off: u64,
     src: List[u32],
 ) -> Result[(), GfxError] waits {
-    status(native.upload_u32(ctx.f, ctx.p, buf.p, dst_off, src))
+    if buf.owner_id != ctx.owner_id
+        || dst_off > buf.size_bytes
+        || list.len(src) > (buf.size_bytes - dst_off) / 4 {
+        return Error(invalid())
+    }
+    match vulkan.upload_u32(ctx.os, mut ctx.gpu, buf.id, dst_off, src) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(map_failure(e))
+    }
 }
 
 pub fn upload_f32(
@@ -1315,17 +1233,33 @@ pub fn upload_f32(
     dst_off: u64,
     src: List[f32],
 ) -> Result[(), GfxError] waits {
-    status(native.upload_f32(ctx.f, ctx.p, buf.p, dst_off, src))
+    if buf.owner_id != ctx.owner_id
+        || dst_off > buf.size_bytes
+        || list.len(src) > (buf.size_bytes - dst_off) / 4 {
+        return Error(invalid())
+    }
+    match vulkan.upload_f32(ctx.os, mut ctx.gpu, buf.id, dst_off, src) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(map_failure(e))
+    }
 }
 
-// Copies list.len(dst) bytes from a CPU-visible USAGE_READBACK buffer after queued work completes.
 pub fn download_u8(
     mut ctx: Context,
     src: Buffer,
     src_off: u64,
     mut dst: Bytes,
 ) -> Result[(), GfxError] waits {
-    status(native.download_u8(ctx.f, ctx.p, src.p, src_off, mut dst))
+    if src.owner_id != ctx.owner_id
+        || src.usage & USAGE_READBACK == 0
+        || src_off > src.size_bytes
+        || list.len(dst) > src.size_bytes - src_off {
+        return Error(invalid())
+    }
+    match vulkan.download_u8(ctx.os, mut ctx.gpu, src.id, src_off, mut dst) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(map_failure(e))
+    }
 }
 
 pub fn upload_texture_u8(
@@ -1335,69 +1269,91 @@ pub fn upload_texture_u8(
     layer: u32,
     src: Bytes,
 ) -> Result[(), GfxError] waits {
-    status(native.upload_texture_u8(ctx.f, ctx.p, dst.p, mip, layer, src))
+    if dst.owner_id != ctx.owner_id {
+        return Error(invalid())
+    }
+    match vulkan.upload_texture_u8(ctx.os, mut ctx.gpu, dst.id, mip, layer, src) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(map_failure(e))
+    }
 }
 
-pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
-    let rc = native.frame_begin(ctx.f, ctx.p, mut ctx.timing_words)
-    if rc == STATUS_OCCLUDED {
-        return Ok(Occluded)
-    }
-    if rc == STATUS_RESIZED {
-        return Ok(Resized)
-    }
-    status(rc)?
-    ctx.upload_frame = Some(ctx.timing_words[0])
-    Ok(Ready(frame_timing(ctx)))
-}
-
-/// Tries to start a frame without waiting on the pacer, GPU or presenter.
-/// On Busy, the caller can poll input and try again. NeedsRecreate requires
-/// a regular frame_begin to rebuild the swapchain at a suitable boundary.
-pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] waits {
-    let rc = native.try_frame_begin(ctx.f, ctx.p, mut ctx.timing_words)
-    if rc == STATUS_BUSY {
-        return Ok(Busy)
-    }
-    if rc == STATUS_RECREATE {
-        return Ok(NeedsRecreate)
-    }
-    if rc == STATUS_OCCLUDED {
-        return Ok(Started(Occluded))
-    }
-    status(rc)?
-    ctx.upload_frame = Some(ctx.timing_words[0])
-    Ok(Started(Ready(frame_timing(ctx))))
-}
-
-fn frame_timing(ctx: Context) -> FrameTiming {
+fn frame_timing(ctx: Context, frame: u64) -> FrameTiming {
     FrameTiming(
-        frame_id: ctx.timing_words[0],
-        now_ns: ctx.timing_words[1],
-        target_present_ns: ctx.timing_words[2],
-        last_on_glass_ns: ctx.timing_words[3],
-        last_gpu_ns: ctx.timing_words[4],
-        refresh_period_ns: ctx.timing_words[5],
-        flags: ctx.timing_words[6],
+        frame_id: frame,
+        now_ns: 0,
+        target_present_ns: 0,
+        last_on_glass_ns: 0,
+        last_gpu_ns: 0,
+        refresh_period_ns: 0,
+        flags: if ctx.has_window {
+            0
+        } else {
+            int.widen(CAP_HEADLESS)
+        },
     )
 }
 
-pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {
-    status(native.frame_encode(ctx.f, ctx.p, cmd_bytes))?
-    ctx.upload_frame = None
-    Ok(())
+pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
+    match vulkan.frame_begin(ctx.os, mut ctx.gpu, false) {
+        Ok(frame) => {
+            ctx.upload_frame = Some(frame);
+            Ok(Ready(frame_timing(ctx, frame)))
+        },
+        Error(vulkan.Recreate) => Ok(Resized),
+        Error(vulkan.Busy) => Ok(Occluded),
+        Error(e) => Error(map_failure(e)),
+    }
 }
 
-// Pass an empty camera_f32 loan to submit without changing the view uniform.
+pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] waits {
+    match vulkan.frame_begin(ctx.os, mut ctx.gpu, true) {
+        Ok(frame) => {
+            ctx.upload_frame = Some(frame);
+            Ok(Started(Ready(frame_timing(ctx, frame))))
+        },
+        Error(vulkan.Recreate) => Ok(NeedsRecreate),
+        Error(vulkan.Busy) => Ok(Busy),
+        Error(e) => Error(map_failure(e)),
+    }
+}
+
+pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {
+    match vulkan.frame_encode(ctx.os, mut ctx.gpu, cmd_bytes) {
+        Ok(()) => {
+            ctx.upload_frame = None;
+            Ok(())
+        },
+        Error(e) => Error(map_failure(e))
+    }
+}
+
 pub fn frame_latch_and_submit(
     mut ctx: Context,
     camera_ubo: Buffer,
     camera_off: u64,
     camera_f32: List[f32],
 ) -> Result[(), GfxError] waits {
-    status(native.frame_latch_and_submit(ctx.f, ctx.p, camera_ubo.p, camera_off, camera_f32))
+    if camera_ubo.owner_id != ctx.owner_id
+        || camera_off > camera_ubo.size_bytes
+        || list.len(camera_f32) > (camera_ubo.size_bytes - camera_off) / 4 {
+        return Error(invalid())
+    }
+    match vulkan.frame_latch_and_submit(
+        ctx.os,
+        mut ctx.gpu,
+        camera_ubo.id,
+        camera_off,
+        camera_f32,
+    ) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(map_failure(e))
+    }
 }
 
 pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
-    status(native.wait_idle(ctx.f, ctx.p))
+    match vulkan.wait_idle(ctx.os, ctx.gpu) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(map_failure(e))
+    }
 }
