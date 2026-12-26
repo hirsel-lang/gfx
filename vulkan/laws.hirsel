@@ -693,7 +693,15 @@ fn observe_projection(
     }
     if name == "memcpy" {
         assert(mask == 2 && args[0] == 0x5900000000 && args[1] == 0 && args[2] == list.len(p.data))
-        assert(list.len(p.pointers) > 30 && u64_at(p.data, 0) == 528)
+        assert(list.len(p.pointers) > 30 && u64_at(p.data, 0) == 544)
+        assert(u64_at(p.data, 480) == 0 && u64_at(p.data, 520) == 0)
+        let mut saw_types = false
+        for at in p.pointers {
+            if u64_at(p.data, at) == 480 {
+                saw_types = true
+            }
+        }
+        assert(saw_types)
         return Ok(0)
     }
     if name == "wl_proxy_marshal_array_flags" || name == "wl_proxy_destroy" {
@@ -1019,7 +1027,7 @@ fn projection_law() -> Result[(), Failure] waits {
     assert(w.protocol == 0x5900000000)
     let mut corrupt = protocol_tables()
     let len = list.len(corrupt.data)
-    wide(mut corrupt, 0, w.protocol + 528)
+    wide(mut corrupt, 0, w.protocol + 544)
     reject_projection("memcpy", [w.protocol, 0, len], 2, take corrupt)?
     listen(os, 70)?
     assert(interface_token(os, "wl_surface_interface")? == 0x6400000000)

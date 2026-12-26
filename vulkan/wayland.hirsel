@@ -134,7 +134,7 @@ fn messages(mut p: Packet, at: u64, items: List[(String, String)]) {
         let (name, signature) = items[i]
         cstring(mut p, base + 24 * i, name)
         cstring(mut p, base + 24 * i + 8, signature)
-        ptr(mut p, base + 24 * i + 16, 280)
+        ptr(mut p, base + 24 * i + 16, 480)
     }
 }
 
@@ -152,7 +152,7 @@ fn protocol_interface(
 }
 
 fn protocol_tables() -> Packet {
-    let mut p = block(528)
+    let mut p = block(544)
     protocol_interface(
         mut p,
         0,
