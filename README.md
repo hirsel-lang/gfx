@@ -1,9 +1,9 @@
 # hirsel.ai/gfx
 
-Archive-free Vulkan 1.3 and Wayland graphics for Hirsel on Linux x86_64.
-The package opens one checked System session on the process Initial thread and
-keeps the Vulkan device, two-slot frame ring, mapped buffers, shader pipelines,
-window, and input queue behind the reusable `gfx.Context` API.
+Use `gfx.Context` for Vulkan 1.3 and Wayland on Linux x86_64 or Metal and
+AppKit on Apple Silicon macOS. The target selects the backend. Both use a
+checked System session on the process Initial thread and ship without native
+archives or a package build script.
 
 ## Package layout
 
@@ -11,25 +11,28 @@ window, and input queue behind the reusable `gfx.Context` API.
 | --- | --- |
 | `gfx.hirsel` | Public context, resources, frame, input, and upload API |
 | `vulkan/` | Vulkan packet projection, device, frame, pipeline, Wayland, and input implementation |
-| `native.hirsel` | System bindings for Vulkan, Wayland, and xkbcommon |
+| `metal/` | Metal commands, counters, resources, AppKit windowing, and input |
+| `native.hirsel` | Target-specific System bindings |
 | `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel` | Command stream, pacing, and packed geometry helpers |
 | `tests.hirsel`, `vulkan/laws.hirsel` | Pure package laws and packet-level checks |
 
-## Linux binding
+## Client binding
 
-Declare `Foreign("hirsel.ai/gfx@1/gfx/Gfx")` and launch with a matching
-`Foreign` grant. The package links `libvulkan`, `libwayland-client`, and
-`libxkbcommon` through the toolchain System provider. No `libhgfx.a`, generated
-archive, or package build script is required.
+Declare `Foreign("hirsel.ai/gfx@1/gfx/Gfx")` and launch with
+`--grant Foreign=hirsel.ai/gfx@1/gfx/Gfx` on either target. Pass the grant
+directly to `gfx.create(f, width, height, flags, title, pso_cache)`.
+The root package requires a compiler that selects System bindings from
+target-live calls and resource finalizers (Hirsel commit `637595e9`).
 
-Dropping a context waits for outstanding work, destroys Vulkan resources,
-closes any Wayland window, then releases the System session. Setup failures
-unwind the resources already acquired. A resource from an earlier context
-stays invalid even if the device reuses its numeric ID.
+Linux links Vulkan, Wayland and xkbcommon. On macOS, the root opens the
+Objective-C session and binds Metal, QuartzCore and AppKit. The separate
+`hirsel.ai/gfx/metal@1` package retains its own `MetalService` grant and
+explicit `open_service` API.
 
-On macOS the standalone package is `hirsel.ai/gfx/metal@1`, with grant
-`Foreign=hirsel.ai/gfx/metal@1/metal/MetalService`. The combined root still
-requires a compiler that discards foreign calls in inactive target branches.
+Dropping a context retires outstanding work and releases graphics and window
+resources before the System session. Setup failures unwind the resources
+already acquired. A resource from an earlier context stays invalid even if
+the device reuses its numeric ID.
 
 ## Frames and resources
 
@@ -55,14 +58,19 @@ slot reuse and `Unsupported` on devices without the required counters.
 
 ## Window and input
 
-A non-headless context opens a Wayland window and uses xkbcommon for keyboard
+On macOS, a windowed context owns an AppKit window with a Metal layer.
+Use `load_shader_library` with a compiled Metal library before creating
+pipelines by entry name. Display queries use AppKit screens. Clipboard text
+uses the general pasteboard. Headless rendering skips window creation.
+
+On Linux, a non-headless context opens a Wayland window and uses xkbcommon for keyboard
 translation. `poll_input`, `poll_pointer_samples`, and `drain_raw_mouse` pump
 Wayland synchronously. Pointer records preserve compositor timestamps and
 include monotonic receipt timestamps in the timed record helpers. Relative
 mouse capture is exposed by `set_cursor_locked`.
 
 `displays` reads completed Wayland outputs. `display_modes` returns the current
-mode for a known output. Headless contexts return `ERR_UNSUPPORTED` for both
+mode for a known output. Headless Linux contexts return `ERR_UNSUPPORTED` for both
 queries and clipboard operations. On Wayland, an unfocused window reports
 `ERR_NO_FOCUS`. A focused read with no text clears the output and returns
 `Ok(false)`. Text transfers require System support for bounded descriptor I/O
@@ -83,5 +91,6 @@ hirsel test . --all --exact hirsel.ai/gfx@1/vulkan/native_frame
 The headless consumer law `local/gfx_headless_law@0/session/session_lifetime`
 reopens the device after dropping contexts at setup, resource creation,
 acquisition, encoding and submission. It then verifies a 13 × 7 clear,
-mapped upload, readback and delayed timestamp result.
+mapped upload, readback and delayed timestamp result. It also checks that a
+dropped scatter destination stays invalid when its table entry is reused.
 The Ramshoot game run is owned by the consumer repository.

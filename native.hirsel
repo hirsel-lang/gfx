@@ -1,7 +1,4 @@
-//! Linux System operations used by the archive-free Vulkan session.
-//! The package manifest binds these calls to the direct Vulkan, Wayland and
-//! xkbcommon providers. Every call is synchronous and runs on the initial
-//! thread, matching the session's ownership rule.
+//! Initial-thread System calls for the selected graphics backend.
 
 pub fn vk_open(f: Foreign[gfx.Gfx]) -> Option[foreign.Ptr[vulkan.SessionKind]] waits
 
@@ -47,4 +44,15 @@ pub fn wl_event(
     mut meta: List[u64],
     mut args: List[u64],
     mut text: Bytes,
+) -> i32 waits
+
+pub fn apple_call(
+    f: Foreign[gfx.Gfx],
+    s: foreign.Ptr[vulkan.SessionKind],
+    op: u32,
+    receiver: u64,
+    words: List[u64],
+    input: Bytes,
+    mut out: Bytes,
+    mut result: List[u64],
 ) -> i32 waits

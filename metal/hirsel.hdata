@@ -10,6 +10,7 @@ pkg_v1.Package(
     sources: [
         ("gfx.hirsel", "metal"),
         ("apple.hirsel", "metal"),
+        ("standalone.hirsel", "metal"),
         ("projection.hirsel", "metal"),
         ("signatures.hirsel", "metal"),
         ("context.hirsel", "metal"),

@@ -6,12 +6,24 @@ fn session_lifetime(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
     Ok(())
 }
 
+fn record_temporary(
+    mut ctx: gpu.Context,
+    mut writes: gpu.Scatter,
+) -> Result[(), gpu.GfxError] waits {
+    let temp = gpu.create_scatter_buffer(mut ctx, 4, gpu.USAGE_STORAGE, 0)?
+    gpu.scatter_span(mut writes, temp, 0, gpu.SourceA, 0, 4)
+}
+
 fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.GfxError] waits {
     let mut ctx = gpu.create(f, 13, 7, gpu.FLAG_HEADLESS, "", [])?
     gpu.set_present_mode(mut ctx, gpu.PRESENT_LOW_LATENCY_PACED)?
     let s = gpu.get_surface_info(mut ctx)?
     assert(s.pixel_w == 13 && s.pixel_h == 7 && s.caps_bits & gpu.CAP_HEADLESS != 0)
     if stage == 0 {
+        let mut events: Bytes = []
+        list.fill(mut events, 512, 0)
+        let poll = gpu.poll_input_timed(mut ctx, mut events)?
+        assert(poll.event_count == 0)
         match target.os {
             Linux => {
                 match gpu.displays(mut ctx) {
@@ -49,10 +61,21 @@ fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.Gfx
         fail("headless acquire")
     }
     assert(t.frame_id == 1)
+    let mut writes = gpu.new_scatter(ctx, 2)?
     if stage == 2 {
+        gpu.begin_scatter(ctx, mut writes)?
+        record_temporary(mut ctx, mut writes)?
+        // Reusing the destination entry must not revive the recorded span.
+        let replacement = gpu.create_scatter_buffer(mut ctx, 4, gpu.USAGE_STORAGE, 0)?
+        match gpu.upload_scatter(mut ctx, mut writes, [1, 2, 3, 4], [], [], []) {
+            Error(e) => assert(e.code == gpu.ERR_INVALID_ARG),
+            Ok(_) => fail("scatter accepted a dropped buffer"),
+        }
+        gpu.begin_scatter(ctx, mut writes)?
+        gpu.scatter_span(mut writes, replacement, 0, gpu.SourceA, 0, 4)?
+        gpu.upload_scatter(mut ctx, mut writes, [1, 2, 3, 4], [], [], [])?
         return Ok(gpu.NotReady)
     }
-    let mut writes = gpu.new_scatter(ctx, 2)?
     gpu.begin_scatter(ctx, mut writes)?
     gpu.scatter_span(mut writes, src, 0, gpu.SourceA, 0, 4)?
     gpu.scatter_span(mut writes, src, 4, gpu.SourceU32, 0, 1)?
