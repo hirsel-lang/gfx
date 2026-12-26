@@ -9,7 +9,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$root"/*.hirsel "$root"/hirsel.lock "$root"/tools/cmd_stream.hirsel "$work"/
-cp -R "$root"/native "$work"/
+cp -R "$root"/vulkan "$work"/
 # The copy is gfx with the printer as its program; tests are dropped, and only cmd's pure
 # encoder is reached, so no hgfx_ symbol is linked.
 python3 - "$root"/hirsel.hdata "$work"/hirsel.hdata <<'PY'
@@ -22,6 +22,6 @@ text = text.rstrip().removesuffix(")") + '    program: Some(Program(module: Some
 open(sys.argv[2], "w").write(text)
 PY
 # Hirsel builds only packages below its working directory.
-(cd "$work" && "$hirsel" build . -o cmd_stream)
+(cd "$work" && "$hirsel" build . --release -o cmd_stream)
 "$work"/cmd_stream | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read().strip()))' > "$out"
 test -s "$out"

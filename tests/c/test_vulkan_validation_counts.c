@@ -166,12 +166,134 @@ static void check_pipeline_retirement(const char *shader_path) {
     puts("Vulkan pipeline retirement law passed: two gated slots, same-ID reuse, 192 instances");
 }
 
+static void check_pacer(void) {
+    const uint64_t times[] = {0, 1, 7, 8, 9, UINT64_MAX / 2, UINT64_MAX - 1, UINT64_MAX};
+    for (size_t i = 0; i < sizeof(times) / sizeof(*times); ++i) {
+        for (size_t j = 0; j < sizeof(times) / sizeof(*times); ++j) {
+            uint64_t old = times[i], sample = times[j];
+            __uint128_t weighted = (__uint128_t)old * 7 + sample;
+            assert(hgfx_pacer_smooth(old, sample) == (old ? weighted / 8 : sample));
+        }
+    }
+    HgfxPacer p = {.refresh_period_ns = 100, .last_submit_ns = UINT64_MAX - 8,
+                   .ema_gpu_ns = 1000, .safety_margin_ns = 2};
+    assert(hgfx_pacer_compute_delay_ns(&p, UINT64_MAX - 10, HGFX_PRESENT_LOW_LATENCY_PACED, 0) == 8);
+    hgfx_pacer_record_cpu_encode(&p, UINT64_MAX);
+    assert(hgfx_pacer_compute_delay_ns(&p, 0, HGFX_PRESENT_LOW_LATENCY_PACED, 0) == 0);
+}
+
+static void check_command_ranges(HgfxContext *ctx) {
+    HgfxBuffer buf = {.ctx = ctx, .size = 64};
+    HgfxTexture tex = {.width = UINT32_MAX, .height = UINT32_MAX, .texel_bytes = 8,
+                       .mips = 1, .layers = 1, .samples = 1};
+    ctx->buffers[1] = &buf;
+    ctx->textures[1] = &tex;
+    ctx->has_draw_indirect_count = 1;
+    const HgfxCmdDecoded invalid[] = {
+        {.opcode = HGFX_OP_COPY_BUFFER, .u.copy_buffer = {1, 1, 64, 0, 1}},
+        {.opcode = HGFX_OP_COPY_BUFFER, .u.copy_buffer = {1, 1, 0, UINT64_MAX, 8}},
+        {.opcode = HGFX_OP_FILL_ZERO, .u.fill_zero = {1, 4, UINT64_MAX - 3}},
+        {.opcode = HGFX_OP_DISPATCH_INDIRECT, .u.dispatch_indirect = {1, 56}},
+        {.opcode = HGFX_OP_BIND_INDEX, .u.bind_index = {1, 64, HGFX_INDEX_U16}},
+        {.opcode = HGFX_OP_BIND_INDEX, .u.bind_index = {1, 62, HGFX_INDEX_U32}},
+        {.opcode = HGFX_OP_DRAW_INDEXED_INDIRECT, .u.draw_indexed_indirect = {1, 16, 2, 32}},
+        {.opcode = HGFX_OP_DRAW_INDEXED_INDIRECT, .u.draw_indexed_indirect = {1, 0, UINT32_MAX, 0xfffffffc}},
+        {.opcode = HGFX_OP_DRAW_INDEXED_INDIRECT_COUNT, .u.draw_indexed_indirect_count = {1, 0, 1, 2, 64, 32}},
+        {.opcode = HGFX_OP_DRAW_INDEXED_INDIRECT_COUNT, .u.draw_indexed_indirect_count = {1, 0, 1, 4, 0, 20}},
+        {.opcode = HGFX_OP_COPY_TEXTURE_TO_BUFFER, .u.copy_texture_to_buffer = {1, 1, 0, 8, 4, 2}},
+        {.opcode = HGFX_OP_COPY_TEXTURE_TO_BUFFER, .u.copy_texture_to_buffer = {1, 1, 0, 0, 1u << 31, 1u << 30}},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        assert(vk_exec_cmd(ctx, &invalid[i]) == HGFX_ERR_INVALID_CMD);
+    }
+    assert(indirect_range(&buf, 12, 2, 32, 1));
+    assert(indirect_range(&buf, 64, 0, 20, 0));
+    assert(!indirect_range(&buf, 0, 2, 16, 0));
+    ctx->pending_copy_count = ctx->pending_copy_cap = 1u << 31;
+    assert(upload_bytes(ctx, &buf, 0, "abcd", 4) == HGFX_ERR_OOM);
+    ctx->pending_copy_count = ctx->pending_copy_cap = 0;
+    ctx->buffers[1] = NULL;
+    ctx->textures[1] = NULL;
+}
+
+static unsigned pipelines[2], sets[2], copies, barriers;
+
+static void observe_pipeline(VkCommandBuffer cmd, VkPipelineBindPoint point, VkPipeline pipeline) {
+    pipelines[point]++;
+}
+
+static void observe_set(VkCommandBuffer cmd, VkPipelineBindPoint point, VkPipelineLayout layout,
+                        uint32_t first, uint32_t count, const VkDescriptorSet *set,
+                        uint32_t offsets, const uint32_t *values) {
+    assert(first == 0 && count == 1);
+    sets[point]++;
+}
+
+static void observe_copy(VkCommandBuffer cmd, VkBuffer src, VkBuffer dst,
+                         uint32_t count, const VkBufferCopy *regions) {
+    const uint32_t sizes[] = {65, 1, 2};
+    assert(copies < 3 && count == sizes[copies]);
+    assert((uintptr_t)dst == (copies == 1 ? 2u : 1u));
+    assert(barriers == (copies == 2));
+    for (uint32_t i = 0; i < count; ++i) {
+        assert(regions[i].dstOffset == i * 4 && regions[i].size == 4);
+        assert(regions[i].srcOffset == (i + (copies ? 64 + copies : 0)) * 16);
+    }
+    copies++;
+}
+
+static void observe_barrier(VkCommandBuffer cmd, const VkDependencyInfo *dep) {
+    assert(copies == 2 + barriers);
+    assert(dep->pMemoryBarriers->dstStageMask == (barriers ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+                                                          : VK_PIPELINE_STAGE_2_COPY_BIT));
+    barriers++;
+}
+
+static void check_recording(void) {
+    HgfxContext *ctx = calloc(1, sizeof(*ctx));
+    assert(ctx);
+    check_command_ranges(ctx);
+    ctx->fn.vkCmdBindPipeline = observe_pipeline;
+    ctx->fn.vkCmdBindDescriptorSets = observe_set;
+    ctx->dynamic_state_set = HGFX_DYN_CULL_MODE;
+    HgfxPipeline graphics = {0}, compute = {.is_compute = 1}, other = {0};
+    for (int i = 0; i < 2; ++i) {
+        bind_pipeline(ctx, NULL, &graphics, VK_PIPELINE_BIND_POINT_GRAPHICS);
+        bind_pipeline(ctx, NULL, &compute, VK_PIPELINE_BIND_POINT_COMPUTE);
+    }
+    bind_pipeline(ctx, NULL, &other, VK_PIPELINE_BIND_POINT_GRAPHICS);
+    bind_pipeline(ctx, NULL, &graphics, VK_PIPELINE_BIND_POINT_GRAPHICS);
+    assert(pipelines[VK_PIPELINE_BIND_POINT_GRAPHICS] == 3 && pipelines[VK_PIPELINE_BIND_POINT_COMPUTE] == 1);
+    assert(sets[0] == 1 && sets[1] == 1 && ctx->frame_pipeline_counts[0] == 3);
+
+    ctx->fn.vkCmdCopyBuffer = observe_copy;
+    ctx->fn.vkCmdPipelineBarrier2 = observe_barrier;
+    uint8_t staging[68 * 16];
+    ctx->staging_mapped = staging;
+    HgfxBuffer a = {.ctx = ctx, .buffer = (VkBuffer)1, .size = 260};
+    HgfxBuffer b = {.ctx = ctx, .buffer = (VkBuffer)2, .size = 4};
+    for (unsigned i = 0; i < 65; ++i) {
+        assert(upload_bytes(ctx, &a, i * 4, &i, 4) == HGFX_OK);
+    }
+    assert(upload_bytes(ctx, &b, 0, "abcd", 4) == HGFX_OK);
+    assert(upload_bytes(ctx, &a, 0, "efgh", 4) == HGFX_OK);
+    assert(upload_bytes(ctx, &a, 4, "ijkl", 4) == HGFX_OK);
+    record_pending_copies(ctx, NULL);
+    assert(copies == 3 && barriers == 2);
+    free(ctx->pending_copies);
+    free(ctx->copy_targets);
+    free(ctx);
+    puts("Vulkan command ranges, bind deduplication and ordered upload batches passed");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         check_pipeline_retirement(argv[1]);
         return 0;
     }
     assert(argc == 1);
+    check_pacer();
+    check_recording();
     HgfxContext *off = hgfx_create(32, 32, HGFX_FLAG_HEADLESS, NULL, 0, NULL, 0);
     assert(off);
     uint64_t unavailable[4] = {13, 17, 19, 23};

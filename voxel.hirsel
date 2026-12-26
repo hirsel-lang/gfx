@@ -131,7 +131,7 @@ pub fn append_sdf_decal(mut out: Bytes, d: SdfDecal) {
 }
 
 pub fn decode_sdf_decal(raw: Bytes, off: u64) -> Result[SdfDecal, gfx.GfxError] {
-    if off + 80 > list.len(raw) {
+    if list.len(raw) < 80 || off > list.len(raw) - 80 {
         return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
     }
     Ok(SdfDecal(

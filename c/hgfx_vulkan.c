@@ -203,13 +203,6 @@ struct HgfxPipeline {
     uint32_t     frame_mask;
 };
 
-typedef struct HgfxPendingCopy {
-    HgfxBuffer *dst;
-    uint64_t src_off;
-    uint64_t dst_off;
-    uint64_t size;
-} HgfxPendingCopy;
-
 #define HGFX_MAX_SWAPCHAIN_IMAGES 8u
 #define HGFX_STAGING_RING_SIZE    (16u * 1024u * 1024u)
 
@@ -284,7 +277,8 @@ struct HgfxContext {
     uint64_t         staging_tail;
     uint64_t         staging_encoded_end;
     uint64_t         frame_staging_end[HGFX_FRAMES_IN_FLIGHT];
-    HgfxPendingCopy *pending_copies;
+    VkBufferCopy    *pending_copies;
+    HgfxBuffer     **copy_targets;
     uint32_t         pending_copy_count;
     uint32_t         pending_copy_cap;
     uint32_t         encoded_copy_count; /* leading pending copies in the encoded frame */
@@ -309,6 +303,8 @@ struct HgfxContext {
     uint32_t         active_stored_color;
     uint32_t         last_stored_color;
     VkCommandBuffer  active_cmd;
+    HgfxPipeline    *last_compute_pso;
+    HgfxPipeline    *last_graphics_pso;
     uint32_t         dynamic_state_set;
     uint64_t         encode_serial;
     int              encode_unsubmitted;
@@ -1431,6 +1427,7 @@ static void hgfx_ctx_finalize(HgfxContext *ctx) {
         hgfx_win_destroy(ctx->window);
     }
     free(ctx->pending_copies);
+    free(ctx->copy_targets);
     free(ctx);
 }
 
@@ -1944,8 +1941,9 @@ int32_t hgfx_destroy_buffer(void *buf_handle) {
     ctx->buffers[buf->slot_id] = NULL;
     uint32_t kept = 0, kept_encoded = 0;
     for (uint32_t i = 0; i < ctx->pending_copy_count; ++i) {
-        if (ctx->pending_copies[i].dst == buf) continue;
+        if (ctx->copy_targets[i] == buf) continue;
         if (i < ctx->encoded_copy_count) kept_encoded++;
+        ctx->copy_targets[kept] = ctx->copy_targets[i];
         ctx->pending_copies[kept++] = ctx->pending_copies[i];
     }
     ctx->pending_copy_count = kept;
@@ -2045,29 +2043,34 @@ static void copy_barrier(HgfxContext *ctx, VkCommandBuffer cmd,
 static void record_pending_copies(HgfxContext *ctx, VkCommandBuffer cmd) {
     if (ctx->pending_copy_count == 0) return;
     ctx->copy_batch++;
+    uint32_t first = 0;
     for (uint32_t i = 0; i < ctx->pending_copy_count; ++i) {
-        const HgfxPendingCopy *pc = &ctx->pending_copies[i];
-        HgfxBuffer *dst = pc->dst;
-        uint64_t end = pc->dst_off + pc->size;
+        const VkBufferCopy *pc = &ctx->pending_copies[i];
+        HgfxBuffer *dst = ctx->copy_targets[i];
+        uint64_t end = pc->dstOffset + pc->size;
         /* A later upload to the same bytes must land after the earlier one. */
-        if (dst->copy_batch == ctx->copy_batch && pc->dst_off < dst->copy_end && end > dst->copy_begin) {
+        int overlap = dst->copy_batch == ctx->copy_batch &&
+            pc->dstOffset < dst->copy_end && end > dst->copy_begin;
+        if (i > first && (overlap || ctx->copy_targets[first] != dst)) {
+            ctx->fn.vkCmdCopyBuffer(cmd, ctx->staging_buf, ctx->copy_targets[first]->buffer,
+                i - first, ctx->pending_copies + first);
+            first = i;
+        }
+        if (overlap) {
             copy_barrier(ctx, cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
             ctx->copy_batch++;
         }
         if (dst->copy_batch != ctx->copy_batch) {
             dst->copy_batch = ctx->copy_batch;
-            dst->copy_begin = pc->dst_off;
+            dst->copy_begin = pc->dstOffset;
             dst->copy_end   = end;
         } else {
-            if (pc->dst_off < dst->copy_begin) dst->copy_begin = pc->dst_off;
+            if (pc->dstOffset < dst->copy_begin) dst->copy_begin = pc->dstOffset;
             if (end > dst->copy_end) dst->copy_end = end;
         }
-        VkBufferCopy reg;
-        reg.srcOffset = pc->src_off;
-        reg.dstOffset = pc->dst_off;
-        reg.size      = pc->size;
-        ctx->fn.vkCmdCopyBuffer(cmd, ctx->staging_buf, dst->buffer, 1, &reg);
     }
+    ctx->fn.vkCmdCopyBuffer(cmd, ctx->staging_buf, ctx->copy_targets[first]->buffer,
+        ctx->pending_copy_count - first, ctx->pending_copies + first);
     copy_barrier(ctx, cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
         VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
         VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
@@ -2138,20 +2141,23 @@ static int32_t upload_bytes(HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off,
         uint64_t size = len - done;
         if (size > HGFX_STAGING_RING_SIZE) size = HGFX_STAGING_RING_SIZE;
         if (ctx->pending_copy_count == ctx->pending_copy_cap) {
+            if (ctx->pending_copy_cap > UINT32_MAX / 2u) return HGFX_ERR_OOM;
             uint32_t cap = ctx->pending_copy_cap ? ctx->pending_copy_cap * 2u : 64u;
-            HgfxPendingCopy *grown = realloc(ctx->pending_copies, cap * sizeof(*grown));
+            if (SIZE_MAX / cap < sizeof(VkBufferCopy)) return HGFX_ERR_OOM;
+            VkBufferCopy *grown = realloc(ctx->pending_copies, cap * sizeof(*grown));
             if (!grown) return HGFX_ERR_OOM;
             ctx->pending_copies = grown;
+            HgfxBuffer **targets = realloc(ctx->copy_targets, cap * sizeof(*targets));
+            if (!targets) return HGFX_ERR_OOM;
+            ctx->copy_targets = targets;
             ctx->pending_copy_cap = cap;
         }
         uint64_t src_off = 0;
         int32_t rc = stage(ctx, (const uint8_t *)src + done, size, &src_off);
         if (rc != HGFX_OK) return rc;
-        HgfxPendingCopy *pc = &ctx->pending_copies[ctx->pending_copy_count++];
-        pc->dst     = dst;
-        pc->src_off = src_off;
-        pc->dst_off = dst_off + done;
-        pc->size    = size;
+        uint32_t i = ctx->pending_copy_count++;
+        ctx->copy_targets[i] = dst;
+        ctx->pending_copies[i] = (VkBufferCopy){src_off, dst_off + done, size};
         done += size;
     }
     return HGFX_OK;
@@ -2547,6 +2553,8 @@ static VkAttachmentStoreOp to_store_op(uint32_t op) {
 
 static void bind_pipeline(HgfxContext *ctx, VkCommandBuffer cmd, HgfxPipeline *pso,
                           VkPipelineBindPoint bind_point) {
+    HgfxPipeline **last = pso->is_compute ? &ctx->last_compute_pso : &ctx->last_graphics_pso;
+    if (*last == pso) return;
     uint32_t slot = ctx->frame_slot;
     uint32_t bit = 1u << slot;
     if ((pso->frame_mask & bit) == 0) {
@@ -2558,7 +2566,22 @@ static void bind_pipeline(HgfxContext *ctx, VkCommandBuffer cmd, HgfxPipeline *p
     if (!pso->is_compute && !(ctx->dynamic_state_set & HGFX_DYN_CULL_MODE)) {
         ctx->fn.vkCmdSetCullMode(cmd, pso->cull_mode);
     }
-    ctx->fn.vkCmdBindDescriptorSets(cmd, bind_point, ctx->pipe_layout, 0, 1, &ctx->desc_set, 0, NULL);
+    if (!*last) {
+        ctx->fn.vkCmdBindDescriptorSets(cmd, bind_point, ctx->pipe_layout, 0, 1, &ctx->desc_set, 0, NULL);
+    }
+    *last = pso;
+}
+
+static int buffer_range(const HgfxBuffer *buf, uint64_t off, uint64_t size) {
+    return buf && off <= buf->size && size <= buf->size - off;
+}
+
+static int indirect_range(const HgfxBuffer *buf, uint64_t off, uint32_t count, uint32_t stride,
+                          int counted) {
+    if (off % 4 || ((counted || count > 1) &&
+        (stride % 4 || stride < sizeof(VkDrawIndexedIndirectCommand)))) return 0;
+    uint64_t size = count ? (uint64_t)(count - 1u) * stride + sizeof(VkDrawIndexedIndirectCommand) : 0;
+    return buffer_range(buf, off, size);
 }
 
 static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
@@ -2631,7 +2654,8 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
             c->u.copy_buffer.dst_buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
         HgfxBuffer *sb = ctx->buffers[c->u.copy_buffer.src_buf_id];
         HgfxBuffer *db = ctx->buffers[c->u.copy_buffer.dst_buf_id];
-        if (!sb || !db) return HGFX_ERR_INVALID_CMD;
+        if (!buffer_range(sb, c->u.copy_buffer.src_off, c->u.copy_buffer.size) ||
+            !buffer_range(db, c->u.copy_buffer.dst_off, c->u.copy_buffer.size)) return HGFX_ERR_INVALID_CMD;
         if (c->u.copy_buffer.size == 0u) return HGFX_OK;
         VkBufferMemoryBarrier2 bmb;
         memset(&bmb, 0, sizeof(bmb));
@@ -2667,8 +2691,9 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
     case HGFX_OP_FILL_ZERO: {
         if (c->u.fill_zero.dst_buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
         HgfxBuffer *db = ctx->buffers[c->u.fill_zero.dst_buf_id];
-        if (!db) return HGFX_ERR_INVALID_CMD;
+        if (!buffer_range(db, c->u.fill_zero.dst_off, c->u.fill_zero.size)) return HGFX_ERR_INVALID_CMD;
         if (c->u.fill_zero.size == 0u) return HGFX_OK;
+        if (c->u.fill_zero.dst_off % 4 || c->u.fill_zero.size % 4) return HGFX_ERR_INVALID_CMD;
         /* Order fill writes after prior-frame and earlier-in-frame reads/writes on this buffer */
         VkBufferMemoryBarrier2 bmb;
         memset(&bmb, 0, sizeof(bmb));
@@ -2726,7 +2751,9 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
     case HGFX_OP_DISPATCH_INDIRECT: {
         if (c->u.dispatch_indirect.buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
         HgfxBuffer *b = ctx->buffers[c->u.dispatch_indirect.buf_id];
-        if (!b) return HGFX_ERR_INVALID_CMD;
+        if (c->u.dispatch_indirect.offset % 4 ||
+            !buffer_range(b, c->u.dispatch_indirect.offset, sizeof(VkDispatchIndirectCommand)))
+            return HGFX_ERR_INVALID_CMD;
         ctx->fn.vkCmdDispatchIndirect(cmd, b->buffer, c->u.dispatch_indirect.offset);
         return HGFX_OK;
     }
@@ -2900,7 +2927,9 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
     case HGFX_OP_BIND_INDEX: {
         if (c->u.bind_index.buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
         HgfxBuffer *b = ctx->buffers[c->u.bind_index.buf_id];
-        if (!b) return HGFX_ERR_INVALID_CMD;
+        uint32_t width = c->u.bind_index.index_type == HGFX_INDEX_U32 ? 4u : 2u;
+        if (c->u.bind_index.offset % width || !buffer_range(b, c->u.bind_index.offset, width))
+            return HGFX_ERR_INVALID_CMD;
         VkIndexType it = (c->u.bind_index.index_type == HGFX_INDEX_U32) ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
         ctx->fn.vkCmdBindIndexBuffer(cmd, b->buffer, c->u.bind_index.offset, it);
         return HGFX_OK;
@@ -2918,8 +2947,10 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
     case HGFX_OP_DRAW_INDEXED_INDIRECT: {
         if (c->u.draw_indexed_indirect.buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
         HgfxBuffer *b = ctx->buffers[c->u.draw_indexed_indirect.buf_id];
-        if (!b) return HGFX_ERR_INVALID_CMD;
-        uint32_t stride = c->u.draw_indexed_indirect.stride ? c->u.draw_indexed_indirect.stride : 20u;
+        uint32_t stride = c->u.draw_indexed_indirect.stride;
+        if (!stride) stride = sizeof(VkDrawIndexedIndirectCommand);
+        if (!indirect_range(b, c->u.draw_indexed_indirect.offset,
+                c->u.draw_indexed_indirect.draw_count, stride, 0)) return HGFX_ERR_INVALID_CMD;
         ctx->fn.vkCmdDrawIndexedIndirect(cmd, b->buffer, c->u.draw_indexed_indirect.offset,
             c->u.draw_indexed_indirect.draw_count, stride);
         return HGFX_OK;
@@ -2927,16 +2958,16 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
 
     case HGFX_OP_DRAW_INDEXED_INDIRECT_COUNT: {
         if (!ctx->has_draw_indirect_count) return HGFX_ERR_UNSUPPORTED;
-        if (c->u.draw_indexed_indirect_count.draw_buf_id >= HGFX_MAX_BUFFERS ||
-            c->u.draw_indexed_indirect_count.count_buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
-        HgfxBuffer *db = ctx->buffers[c->u.draw_indexed_indirect_count.draw_buf_id];
-        HgfxBuffer *cb = ctx->buffers[c->u.draw_indexed_indirect_count.count_buf_id];
-        if (!db || !cb) return HGFX_ERR_INVALID_CMD;
-        ctx->fn.vkCmdDrawIndexedIndirectCount(cmd,
-            db->buffer, c->u.draw_indexed_indirect_count.draw_offset,
-            cb->buffer, c->u.draw_indexed_indirect_count.count_offset,
-            c->u.draw_indexed_indirect_count.max_draw_count,
-            c->u.draw_indexed_indirect_count.stride);
+        const HgfxCmdDrawIndexedIndirectCount *d = &c->u.draw_indexed_indirect_count;
+        if (d->draw_buf_id >= HGFX_MAX_BUFFERS || d->count_buf_id >= HGFX_MAX_BUFFERS)
+            return HGFX_ERR_INVALID_CMD;
+        HgfxBuffer *db = ctx->buffers[d->draw_buf_id];
+        HgfxBuffer *cb = ctx->buffers[d->count_buf_id];
+        if (!indirect_range(db, d->draw_offset, d->max_draw_count, d->stride, 1) ||
+            d->count_offset % 4 || !buffer_range(cb, d->count_offset, sizeof(uint32_t)))
+            return HGFX_ERR_INVALID_CMD;
+        ctx->fn.vkCmdDrawIndexedIndirectCount(cmd, db->buffer, d->draw_offset,
+            cb->buffer, d->count_offset, d->max_draw_count, d->stride);
         return HGFX_OK;
     }
 
@@ -2956,11 +2987,18 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         return HGFX_OK;
 
     case HGFX_OP_COPY_TEXTURE_TO_BUFFER: {
-        if (c->u.copy_texture_to_buffer.src_tex_id >= HGFX_MAX_TEXTURES ||
-            c->u.copy_texture_to_buffer.dst_buf_id >= HGFX_MAX_BUFFERS) return HGFX_ERR_INVALID_CMD;
-        HgfxTexture *st = ctx->textures[c->u.copy_texture_to_buffer.src_tex_id];
-        HgfxBuffer  *db = ctx->buffers[c->u.copy_texture_to_buffer.dst_buf_id];
-        if (!st || !db) return HGFX_ERR_INVALID_CMD;
+        const HgfxCmdCopyTextureToBuffer *copy = &c->u.copy_texture_to_buffer;
+        if (copy->src_tex_id >= HGFX_MAX_TEXTURES || copy->dst_buf_id >= HGFX_MAX_BUFFERS)
+            return HGFX_ERR_INVALID_CMD;
+        HgfxTexture *st = ctx->textures[copy->src_tex_id];
+        HgfxBuffer *db = ctx->buffers[copy->dst_buf_id];
+        uint32_t mip = copy->mip_layer & 0xFFFFu, layer = copy->mip_layer >> 16;
+        if (!st || !db || !st->texel_bytes || st->samples != 1 || mip >= st->mips || layer >= st->layers ||
+            !copy->width || copy->width > hgfx_mip_extent(st->width, mip) ||
+            !copy->height || copy->height > hgfx_mip_extent(st->height, mip) ||
+            copy->dst_off % st->texel_bytes || copy->dst_off > db->size ||
+            (uint64_t)copy->width * copy->height > (db->size - copy->dst_off) / st->texel_bytes)
+            return HGFX_ERR_INVALID_CMD;
         vk_transition_image(ctx, cmd, st->image, VK_IMAGE_ASPECT_COLOR_BIT,
             st->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -2969,13 +3007,13 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
 
         VkBufferImageCopy reg;
         memset(&reg, 0, sizeof(reg));
-        reg.bufferOffset                    = c->u.copy_texture_to_buffer.dst_off;
+        reg.bufferOffset                    = copy->dst_off;
         reg.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-        reg.imageSubresource.mipLevel       = c->u.copy_texture_to_buffer.mip_layer & 0xFFFFu;
-        reg.imageSubresource.baseArrayLayer = c->u.copy_texture_to_buffer.mip_layer >> 16;
+        reg.imageSubresource.mipLevel       = mip;
+        reg.imageSubresource.baseArrayLayer = layer;
         reg.imageSubresource.layerCount     = 1;
-        reg.imageExtent.width               = c->u.copy_texture_to_buffer.width;
-        reg.imageExtent.height              = c->u.copy_texture_to_buffer.height;
+        reg.imageExtent.width               = copy->width;
+        reg.imageExtent.height              = copy->height;
         reg.imageExtent.depth               = 1;
         ctx->fn.vkCmdCopyImageToBuffer(cmd, st->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             db->buffer, 1, &reg);
@@ -3058,6 +3096,8 @@ int32_t hgfx_frame_encode(void *ctx_handle, const uint8_t *cmd_bytes, uint64_t c
     ctx->fn.vkCmdSetFrontFace(cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE);
     ctx->fn.vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
     ctx->dynamic_state_set = 0;
+    ctx->last_compute_pso = NULL;
+    ctx->last_graphics_pso = NULL;
     ctx->encode_serial++;
     ctx->encode_unsubmitted = 1;
     if (ctx->has_acquired_image) {
@@ -3192,6 +3232,8 @@ int32_t hgfx_frame_latch_and_submit(
     if (ctx->encoded_copy_count) {
         ctx->frame_staging_end[slot] = ctx->staging_encoded_end;
         ctx->pending_copy_count -= ctx->encoded_copy_count;
+        memmove(ctx->copy_targets, ctx->copy_targets + ctx->encoded_copy_count,
+            ctx->pending_copy_count * sizeof(*ctx->copy_targets));
         memmove(ctx->pending_copies, ctx->pending_copies + ctx->encoded_copy_count,
             ctx->pending_copy_count * sizeof(*ctx->pending_copies));
         ctx->encoded_copy_count = 0;

@@ -42,26 +42,26 @@ static inline void hgfx_pacer_init(HgfxPacer *p, uint64_t refresh_period_ns) {
     p->safety_margin_ns  = 350000ull; /* 0.35 ms margin */
 }
 
+static inline uint64_t hgfx_pacer_smooth(uint64_t previous, uint64_t sample) {
+    if (!previous) return sample;
+    return (previous / 8) * 7 + sample / 8 + ((previous % 8) * 7 + sample % 8) / 8;
+}
+
+static inline uint64_t hgfx_pacer_add(uint64_t a, uint64_t b) {
+    return b > UINT64_MAX - a ? UINT64_MAX : a + b;
+}
+
 static inline void hgfx_pacer_record_completion(
     HgfxPacer *p, uint64_t submit_ns, uint64_t complete_ns)
 {
     uint64_t gpu_ns = (complete_ns > submit_ns) ? (complete_ns - submit_ns) : 0;
     p->last_complete_ns = complete_ns;
     p->last_gpu_ns      = gpu_ns;
-    if (p->ema_gpu_ns == 0) {
-        p->ema_gpu_ns = gpu_ns;
-    } else {
-        /* 7/8 old + 1/8 new EWMA */
-        p->ema_gpu_ns = (p->ema_gpu_ns * 7ull + gpu_ns) / 8ull;
-    }
+    p->ema_gpu_ns       = hgfx_pacer_smooth(p->ema_gpu_ns, gpu_ns);
 }
 
 static inline void hgfx_pacer_record_cpu_encode(HgfxPacer *p, uint64_t cpu_ns) {
-    if (p->ema_cpu_ns == 0) {
-        p->ema_cpu_ns = cpu_ns;
-    } else {
-        p->ema_cpu_ns = (p->ema_cpu_ns * 7ull + cpu_ns) / 8ull;
-    }
+    p->ema_cpu_ns = hgfx_pacer_smooth(p->ema_cpu_ns, cpu_ns);
 }
 
 /*
@@ -78,8 +78,8 @@ static inline uint64_t hgfx_pacer_compute_delay_ns(
     if (p->last_submit_ns == 0 || p->ema_gpu_ns == 0) {
         return 0;
     }
-    uint64_t est_gpu_done = p->last_submit_ns + p->ema_gpu_ns;
-    uint64_t lead = p->ema_cpu_ns + p->safety_margin_ns;
+    uint64_t est_gpu_done = hgfx_pacer_add(p->last_submit_ns, p->ema_gpu_ns);
+    uint64_t lead = hgfx_pacer_add(p->ema_cpu_ns, p->safety_margin_ns);
     if (est_gpu_done <= lead) {
         return 0;
     }

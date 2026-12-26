@@ -231,6 +231,11 @@ static int32_t check_packet(void *user, const HgfxCmdDecoded *cmd) {
         EXPECT(!"unexpected extra packet");
         break;
     }
+    if (cmd->opcode == HGFX_OP_PUSH_CONST) {
+        for (size_t i = cmd->u.push_const.data_len; i < sizeof(cmd->u.push_const.data); ++i) {
+            EXPECT(cmd->u.push_const.data[i] == 0);
+        }
+    }
     g_index++;
     return HGFX_OK;
 }

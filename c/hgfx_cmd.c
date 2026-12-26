@@ -59,7 +59,6 @@ int32_t hgfx_cmd_decode(
         }
 
         HgfxCmdDecoded cmd;
-        memset(&cmd, 0, sizeof(cmd));
         cmd.opcode = op;
         cmd.byte_size = sz;
 
@@ -109,6 +108,7 @@ int32_t hgfx_cmd_decode(
             if (data_len > 0) {
                 memcpy(cmd.u.push_const.data, p + 8, data_len);
             }
+            memset(cmd.u.push_const.data + data_len, 0, sizeof(cmd.u.push_const.data) - data_len);
             break;
         }
 

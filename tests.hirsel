@@ -42,6 +42,26 @@ fn law_sdf_decal_80_byte_pack() -> Result[(), gfx.GfxError] {
 }
 
 @test
+fn law_decal_offsets_cover_exact_end_and_wrap() -> Result[(), gfx.GfxError] {
+    let mut raw: Bytes = list.new()
+    list.fill(mut raw, 79, 0)
+    if let Ok(_) = voxel.decode_sdf_decal(raw, 0) {
+        fail("short decal accepted")
+    }
+    list.fill(mut raw, 4, 0)
+    raw[71] = 37
+    let decal = voxel.decode_sdf_decal(raw, 3)?
+    assert(decal.flags == 37)
+    for off in [4u64, 83u64, 0xffffffffffffffb0u64, 0xffffffffffffffb1u64, 0xffffffffffffffffu64] {
+        match voxel.decode_sdf_decal(raw, off) {
+            Ok(_) => fail("out-of-range decal accepted"),
+            Error(e) => assert(e.code == gfx.ERR_INVALID_ARG),
+        }
+    }
+    Ok(())
+}
+
+@test
 fn law_command_stream_rejects_malformed() -> Result[(), gfx.GfxError] {
     // Truncated header
     let mut short_buf: Bytes = list.new()
@@ -79,6 +99,78 @@ fn law_command_stream_rejects_malformed() -> Result[(), gfx.GfxError] {
         },
         Ok(_) => fail("oversized push constant must fail"),
     }
+    Ok(())
+}
+
+@test
+fn law_command_payload_boundaries() -> Result[(), gfx.GfxError] {
+    for len in 0u64 .. 129u64 {
+        let mut data: Bytes = list.new()
+        list.fill(mut data, len, 0xab)
+        let offset: u8 = int.truncate(128 - len)
+        let mut enc = cmd.new_encoder(144)
+        cmd.push_const(mut enc, cmd.STAGE_VERTEX, offset, data)?
+        let mut wire = cmd.finish(take enc)
+        let packets = cmd.decode_all(wire)?
+        assert(list.len(packets) == 1)
+        match packets[0] {
+            PushConst(stage_mask: mask, offset: start, data: payload) => {
+                assert(mask == cmd.STAGE_VERTEX && start == offset && list.len(payload) == len)
+                for byte in payload {
+                    assert(byte == 0xab)
+                }
+            },
+            _ => fail("wrong command for push constant"),
+        }
+        wire[6] = offset + 1
+        if let Ok(_) = cmd.decode_all(wire) {
+            fail("push constant crossed the 128-byte boundary")
+        }
+        wire[6] = offset
+        wire[2] += 8
+        list.fill(mut wire, 8, 0)
+        if let Ok(_) = cmd.decode_all(wire) {
+            fail("excess push constant padding accepted")
+        }
+    }
+    for kind in [0u32, 1u32, 2u32, 0xffffffffu32] {
+        let mut enc = cmd.new_encoder(24)
+        cmd.bind_index(mut enc, 17, 0xffffffffffffffff, kind)
+        match cmd.decode_all(cmd.finish(take enc)) {
+            Error(e) => assert(kind > cmd.INDEX_U32 && e.code == gfx.ERR_INVALID_CMD),
+            Ok(packets) => match packets[0] {
+                BindIndex(buf_id: id, offset: off, index_type: index) => {
+                    assert(kind <= cmd.INDEX_U32 && index == kind)
+                    assert(id == 17 && off == 0xffffffffffffffff)
+                },
+                _ => fail("wrong command for index binding"),
+            },
+        }
+    }
+    Ok(())
+}
+
+@test
+fn law_pacer_extreme_times() -> Result[(), gfx.GfxError] {
+    let top = 0xffffffffffffffffu64
+    for a in 0u64 .. 16u64 {
+        for b in 0u64 .. 16u64 {
+            let mut p = pacer.init(100, 0)
+            pacer.record_cpu_encode(mut p, top - a)
+            pacer.record_cpu_encode(mut p, top - b)
+            pacer.record_completion(mut p, 0, top - a)
+            pacer.record_completion(mut p, 0, top - b)
+            let expected = top - (7 * a + b + 7) / 8
+            assert(p.ema_cpu_ns == expected && p.ema_gpu_ns == expected)
+        }
+    }
+    let mut p = pacer.init(100, 2)
+    pacer.record_completion(mut p, 1, 1001)
+    pacer.record_completion(mut p, top - 8, top)
+    assert(pacer.compute_delay_ns(p, top - 10, gfx.PRESENT_LOW_LATENCY_PACED, false) == 8)
+    assert(pacer.compute_delay_ns(p, 0, gfx.PRESENT_LOW_LATENCY_PACED, false) == 100)
+    pacer.record_cpu_encode(mut p, top)
+    assert(pacer.compute_delay_ns(p, 0, gfx.PRESENT_LOW_LATENCY_PACED, false) == 0)
     Ok(())
 }
 

@@ -31,6 +31,13 @@ pub fn init(refresh_period_ns: u64, safety_margin_ns: u64) -> Pacer noalloc {
     )
 }
 
+fn smooth(previous: u64, sample: u64) -> u64 noalloc {
+    if previous == 0 {
+        return sample
+    }
+    (previous / 8) * 7 + sample / 8 + ((previous % 8) * 7 + sample % 8) / 8
+}
+
 pub fn record_completion(mut p: Pacer, submit_ns: u64, complete_ns: u64) noalloc {
     let gpu_ns = if complete_ns > submit_ns {
         complete_ns - submit_ns
@@ -40,19 +47,11 @@ pub fn record_completion(mut p: Pacer, submit_ns: u64, complete_ns: u64) noalloc
     p.last_submit_ns = submit_ns
     p.last_complete_ns = complete_ns
     p.last_gpu_ns = gpu_ns
-    if p.ema_gpu_ns == 0 {
-        p.ema_gpu_ns = gpu_ns
-    } else {
-        p.ema_gpu_ns = (p.ema_gpu_ns * 7 + gpu_ns) / 8
-    }
+    p.ema_gpu_ns = smooth(p.ema_gpu_ns, gpu_ns)
 }
 
 pub fn record_cpu_encode(mut p: Pacer, cpu_ns: u64) noalloc {
-    if p.ema_cpu_ns == 0 {
-        p.ema_cpu_ns = cpu_ns
-    } else {
-        p.ema_cpu_ns = (p.ema_cpu_ns * 7 + cpu_ns) / 8
-    }
+    p.ema_cpu_ns = smooth(p.ema_cpu_ns, cpu_ns)
 }
 
 pub fn compute_delay_ns(p: Pacer, now_ns: u64, present_mode: u32, headless: bool) -> u64 noalloc {
@@ -62,8 +61,8 @@ pub fn compute_delay_ns(p: Pacer, now_ns: u64, present_mode: u32, headless: bool
     if p.last_submit_ns == 0 || p.ema_gpu_ns == 0 {
         return 0
     }
-    let est_gpu_done = p.last_submit_ns + p.ema_gpu_ns
-    let lead = p.ema_cpu_ns + p.safety_margin_ns
+    let est_gpu_done = int.saturating_add(p.last_submit_ns, p.ema_gpu_ns)
+    let lead = int.saturating_add(p.ema_cpu_ns, p.safety_margin_ns)
     if est_gpu_done <= lead {
         return 0
     }

@@ -267,6 +267,10 @@ pub fn bind_compute(mut enc: Encoder, pso_id: u32) {
     list.put_word_le(mut enc.buf, pso_id)
 }
 
+fn push_size(len: u64) -> u64 noalloc {
+    (8 + len + 7) & 18446744073709551608
+}
+
 pub fn push_const(
     mut enc: Encoder,
     stage_mask: u16,
@@ -278,7 +282,7 @@ pub fn push_const(
     if dlen > 128 || off_u64 + dlen > 128 {
         return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
     }
-    let pkt_size: u64 = (8 + dlen + 7) & 18446744073709551608
+    let pkt_size: u64 = push_size(dlen)
     list.put_word_le(mut enc.buf, OP_PUSH_CONST)
     let size: u16 = int.truncate(pkt_size)
     list.put_word_le(mut enc.buf, size)
@@ -674,7 +678,7 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
             let p_off = stream[off + 6]
             let p_len: u64 = int.widen(stream[off + 7])
             let p_off_u64: u64 = int.widen(p_off)
-            if p_len > 128 || p_off_u64 + p_len > 128 || 8 + p_len > sz {
+            if p_len > 128 || p_off_u64 + p_len > 128 || sz != push_size(p_len) {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
             let mut payload: Bytes = list.with_capacity(p_len)
@@ -789,12 +793,16 @@ pub fn decode_all(stream: Bytes) -> Result[List[Packet], gfx.GfxError] {
             if sz != 24 {
                 return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
             }
+            let index_type: u32 = list.word_le(stream, off + 16)
+            if index_type > INDEX_U32 {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_CMD))
+            }
             list.push(
                 mut out,
                 BindIndex(
                     buf_id: list.word_le(stream, off + 4),
                     offset: list.word_le(stream, off + 8),
-                    index_type: list.word_le(stream, off + 16),
+                    index_type: index_type,
                 ),
             )
         } else if op == OP_DRAW_INDEXED {
