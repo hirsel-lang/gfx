@@ -22,6 +22,15 @@ Declare `Foreign("hirsel.ai/gfx@1/gfx/Gfx")` and launch with a matching
 `libxkbcommon` through the toolchain System provider. No `libhgfx.a`, generated
 archive, or package build script is required.
 
+Dropping a context waits for outstanding work, destroys Vulkan resources,
+closes any Wayland window, then releases the System session. Setup failures
+unwind the resources already acquired. A resource from an earlier context
+stays invalid even if the device reuses its numeric ID.
+
+On macOS the standalone package is `hirsel.ai/gfx/metal@1`, with grant
+`Foreign=hirsel.ai/gfx/metal@1/metal/MetalService`. The combined root still
+requires a compiler that discards foreign calls in inactive target branches.
+
 ## Frames and resources
 
 Call `gfx.frame_begin` to acquire a frame. A `Ready(timing)` result permits
@@ -40,6 +49,10 @@ spans, and consume them with `upload_scatter` before `frame_encode`. Source
 ranges are checked before the first write. The operation preserves list order
 and rejects stale or wrong-slot destinations.
 
+Use `gpu_time(mut ctx, frame_id, first, last)` to read elapsed time between
+two timestamp commands. Handle `NotReady` before completion, `Expired` after
+slot reuse and `Unsupported` on devices without the required counters.
+
 ## Window and input
 
 A non-headless context opens a Wayland window and uses xkbcommon for keyboard
@@ -48,9 +61,16 @@ Wayland synchronously. Pointer records preserve compositor timestamps and
 include monotonic receipt timestamps in the timed record helpers. Relative
 mouse capture is exposed by `set_cursor_locked`.
 
-Clipboard and display enumeration are currently unsupported on this Linux
-System path and return `ERR_UNSUPPORTED`. The API does not synthesize values
-for those operations.
+`displays` reads completed Wayland outputs. `display_modes` returns the current
+mode for a known output. Headless contexts return `ERR_UNSUPPORTED` for both
+queries and clipboard operations. On Wayland, an unfocused window reports
+`ERR_NO_FOCUS`. A focused read with no text clears the output and returns
+`Ok(false)`. Text transfers require System support for bounded descriptor I/O
+and currently return `ERR_UNSUPPORTED`.
+
+Window creation requires a System runtime that accepts the extended Wayland
+protocol table and geometry events. Runtimes that only accept the original
+seven interfaces reject setup before output discovery.
 
 ## Checks
 
@@ -60,6 +80,8 @@ Use the shared Hirsel kit and cache. The package law is
 hirsel test . --all --exact hirsel.ai/gfx@1/vulkan/native_frame
 ```
 
-A live consumer can bind the package and run
-`local/gfx_headless_law@0/readback/headless_frame_readback` with real Vulkan.
+The headless consumer law `local/gfx_headless_law@0/session/session_lifetime`
+reopens the device after dropping contexts at setup, resource creation,
+acquisition, encoding and submission. It then verifies a 13 × 7 clear,
+mapped upload, readback and delayed timestamp result.
 The Ramshoot game run is owned by the consumer repository.

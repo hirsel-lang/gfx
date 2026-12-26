@@ -3,7 +3,7 @@ pkg_v1.Package(
     version: "0.1.0",
     min_hirsel: "0.5.0",
     charge: ChargeV1,
-    sources: [("readback.hirsel", "readback"), ("render.hirsel", "render")],
+    sources: [("session.hirsel", "session"), ("readback.hirsel", "readback"), ("render.hirsel", "render")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("gpu", Path(package: "hirsel.ai/gfx", major: 1, path: "../gfx", authority: [Foreign])),

@@ -1,0 +1,102 @@
+@test
+fn session_lifetime(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    for stage in 0u32 .. 6 {
+        let _ = session_stage(f, stage)?
+    }
+    Ok(())
+}
+
+fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.GfxError] waits {
+    let mut ctx = gpu.create(f, 13, 7, gpu.FLAG_HEADLESS, "", [])?
+    gpu.set_present_mode(mut ctx, gpu.PRESENT_LOW_LATENCY_PACED)?
+    let s = gpu.get_surface_info(mut ctx)?
+    assert(s.pixel_w == 13 && s.pixel_h == 7 && s.caps_bits & gpu.CAP_HEADLESS != 0)
+    if stage == 0 {
+        match target.os {
+            Linux => {
+                match gpu.displays(mut ctx) {
+                    Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED),
+                    _ => fail("headless context has no Wayland outputs"),
+                }
+                let mut out: Bytes = [99]
+                match gpu.get_clipboard_text(mut ctx, mut out) {
+                    Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED && list.is_empty(out)),
+                    _ => fail("headless context has no Wayland selection"),
+                }
+            },
+            _ => (),
+        }
+        return Ok(gpu.NotReady)
+    }
+    let color = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 13,
+            height: 7,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_RT | gpu.TEX_TRANSFER_SRC,
+            sample_count: 1,
+        ),
+    )?
+    let dst = gpu.create_buffer(mut ctx, 364, gpu.USAGE_READBACK)?
+    let src = gpu.create_scatter_buffer(mut ctx, 16, gpu.USAGE_UNIFORM, 0)?
+    if stage == 1 {
+        return Ok(gpu.NotReady)
+    }
+    let Ready(t) = gpu.frame_begin(mut ctx)? else {
+        fail("headless acquire")
+    }
+    assert(t.frame_id == 1)
+    if stage == 2 {
+        return Ok(gpu.NotReady)
+    }
+    let mut writes = gpu.new_scatter(ctx, 2)?
+    gpu.begin_scatter(ctx, mut writes)?
+    gpu.scatter_span(mut writes, src, 0, gpu.SourceA, 0, 4)?
+    gpu.scatter_span(mut writes, src, 4, gpu.SourceU32, 0, 1)?
+    gpu.upload_scatter(mut ctx, mut writes, [1, 2, 3, 4], [], [], [0])?
+    let mut enc = gpu.cmd.new_encoder(128)
+    gpu.cmd.timestamp(mut enc, 0)
+    gpu.cmd.begin_render(
+        mut enc,
+        gpu.texture_id(color),
+        gpu.TEX_ID_NONE,
+        gpu.TEX_ID_NONE,
+        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0,
+        13,
+        7,
+    )
+    gpu.cmd.end_render(mut enc)
+    gpu.cmd.timestamp(mut enc, 63)
+    gpu.cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(color), gpu.buffer_id(dst), 0, 0, 13, 7)
+    gpu.frame_encode(mut ctx, gpu.cmd.finish(take enc))?
+    if stage == 3 {
+        return Ok(gpu.NotReady)
+    }
+    gpu.frame_latch_and_submit(mut ctx, src, 8, [1.0])?
+    if stage == 4 {
+        return Ok(gpu.NotReady)
+    }
+    let _ = gpu.gpu_time(mut ctx, t.frame_id, 0, 63)?
+    gpu.wait_idle(mut ctx)?
+    let mut pixels: Bytes = []
+    list.fill(mut pixels, 364, 0)
+    gpu.download_u8(mut ctx, dst, 0, mut pixels)?
+    for i in 0u64 .. 91 {
+        assert((list.word_le(pixels, 4 * i) : u32) == 0xffff00ff)
+    }
+    let timing = gpu.gpu_time(mut ctx, t.frame_id, 0, 63)?
+    match timing {
+        gpu.Nanoseconds(ns) => assert(float.ge(ns, 0.0)),
+        gpu.Unsupported => (),
+        _ => fail("missing retired timestamps"),
+    }
+    Ok(timing)
+}
