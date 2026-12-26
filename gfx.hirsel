@@ -402,6 +402,7 @@ pub opaque resource type Buffer {
     p: foreign.Ptr[BufferHandle],
     owner: Unique,
     size_bytes: u64,
+    scatter_token: u64,
     bindless_id: u32
 } drop(b) {
     let _ = native.destroy_buffer(b.f, b.p)
@@ -963,15 +964,145 @@ pub fn create_buffer(
         None => Error(error_for_code(ERR_OOM)),
         Some(p) => {
             let bid = native.buffer_bindless_id(ctx.f, ctx.p, p)
-            match Buffer(f: ctx.f, p: p, owner: ctx.identity, size_bytes, bindless_id: bid) {
-                Ok(take buf) => Ok(take buf),
-                Error((_, (grant, handle, _, _, _))) => {
-                    let _ = native.destroy_buffer(grant, handle)
-                    Error(error_for_code(ERR_OOM))
-                },
-            }
+            wrap_buffer(ctx, p, size_bytes, bid, 0)
         },
     }
+}
+
+fn wrap_buffer(
+    ctx: Context,
+    p: foreign.Ptr[BufferHandle],
+    size_bytes: u64,
+    bindless_id: u32,
+    scatter_token: u64,
+) -> Result[Buffer, GfxError] waits {
+    match Buffer(f: ctx.f, p: p, owner: ctx.identity, size_bytes, scatter_token, bindless_id) {
+        Ok(take buf) => Ok(take buf),
+        Error((_, (grant, handle, _, _, _, _))) => {
+            let _ = native.destroy_buffer(grant, handle)
+            Error(error_for_code(ERR_OOM))
+        },
+    }
+}
+
+pub const FRAME_SLOTS: u64 = 2
+
+pub const MAX_SCATTER_SPANS: u64 = 64
+
+const SCATTER_FIELDS: u64 = 6
+
+/// The three byte loans and the word loan passed to upload_scatter, in order.
+pub type ScatterSource = SourceA | SourceB | SourceC | SourceU32
+
+pub opaque type Scatter {
+    owner: Unique,
+    frame: Option[u64],
+    limit: u64,
+    spans: List[u64]
+}
+
+/// Create a mapped host-ring destination dedicated to one zero-based in-flight slot.
+pub fn create_scatter_buffer(
+    mut ctx: Context,
+    size_bytes: u64,
+    usage_flags: u32,
+    frame_slot: u64,
+) -> Result[Buffer, GfxError] waits {
+    if frame_slot >= FRAME_SLOTS || size_bytes == 0 || usage_flags & USAGE_DEVICE_ONLY != 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let mut identity: List[u64] = [0, 0]
+    match native.create_scatter_buffer(
+        ctx.f,
+        ctx.p,
+        size_bytes,
+        usage_flags,
+        frame_slot,
+        mut identity,
+    ) {
+        None => Error(error_for_code(ERR_OOM)),
+        Some(p) => wrap_buffer(ctx, p, size_bytes, int.narrow(identity[0]), identity[1]),
+    }
+}
+
+/// Allocate only descriptors. No payload storage or GPU commands are needed.
+pub fn new_scatter(ctx: Context, capacity: u64) -> Result[Scatter, GfxError] {
+    if capacity == 0 || capacity > MAX_SCATTER_SPANS {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let limit = capacity * SCATTER_FIELDS
+    Ok(Scatter(owner: ctx.identity, frame: None, limit, spans: list.with_capacity(limit)))
+}
+
+/// Start or discard and restart a scatter on the current Ready frame, before frame_encode.
+pub fn begin_scatter(ctx: Context, mut scatter: Scatter) -> Result[(), GfxError] {
+    scatter.frame = None
+    if ctx.identity != scatter.owner || ctx.upload_frame == None {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    list.clear(mut scatter.spans)
+    scatter.frame = ctx.upload_frame
+    Ok(())
+}
+
+/// Destination offsets are bytes. First and count are source elements (words for SourceU32).
+pub fn scatter_span(
+    mut scatter: Scatter,
+    dst: Buffer,
+    dst_off: u64,
+    source: ScatterSource,
+    first: u64,
+    count: u64,
+) -> Result[(), GfxError] {
+    if scatter.frame == None
+        || dst.owner != scatter.owner
+        || dst.scatter_token == 0
+        || dst_off > dst.size_bytes {
+        scatter.frame = None
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if count == 0 {
+        return Ok(())
+    }
+    if list.len(scatter.spans) == scatter.limit {
+        scatter.frame = None
+        return Error(error_for_code(ERR_OOM))
+    }
+    let index: u64 = match source {
+        SourceA => 0,
+        SourceB => 1,
+        SourceC => 2,
+        SourceU32 => 3,
+    }
+    list.push(mut scatter.spans, int.widen(dst.bindless_id))
+    list.push(mut scatter.spans, dst.scatter_token)
+    list.push(mut scatter.spans, dst_off)
+    list.push(mut scatter.spans, index)
+    list.push(mut scatter.spans, first)
+    list.push(mut scatter.spans, count)
+    Ok(())
+}
+
+/// Consume the descriptors. The native call validates every range and live slot before copying.
+pub fn upload_scatter(
+    mut ctx: Context,
+    mut scatter: Scatter,
+    a: Bytes,
+    b: Bytes,
+    c: Bytes,
+    words: List[u32],
+) -> Result[(), GfxError] waits {
+    let Some(frame) = scatter.frame else {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    scatter.frame = None
+    if ctx.identity != scatter.owner || ctx.upload_frame != Some(frame) {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if list.is_empty(scatter.spans) {
+        return Ok(())
+    }
+    status(native.upload_scatter(ctx.f, ctx.p, frame, scatter.spans, a, b, c, words))
 }
 
 pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] waits {

@@ -245,6 +245,38 @@ type Streams {
     history: gpu.Buffer
 }
 
+fn snapshot(mut enc: gpu.cmd.Encoder, buffers: Streams, base: u64) {
+    let history = gpu.buffer_id(buffers.history)
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.lights), history, 0, base, CARDS)
+    gpu.cmd.copy_buffer(
+        mut enc,
+        gpu.buffer_id(buffers.records),
+        history,
+        0,
+        base + CARDS,
+        SLOTS * 64,
+    )
+    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.indices), history, 0, base + IDS, SLOTS * 4)
+    gpu.cmd.copy_buffer(
+        mut enc,
+        gpu.buffer_id(buffers.contacts),
+        history,
+        0,
+        base + HITS,
+        SLOTS * 8,
+    )
+}
+
+fn record_spans(count: u64) -> Inline[(u64, u64), 3] {
+    if count == SLOTS {
+        [(0, SLOTS), (0, 0), (0, 0)]
+    } else if count == 158 {
+        [(5, 137), (1580, 1599), (SLOTS - 7, SLOTS)]
+    } else {
+        [(0, 701), (2144, 2165), (SLOTS - 21, SLOTS)]
+    }
+}
+
 fn stream_frames(
     mut ctx: gpu.Context,
     mut batch: gpu.UploadBatch,
@@ -255,7 +287,6 @@ fn stream_frames(
     mut expected: Bytes,
 ) -> Result[(), gpu.GfxError] waits {
     let counts: Inline[u64, 7] = [158, 743, SLOTS, 0, 158, 0, 743]
-    let history = gpu.buffer_id(buffers.history)
     for frame in 0u64 .. 7 {
         begin(mut ctx)?
         let base = frame * FRAME_BYTES
@@ -265,31 +296,7 @@ fn stream_frames(
             refused(gpu.prepend_uploads(mut ctx, mut batch, mut enc.buf), gpu.ERR_INVALID_ARG)
         }
         gpu.cmd.reset(mut enc)
-        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.lights), history, 0, base, CARDS)
-        gpu.cmd.copy_buffer(
-            mut enc,
-            gpu.buffer_id(buffers.records),
-            history,
-            0,
-            base + CARDS,
-            SLOTS * 64,
-        )
-        gpu.cmd.copy_buffer(
-            mut enc,
-            gpu.buffer_id(buffers.indices),
-            history,
-            0,
-            base + IDS,
-            SLOTS * 4,
-        )
-        gpu.cmd.copy_buffer(
-            mut enc,
-            gpu.buffer_id(buffers.contacts),
-            history,
-            0,
-            base + HITS,
-            SLOTS * 8,
-        )
+        snapshot(mut enc, buffers, base)
         gpu.begin_uploads(ctx, mut batch)?
         let count = counts[frame]
         if count > 0 {
@@ -304,13 +311,7 @@ fn stream_frames(
             }
             gpu.batch_u8(mut batch, buffers.lights, 0, list.slice(src, 0, lights))?
             list.copy_from_slice(mut expected, base, list.slice(src, 0, lights))
-            let spans: Inline[(u64, u64), 3] = if dense {
-                [(0, SLOTS), (0, 0), (0, 0)]
-            } else if count == 158 {
-                [(5, 137), (1580, 1599), (SLOTS - 7, SLOTS)]
-            } else {
-                [(0, 701), (2144, 2165), (SLOTS - 21, SLOTS)]
-            }
+            let spans = record_spans(count)
             for i in 0u64 .. 3 {
                 let (lo, hi) = spans[i]
                 let off = lo * 64
@@ -388,6 +389,237 @@ fn headless_host_ring_batches(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
     let mut got = filled(FRAME_BYTES * 7, 0)
     gpu.download_u8(mut ctx, buffers.history, 0, mut got)?
     assert(list.compare_bytes(got, expected) == Equal)
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
+fn dropped_destination(
+    mut ctx: gpu.Context,
+    mut writes: gpu.Scatter,
+) -> Result[(), gpu.GfxError] waits {
+    let temp = gpu.create_scatter_buffer(mut ctx, 8, gpu.USAGE_STORAGE, 0)?
+    gpu.scatter_span(mut writes, temp, 0, gpu.SourceA, 0, 4)
+}
+
+fn scatter_boundaries(f: Foreign[gpu.Gfx], mut ctx: gpu.Context) -> Result[(), gpu.GfxError] waits {
+    for capacity in [0u64, gpu.MAX_SCATTER_SPANS + 1, int.U64_MAX] {
+        match gpu.new_scatter(ctx, capacity) {
+            Error(err) => assert(err.code == gpu.ERR_INVALID_ARG),
+            Ok(_) => fail("invalid scatter capacity"),
+        }
+    }
+    for pair in [(gpu.USAGE_DEVICE_ONLY, 0u64), (gpu.USAGE_STORAGE, gpu.FRAME_SLOTS)] {
+        let (flags, slot) = pair
+        match gpu.create_scatter_buffer(mut ctx, 12, flags, slot) {
+            Error(err) => assert(err.code == gpu.ERR_INVALID_ARG),
+            Ok(_) => fail("invalid scatter buffer"),
+        }
+    }
+    let mut other = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", list.new())?
+    let alien = gpu.create_scatter_buffer(mut other, 12, gpu.USAGE_READBACK, 0)?
+    let dst = gpu.create_scatter_buffer(mut ctx, 12, gpu.USAGE_READBACK, 0)?
+    let next = gpu.create_scatter_buffer(mut ctx, 12, gpu.USAGE_READBACK, 1)?
+    let plain = gpu.create_buffer(mut ctx, 12, gpu.USAGE_HOST_RING)?
+    let mut writes = gpu.new_scatter(ctx, 2)?
+    let mut src: Bytes = [0xaa, 1, 2, 3, 4, 5, 0xbb]
+    let empty: Bytes = list.new()
+    let words: List[u32] = [0, 0x81ff00fe]
+    let seed = filled(12, 0x55)
+    let mut got = filled(12, 0)
+    gpu.upload_u8(mut ctx, dst, 0, seed)?
+    gpu.upload_u8(mut ctx, next, 0, seed)?
+    refused(gpu.begin_scatter(ctx, mut writes), gpu.ERR_INVALID_ARG)
+    begin(mut other)?
+    match gpu.try_frame_begin(mut ctx)? {
+        Started(Ready(t)) => assert(t.frame_id == 1),
+        _ => fail("idle frame did not begin"),
+    }
+    for bad in 0u64 .. 11 {
+        gpu.begin_scatter(ctx, mut writes)?
+        gpu.scatter_span(mut writes, dst, 0, gpu.SourceA, 1, 4)?
+        match bad {
+            0 => gpu.scatter_span(mut writes, dst, 1, gpu.SourceA, int.U64_MAX, 1)?,
+            1 => gpu.scatter_span(mut writes, dst, 0, gpu.SourceA, 6, 2)?,
+            2 => gpu.scatter_span(mut writes, dst, 0, gpu.SourceU32, 0, int.U64_MAX)?,
+            3 => gpu.scatter_span(mut writes, dst, 9, gpu.SourceU32, 0, 1)?,
+            4 => gpu.scatter_span(mut writes, dst, 0, gpu.SourceU32, 2, 1)?,
+            5 => gpu.scatter_span(mut writes, next, 0, gpu.SourceA, 0, 4)?,
+            6 => dropped_destination(mut ctx, mut writes)?,
+            7 => refused(
+                gpu.scatter_span(mut writes, alien, 0, gpu.SourceA, 0, 1),
+                gpu.ERR_INVALID_ARG,
+            ),
+            8 => refused(
+                gpu.scatter_span(mut writes, plain, 0, gpu.SourceA, 0, 1),
+                gpu.ERR_INVALID_ARG,
+            ),
+            9 => refused(
+                gpu.scatter_span(mut writes, dst, int.U64_MAX, gpu.SourceA, 0, 1),
+                gpu.ERR_INVALID_ARG,
+            ),
+            _ => {
+                gpu.scatter_span(mut writes, dst, 1, gpu.SourceA, 2, 2)?
+                refused(gpu.scatter_span(mut writes, dst, 2, gpu.SourceA, 3, 1), gpu.ERR_OOM)
+            },
+        }
+        refused(
+            gpu.upload_scatter(mut ctx, mut writes, src, empty, empty, words),
+            gpu.ERR_INVALID_ARG,
+        )
+        gpu.download_u8(mut ctx, dst, 0, mut got)?
+        assert(list.compare_bytes(got, seed) == Equal)
+    }
+    gpu.download_u8(mut ctx, next, 0, mut got)?
+    assert(list.compare_bytes(got, seed) == Equal)
+    gpu.begin_scatter(ctx, mut writes)?
+    gpu.scatter_span(mut writes, dst, 0, gpu.SourceA, 0, 4)?
+    refused(
+        gpu.upload_scatter(mut other, mut writes, src, empty, empty, words),
+        gpu.ERR_INVALID_ARG,
+    )
+    submit(mut other, alien, empty)?
+    gpu.begin_scatter(ctx, mut writes)?
+    gpu.scatter_span(mut writes, dst, 3, gpu.SourceA, 1, 5)?
+    gpu.scatter_span(mut writes, dst, 5, gpu.SourceU32, 1, 1)?
+    gpu.scatter_span(mut writes, dst, 12, gpu.SourceB, 0, 0)?
+    src[1] = 9
+    gpu.upload_scatter(mut ctx, mut writes, src, empty, empty, words)?
+    refused(gpu.upload_scatter(mut ctx, mut writes, src, empty, empty, words), gpu.ERR_INVALID_ARG)
+    gpu.download_u8(mut ctx, dst, 0, mut got)?
+    let expected: Bytes = [0x55, 0x55, 0x55, 9, 2, 0xfe, 0, 0xff, 0x81, 0x55, 0x55, 0x55]
+    assert(list.compare_bytes(got, expected) == Equal)
+    gpu.begin_scatter(ctx, mut writes)?
+    gpu.scatter_span(mut writes, next, 0, gpu.SourceA, 0, 4)?
+    gpu.frame_encode(mut ctx, empty)?
+    let mut probe = gpu.new_scatter(ctx, 1)?
+    refused(gpu.begin_scatter(ctx, mut probe), gpu.ERR_INVALID_ARG)
+    gpu.frame_latch_and_submit(mut ctx, dst, 0, list.new())?
+    begin(mut ctx)?
+    refused(gpu.upload_scatter(mut ctx, mut writes, src, empty, empty, words), gpu.ERR_INVALID_ARG)
+    submit(mut ctx, next, empty)
+}
+
+fn new_streams(
+    mut ctx: gpu.Context,
+    slot: u64,
+    seed: Bytes,
+) -> Result[Streams, gpu.GfxError] waits {
+    let usage = gpu.USAGE_STORAGE
+    let buffers = Streams(
+        lights: gpu.create_scatter_buffer(mut ctx, CARDS, usage, slot)?,
+        records: gpu.create_scatter_buffer(mut ctx, SLOTS * 64, usage, slot)?,
+        indices: gpu.create_scatter_buffer(mut ctx, SLOTS * 4, usage | gpu.USAGE_INDEX, slot)?,
+        contacts: gpu.create_scatter_buffer(mut ctx, SLOTS * 8, usage, slot)?,
+        history: gpu.create_buffer(mut ctx, FRAME_BYTES * 4, gpu.USAGE_READBACK)?,
+    )
+    gpu.upload_u8(mut ctx, buffers.lights, 0, list.slice(seed, 0, CARDS))?
+    gpu.upload_u8(mut ctx, buffers.records, 0, list.slice(seed, CARDS, IDS))?
+    gpu.upload_u8(mut ctx, buffers.indices, 0, list.slice(seed, IDS, HITS))?
+    gpu.upload_u8(mut ctx, buffers.contacts, 0, list.slice(seed, HITS, FRAME_BYTES))?
+    Ok(take buffers)
+}
+
+fn scatter_frames(
+    mut ctx: gpu.Context,
+    mut writes: gpu.Scatter,
+    ring: List[Streams],
+    mut enc: gpu.cmd.Encoder,
+    mut src: Bytes,
+    mut ids: List[u32],
+) -> Result[(), gpu.GfxError] waits {
+    let counts: Inline[u64, 8] = [158, 743, SLOTS, 158, 0, SLOTS, 743, 0]
+    for frame in 0u64 .. 8 {
+        let Ready(timing) = gpu.frame_begin(mut ctx)? else {
+            fail("headless frame did not begin")
+        }
+        let slot = (timing.frame_id - 1) % gpu.FRAME_SLOTS
+        assert(slot == frame % 2)
+        let direct = view ring[slot * 2]
+        let target = view ring[slot * 2 + 1]
+        let count = counts[frame]
+        for i in 0u64 .. FRAME_BYTES {
+            src[i] = int.narrow((i * 13 + frame * 47) % 251)
+        }
+        let lights = list.slice(src, 0, CARDS)
+        let records = list.slice(src, CARDS, IDS)
+        let contacts = list.slice(src, HITS, FRAME_BYTES)
+        gpu.begin_scatter(ctx, mut writes)?
+        if count > 0 {
+            let n = if count == SLOTS {
+                CARDS
+            } else {
+                96u64
+            }
+            gpu.upload_u8(mut ctx, direct.lights, 0, list.slice(lights, 0, n))?
+            gpu.scatter_span(mut writes, target.lights, 0, gpu.SourceA, 0, n)?
+            let spans = record_spans(count)
+            for i in 0u64 .. 3 {
+                let (lo, hi) = spans[i]
+                let off = lo * 64
+                gpu.upload_u8(mut ctx, direct.records, off, list.slice(records, off, hi * 64))?
+                gpu.scatter_span(mut writes, target.records, off, gpu.SourceB, off, (hi - lo) * 64)?
+            }
+            for i in 0u64 .. count {
+                ids[i + 1] = int.narrow((frame + 1) * 0x10000000 + count - i)
+            }
+            gpu.upload_u32(mut ctx, direct.indices, 0, list.slice(ids, 1, count + 1))?
+            gpu.scatter_span(mut writes, target.indices, 0, gpu.SourceU32, 1, count)?
+            let start = if count == SLOTS {
+                0u64
+            } else {
+                40u64
+            }
+            gpu.upload_u8(mut ctx, direct.contacts, start, list.slice(contacts, start, count * 8))?
+            gpu.scatter_span(
+                mut writes,
+                target.contacts,
+                start,
+                gpu.SourceC,
+                start,
+                count * 8 - start,
+            )?
+        }
+        gpu.upload_scatter(mut ctx, mut writes, lights, records, contacts, ids)?
+        gpu.cmd.reset(mut enc)
+        snapshot(mut enc, direct, (frame / 2) * FRAME_BYTES)
+        snapshot(mut enc, target, (frame / 2) * FRAME_BYTES)
+        submit(mut ctx, target.lights, enc.buf)?
+    }
+    Ok(())
+}
+
+@test
+fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", list.new())?
+    scatter_boundaries(f, mut ctx)?
+    let mut ring: List[Streams] = list.with_capacity(4)
+    for slot in 0u64 .. gpu.FRAME_SLOTS {
+        let seed = filled(FRAME_BYTES, int.narrow(0x5a + slot))
+        for _ in 0u64 .. 2 {
+            let take buffers = new_streams(mut ctx, slot, seed)?
+            list.push(mut ring, take buffers)
+        }
+    }
+    let mut writes = gpu.new_scatter(ctx, 6)?
+    let mut enc = gpu.cmd.new_encoder(320)
+    let mut src = filled(FRAME_BYTES, 0)
+    let mut ids: List[u32] = list.with_capacity(SLOTS + 1)
+    list.fill(mut ids, SLOTS + 1, 0)
+    let run = bound bytes 0 {
+        scatter_frames(mut ctx, mut writes, ring, mut enc, mut src, mut ids)
+    }
+    match take run {
+        Ok(take frames) => frames?,
+        Error(_) => fail("scatter frame path allocated"),
+    }
+    let mut direct = filled(FRAME_BYTES * 4, 0)
+    let mut actual = filled(FRAME_BYTES * 4, 0xff)
+    for slot in 0u64 .. gpu.FRAME_SLOTS {
+        gpu.download_u8(mut ctx, ring[slot * 2].history, 0, mut direct)?
+        gpu.download_u8(mut ctx, ring[slot * 2 + 1].history, 0, mut actual)?
+        assert(list.compare_bytes(direct, actual) == Equal)
+        assert(actual[CARDS + 1000 * 64] == int.narrow(0x5a + slot))
+    }
     assert_no_validation_errors(ctx)
     Ok(())
 }

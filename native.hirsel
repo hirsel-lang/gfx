@@ -1,6 +1,6 @@
 //! Foreign C ABI declarations for the libhgfx native GPU and windowing symbols.
 
-// Foreign declarations for all 39 `hgfx_*` symbols (c/hgfx.h).
+// Foreign declarations for all 41 `hgfx_*` symbols (c/hgfx.h).
 // The manifest pins this interface to the process's initial thread.
 /// Returns 1 when called on the process's initial OS thread, 0 otherwise.
 pub fn is_initial_thread(f: Foreign[gfx.Gfx]) -> u32 waits
@@ -152,6 +152,26 @@ pub fn create_buffer(
     size_bytes: u64,
     usage_flags: u32,
 ) -> Option[foreign.Ptr[gfx.BufferHandle]] waits
+
+pub fn create_scatter_buffer(
+    f: Foreign[gfx.Gfx],
+    ctx: foreign.Ptr[gfx.ContextHandle],
+    size_bytes: u64,
+    usage_flags: u32,
+    frame_slot: u64,
+    mut identity: List[u64],
+) -> Option[foreign.Ptr[gfx.BufferHandle]] waits
+
+pub fn upload_scatter(
+    f: Foreign[gfx.Gfx],
+    ctx: foreign.Ptr[gfx.ContextHandle],
+    frame_id: u64,
+    spans: List[u64],
+    a: Bytes,
+    b: Bytes,
+    c: Bytes,
+    words: List[u32],
+) -> i32 waits
 
 pub fn destroy_buffer(f: Foreign[gfx.Gfx], take buf: foreign.Ptr[gfx.BufferHandle]) -> i32 waits
 

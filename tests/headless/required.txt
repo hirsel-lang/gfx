@@ -10,6 +10,7 @@ local/gfx_headless_law@0/render/headless_uploads_larger_than_staging
 local/gfx_headless_law@0/render/headless_texture_larger_than_staging
 local/gfx_headless_law@0/render/headless_many_small_uploads
 local/gfx_headless_law@0/render/headless_host_ring_batches
+local/gfx_headless_law@0/render/headless_host_ring_scatter
 local/gfx_headless_law@0/render/headless_uploads_survive_until_submitted
 local/gfx_headless_law@0/render/headless_resources_dropped_in_flight
 local/gfx_headless_law@0/render/headless_resources_dropped_before_submit

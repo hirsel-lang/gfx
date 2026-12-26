@@ -10,7 +10,7 @@ extern "C" {
 /*
  * hirsel.ai/gfx — Direct Metal 3 and Vulkan 1.3 GPU, windowing, and input bridge.
  *
- * Exactly 39 exported symbols, all carrying the `hgfx_` prefix.
+ * Exactly 41 exported symbols, all carrying the `hgfx_` prefix.
  * Zero callbacks into Hirsel. Zero SDL3 / SDL_gpu. Zero runtime
  * shader compiler.
  *
@@ -280,6 +280,15 @@ uint32_t hgfx_pipeline_id(void *pso);
 int64_t  hgfx_save_pso_cache(void *ctx, uint8_t *out_ptr, uint64_t out_cap);
 
 void *hgfx_create_buffer(void *ctx, uint64_t size_bytes, uint32_t usage_flags);
+/* identity receives [bindless id, lifetime token]. frame_slot is zero based. */
+void *hgfx_create_scatter_buffer(void *ctx, uint64_t size_bytes, uint32_t usage_flags,
+    uint64_t frame_slot, uint64_t *identity, uint64_t identity_len);
+/* spans is a sequence of [id, token, dst byte offset, source (a/b/c/words), first, count].
+ * first and count are in source elements. The sources are borrowed only during this call. */
+#define HGFX_SCATTER_MAX_SPANS 64u
+int32_t hgfx_upload_scatter(void *ctx, uint64_t frame_id, const uint64_t *spans, uint64_t spans_len,
+    const uint8_t *a, uint64_t a_len, const uint8_t *b, uint64_t b_len,
+    const uint8_t *c, uint64_t c_len, const uint32_t *words, uint64_t words_len);
 int32_t     hgfx_destroy_buffer(void *buf);
 uint32_t    hgfx_buffer_bindless_id(void *ctx, void *buf);
 

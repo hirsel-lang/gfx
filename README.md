@@ -3,7 +3,7 @@
 Direct **Metal 3 + Cocoa** (macOS `aarch64`) and **Vulkan 1.3 + Wayland** (Linux `x86_64`) GPU, windowing, and raw input library for Hirsel.
 
 - **Zero SDL3 / SDL_gpu**, **zero `dlopen`/`dlsym`**, **zero runtime shader compilers**, **zero callbacks into Hirsel (FFI-1)**, and **zero `CAMetalDisplayLink`**.
-- **Exact 39 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
+- **41 exported C symbols** (`c/hgfx.h`), all `hgfx_`-prefixed and audited for FFI-3 ELF and Mach-O hygiene.
 - **Single-loan binary command stream** (`cmd.hirsel` ↔ `c/hgfx_cmd.c`): 18 8-byte-aligned opcodes covering barriers, buffer copies/zero-fills, compute dispatches, dynamic-rendering passes, dynamic state, indexed/indirect draws, face-aligned instanced SDF decals (`HGFX_OP_DRAW_SDF_DECALS`), timestamps, and texture readback. Every packet, vertex, instance and push-constant layout shared by Hirsel, C and the shaders is in [`docs/layouts.md`](docs/layouts.md).
 - **Caller-configurable forward rendering**: caller controls resolution, refresh period, MSAA sample count (including memoryless tile attachments on Metal), depth polarity, alpha-to-coverage cutouts, instanced face-aligned SDF decals with slope-scaled depth bias over memoryless depth (caller-supplied single-channel SDF atlas; zero shipped glyphs or icons), and buffer capacities.
 - **Pipelines**: paged voxel forward (caller `voxel_size` and RGBA8 material palette), hirsel.ai/ui_im immediate-mode UI (24-byte vertex with per-vertex mode flags), instanced SDF decals, and an instanced static-mesh pipeline (per-instance affine transform and color, flat face normals; `cmd.draw_mesh_instances`).
@@ -111,7 +111,75 @@ and fills the initialized bytes of the caller's destination from the given
 offset. A buffer from another context, a buffer without readback usage, or
 an out-of-range byte span returns `ERR_INVALID_ARG`.
 
-### Batch sparse buffer writes
+### Scatter directly into mapped frame buffers
+
+For sparse FX on Vulkan and Metal, `upload_scatter` makes **one native call**
+for all nonempty spans. It copies directly from three borrowed byte lists
+and one borrowed `u32` list into coherent Vulkan mappings or Metal shared
+storage. It creates no payload buffer, GPU copies, barriers or idle waits.
+The existing `upload_u8` and `upload_u32` calls remain available.
+
+For the 12- and 64-shot cases, allocate `let mut writes = gfx.new_scatter(ctx, 6)?`
+once. This reserves 288 bytes of descriptors for lights, three record spans,
+indices and contacts. Create these four buffers **for each** zero-based
+`slot` in `0u64 .. gfx.FRAME_SLOTS` (two slots on both backends).
+
+```hirsel
+let usage = gfx.USAGE_STORAGE
+let lights = gfx.create_scatter_buffer(mut ctx, 256, usage, slot)?
+let records = gfx.create_scatter_buffer(mut ctx, FX_SLOTS * 64, usage, slot)?
+let indices = gfx.create_scatter_buffer(mut ctx, FX_SLOTS * 4, usage, slot)?
+let contacts = gfx.create_scatter_buffer(mut ctx, FX_SLOTS * 8, usage, slot)?
+```
+
+The constructor adds `USAGE_HOST_RING` and rejects `USAGE_DEVICE_ONLY`.
+Add `USAGE_INDEX` if binding a hardware index buffer. On `Ready(timing)`
+select `(timing.frame_id - 1) % gfx.FRAME_SLOTS` for **both** the writes
+and the buffer IDs used by the draws. A renderer with one set of Metal
+resources can rotate just these four buffers independently. Keep any
+synchronization needed by other shared resources.
+
+```hirsel
+gfx.begin_scatter(ctx, mut writes)?
+let light_bytes = (int.widen(fx.light_count) : u64) * 32
+gfx.scatter_span(mut writes, lights, 0, gfx.SourceA, 0, light_bytes)?
+let count: u64 = int.widen(fx.solid_count + fx.alpha_count)
+if count > 0 {
+    for i in 0u64 .. fx.record_span_count {
+        let span = fx.record_spans[i]
+        let off = span.start * 64
+        let size = (span.end - span.start) * 64
+        gfx.scatter_span(mut writes, records, off, gfx.SourceB, off, size)?
+    }
+    gfx.scatter_span(mut writes, indices, 0, gfx.SourceU32, 0, count)?
+    if fx.contact_span.end > 0 {
+        let off = fx.contact_span.start * 8
+        let size = fx.contact_span.end * 8 - off
+        gfx.scatter_span(mut writes, contacts, off, gfx.SourceC, off, size)?
+    }
+}
+gfx.upload_scatter(mut ctx, mut writes, fx.lights, fx.records, fx.contacts, fx.indices)?
+```
+
+Source offsets and counts use elements, including words for `SourceU32`.
+Destination offsets always use bytes. Pass empty lists for unused sources.
+Source values are read during `upload_scatter` and can be reused on return.
+Valid writes take effect immediately in list order. Overlaps keep the last
+write and gaps retain that slot's previous contents. Encode the ordinary
+stream unchanged and submit normally. The GPU sees the data on submission.
+Keep destinations alive through submission and use them only in their
+assigned slot. The next acquisition of that slot waits for its previous use.
+
+Capacity is 1–64 nonempty spans. Empty spans cost no capacity and an empty
+upload skips the native call. Exceeding capacity returns `ERR_OOM`. An
+invalid range, dropped destination, ordinary buffer, wrong context, stale
+frame or wrong slot returns `ERR_INVALID_ARG`. The whole set is validated
+before the first write. Restart with `begin_scatter` after any error or
+completed upload. Complete each set between acquisition and `frame_encode`.
+To measure the result, alternate direct and scatter runs using identical
+frame slots, input spans and draws, including submission and final completion.
+
+### Stage sparse writes for GPU copies
 
 Use one `gfx.UploadBatch` per context for a group of frame updates. For
 2,645 FX slots, reserve 201,276 payload bytes (256 for lights and 76 per

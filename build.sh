@@ -59,7 +59,7 @@ if [ "$OS" = "Linux" ]; then
         objs+=("$OUT_DIR/obj/${base}.o")
     done
 
-    # Relocatable link + keep only the exact 39 public hgfx_* symbols (FFI-3)
+    # Relocatable link + keep only the exact 41 public hgfx_* symbols (FFI-3)
     EXPORTS_FILE="$OUT_DIR/hgfx_exports_elf.txt"
     cat > "$EXPORTS_FILE" <<'EOF'
 hgfx_is_initial_thread
@@ -86,6 +86,8 @@ hgfx_destroy_pipeline
 hgfx_pipeline_id
 hgfx_save_pso_cache
 hgfx_create_buffer
+hgfx_create_scatter_buffer
+hgfx_upload_scatter
 hgfx_destroy_buffer
 hgfx_buffer_bindless_id
 hgfx_upload_u8
@@ -118,8 +120,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 39 ]; then
-        echo "FFI-3 VIOLATION: expected 39 hgfx_* exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 41 ]; then
+        echo "FFI-3 VIOLATION: expected 41 hgfx_* exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi
@@ -192,6 +194,8 @@ _hgfx_destroy_pipeline
 _hgfx_pipeline_id
 _hgfx_save_pso_cache
 _hgfx_create_buffer
+_hgfx_create_scatter_buffer
+_hgfx_upload_scatter
 _hgfx_destroy_buffer
 _hgfx_buffer_bindless_id
 _hgfx_upload_u8
@@ -230,8 +234,8 @@ EOF
         echo "$NON_HGFX"
         exit 1
     fi
-    if [ "$EXPORT_COUNT" -ne 39 ]; then
-        echo "FFI-3 VIOLATION: expected 39 _hgfx_ exports, got $EXPORT_COUNT"
+    if [ "$EXPORT_COUNT" -ne 41 ]; then
+        echo "FFI-3 VIOLATION: expected 41 _hgfx_ exports, got $EXPORT_COUNT"
         echo "$EXPORTS"
         exit 1
     fi

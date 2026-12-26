@@ -164,6 +164,8 @@ struct HgfxBuffer {
     uint64_t       size;
     uint32_t       usage_flags;
     uint32_t       slot_id;
+    uint32_t       scatter_slot;
+    uint64_t       scatter_token;
     uint64_t       copy_begin; /* bytes copied since the last barrier of copy_batch */
     uint64_t       copy_end;
     uint64_t       copy_batch;
@@ -321,6 +323,8 @@ struct HgfxContext {
     _Atomic uint64_t validation_info;
     uint64_t validation_info_enabled;
 };
+
+#include "hgfx_scatter.h"
 
 static void hgfx_ctx_finalize(HgfxContext *ctx);
 

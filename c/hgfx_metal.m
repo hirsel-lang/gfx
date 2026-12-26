@@ -37,9 +37,12 @@ typedef struct HgfxMetalBindlessHeap {
 struct HgfxBuffer {
     HgfxContext   *ctx;
     id<MTLBuffer>  buffer;
+    void          *mapped;
     uint64_t       size;
     uint32_t       usage_flags;
     uint32_t       slot_id;
+    uint32_t       scatter_slot;
+    uint64_t       scatter_token;
 };
 
 struct HgfxTexture {
@@ -86,7 +89,8 @@ struct HgfxContext {
     int                 pending_resize; /* the drawable size changed; frame_begin says so once */
     id<MTLCommandBuffer> current_cmd;
 
-    dispatch_semaphore_t in_flight_sem;
+    dispatch_semaphore_t in_flight_sem[HGFX_FRAMES_IN_FLIGHT];
+    uint32_t             frame_slot;
     _Atomic uint64_t     last_gpu_complete_ns;
     _Atomic uint64_t     last_gpu_submit_ns;
     NSMutableData       *presentation_stamp;
@@ -127,6 +131,8 @@ struct HgfxContext {
     HgfxPacer            pacer;
     _Atomic uint64_t     refcount;
 };
+
+#include "hgfx_scatter.h"
 
 static void hgfx_ctx_finalize(HgfxContext *ctx);
 
@@ -231,7 +237,9 @@ void *hgfx_create(
         ctx->next_buf_slot = 1u;
         ctx->next_tex_slot = 1u;
         ctx->next_pso_slot = 1u;
-        ctx->in_flight_sem = dispatch_semaphore_create(HGFX_FRAMES_IN_FLIGHT);
+        for (uint32_t slot = 0; slot < HGFX_FRAMES_IN_FLIGHT; ++slot) {
+            ctx->in_flight_sem[slot] = dispatch_semaphore_create(1);
+        }
         ctx->presentation_stamp = [[NSMutableData alloc] initWithLength:sizeof(_Atomic uint64_t)];
         if (!ctx->presentation_stamp) {
             hgfx_destroy(ctx);
@@ -322,7 +330,10 @@ static void hgfx_ctx_finalize(HgfxContext *ctx) {
         if (ctx->shader_lib)     [ctx->shader_lib release];
         if (ctx->queue)          [ctx->queue release];
         if (ctx->device)         [ctx->device release];
-        if (ctx->in_flight_sem)  dispatch_release(ctx->in_flight_sem);
+        if (ctx->frame_active) dispatch_semaphore_signal(ctx->in_flight_sem[ctx->frame_slot]);
+        for (uint32_t slot = 0; slot < HGFX_FRAMES_IN_FLIGHT; ++slot) {
+            if (ctx->in_flight_sem[slot]) dispatch_release(ctx->in_flight_sem[slot]);
+        }
         if (ctx->window)         hgfx_win_destroy(ctx->window);
     }
     free(ctx);
@@ -676,6 +687,7 @@ void *hgfx_create_buffer(void *ctx_handle, uint64_t size_bytes, uint32_t usage_f
         }
         hb->ctx         = ctx;
         hb->buffer      = buf;
+        hb->mapped      = buf.storageMode == MTLStorageModeShared ? [buf contents] : NULL;
         hb->size        = size_bytes;
         hb->usage_flags = usage_flags;
         hb->slot_id     = slot;
@@ -713,7 +725,7 @@ static int32_t mtl_upload(HgfxContext *ctx, HgfxBuffer *dst, uint64_t dst_off, c
     if (!ctx || !dst || dst->ctx != ctx || (!src && len) ||
         dst_off > dst->size || len > dst->size - dst_off) return HGFX_ERR_INVALID_ARG;
     if (len == 0) return HGFX_OK;
-    void *ptr = [dst->buffer contents];
+    void *ptr = dst->mapped;
     if (!ptr) return HGFX_ERR_INVALID_ARG;
     memcpy((uint8_t *)ptr + dst_off, src, (size_t)len);
     return HGFX_OK;
@@ -911,7 +923,9 @@ static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timi
         }
 
         dispatch_time_t deadline = try_only ? DISPATCH_TIME_NOW : DISPATCH_TIME_FOREVER;
-        if (dispatch_semaphore_wait(ctx->in_flight_sem, deadline) != 0)
+        uint32_t slot = (uint32_t)(ctx->pacer.frame_id % HGFX_FRAMES_IN_FLIGHT);
+        dispatch_semaphore_t sem = ctx->in_flight_sem[slot];
+        if (dispatch_semaphore_wait(sem, deadline) != 0)
             return HGFX_STATUS_BUSY;
 
         if (ctx->current_drawable) {
@@ -930,7 +944,7 @@ static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timi
             }
             if (ctx->drawable_pending) {
                 if (dispatch_semaphore_wait(ctx->drawable_ready, deadline) != 0) {
-                    dispatch_semaphore_signal(ctx->in_flight_sem);
+                    dispatch_semaphore_signal(sem);
                     return HGFX_STATUS_BUSY;
                 }
                 ctx->drawable_pending = 0;
@@ -946,11 +960,12 @@ static int32_t frame_begin(HgfxContext *ctx, uint64_t *timing_out, uint64_t timi
             if (!ctx->current_drawable && !try_only)
                 ctx->current_drawable = [[ctx->layer nextDrawable] retain];
             if (!ctx->current_drawable) {
-                dispatch_semaphore_signal(ctx->in_flight_sem);
+                dispatch_semaphore_signal(sem);
                 return try_only ? HGFX_STATUS_BUSY : HGFX_STATUS_OCCLUDED;
             }
         }
 
+        ctx->frame_slot     = slot;
         ctx->frame_active   = 1;
         ctx->frame_encoded  = 0;
         ctx->frame_begin_ns = now;
@@ -1343,7 +1358,7 @@ int32_t hgfx_frame_latch_and_submit(
         ctx->pacer.last_submit_ns = submit_ns;
         atomic_store_explicit(&ctx->last_gpu_submit_ns, submit_ns, memory_order_release);
 
-        dispatch_semaphore_t sem = ctx->in_flight_sem;
+        dispatch_semaphore_t sem = ctx->in_flight_sem[ctx->frame_slot];
         _Atomic uint64_t *done_ptr = &ctx->last_gpu_complete_ns;
         [ctx->current_cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
             (void)cb;
