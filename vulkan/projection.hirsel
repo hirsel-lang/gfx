@@ -46,7 +46,6 @@ fn operands(shape: String, args: List[u64], mask: u64, size: u64) -> bool {
 fn packet_case(
     name: String,
     mask: u64,
-    relocations: bool,
     arity: u64,
 ) -> Result[(u32, Family, Returns, String), Failure] {
     Ok(
@@ -152,11 +151,8 @@ fn packet_case(
             "vkUpdateDescriptorSets" => (90u32, Vulkan, NoResult, "h1p00"),
             "vkWaitForFences" => (91u32, Vulkan, LowWord, "h1p1q"),
             "close" => (101u32, WaylandClient, LowWord, "h"),
-            "free" => (102u32, WaylandClient, NoResult, "h"),
-            "malloc" => (103u32, WaylandClient, Token, "q"),
-            "memcpy" => if relocations {
-                (109u32, ProtocolUpload, NoResult, "hpq")
-            } else if mask == 1 {
+            "ProtocolUpload" => (109u32, ProtocolUpload, NoResult, "p"),
+            "memcpy" => if mask == 1 {
                 (104u32, Vulkan, NoResult, "phq")
             } else if arity == 4 {
                 (108u32, Vulkan, NoResult, "hpqh")
@@ -196,12 +192,7 @@ fn packet_case(
 }
 
 fn project(name: String, a: List[u64], mask: u64, p: Packet) -> Result[Plan, Failure] {
-    let (
-        code,
-        family,
-        returns,
-        shape,
-    ) = packet_case(name, mask, !list.is_empty(p.pointers), list.len(a))?
+    let (code, family, returns, shape) = packet_case(name, mask, list.len(a))?
     if !operands(shape, a, mask, list.len(p.data)) || !layout_ok(name, a, mask, p) {
         return Error(Invalid)
     }
@@ -233,6 +224,13 @@ fn interface_case(name: String) -> Result[u32, Failure] {
         "wl_registry_interface" => Ok(217),
         "wl_seat_interface" => Ok(218),
         "wl_surface_interface" => Ok(219),
+        "wl_output_interface" => Ok(222),
+        "wl_data_device_manager_interface" => Ok(223),
+        "wl_data_device_interface" => Ok(224),
+        "wl_data_offer_interface" => Ok(225),
+        "wl_data_source_interface" => Ok(226),
+        "wl_buffer_interface" => Ok(227),
+        "wl_region_interface" => Ok(228),
         _ => Error(Unavailable(clone(name))),
     }
 }

@@ -71,6 +71,21 @@ fn terminated(data: Bytes, start: u64, end: u64) -> bool {
     true
 }
 
+fn protocol_header_ok(p: Packet) -> bool {
+    if !plain_data(p, 72) || u64_at(p.data, 0) != 0x414e4552414c5748 || u64_at(p.data, 8) != 1 {
+        return false
+    }
+    let mut seen = 0u64
+    for i in 0u64 .. 7u64 {
+        let role = u64_at(p.data, 16 + 8 * i)
+        if role < 400 || role > 406 {
+            return false
+        }
+        seen |= 1u64 << (role - 400)
+    }
+    seen == 0x7f
+}
+
 fn marshal_ok(a: List[u64], p: Packet) -> bool {
     let n = list.len(p.data)
     let op = a[1]
@@ -113,7 +128,14 @@ fn marshal_ok(a: List[u64], p: Packet) -> bool {
         }
         return (n == 16 && op <= 1)
             || (n == 24 && (op == 1 || op == 2) && u64_at(p.data, 8) != 0)
-            || (n == 48 && op == 1 && u64_at(p.data, 24) == 0 && u64_at(p.data, 32) == 2)
+            || (
+                n == 48
+                    && op == 1
+                    && u64_at(p.data, 8) != 0
+                    && u64_at(p.data, 16) != 0
+                    && u64_at(p.data, 24) == 0
+                    && u64_at(p.data, 32) == 2
+            )
     }
     if op == 1 && n == 24 {
         return u64_at(p.data, 8) <= 0xffffffff
@@ -430,7 +452,7 @@ fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
         "vkQueuePresentKHR" => present_packet(p),
         "memcpy" => a[2] == n
             && n != 0
-            && (list.is_empty(p.pointers) || canonical(p, protocol_tables(), 0))
+            && list.is_empty(p.pointers)
             && (
                 if mask == 1 {
                     a[1]
@@ -439,7 +461,7 @@ fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
                 }
             )
                 <= 0xffffffffffffffff - n,
-        "malloc" => plain_data(p, 0) && a[0] == list.len(protocol_tables().data),
+        "ProtocolUpload" => protocol_header_ok(p),
         "mmap" | "munmap" => plain_data(p, 0) && a[1] >= 2 && a[1] <= 0xffffffff,
         "pipe2" => plain_data(p, 16),
         "read" | "write" => plain_data(p, a[2]) && n != 0 && n <= 16 * 1024 * 1024,

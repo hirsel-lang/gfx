@@ -1,27 +1,24 @@
 # Vulkan for Linux
 
-Use the `vulkan/` package root of `hirsel-lang/gfx`. Its identifier is
-`hirsel.ai/gfx/vulkan@0` and its module is `vulkan`. It only depends on
-`std@1`. The top-level gfx package is separate and still uses its existing
-native archive. No application switches backend by pinning this commit alone.
+Use the `vulkan` module of `hirsel.ai/gfx@1` from the repository root.
+It shares the `gfx.Gfx` System grant with the top-level graphics API.
 
 ## First use
 
-Open the live service once on the Initial thread. It needs no native archive:
-the toolchain's System provider binds libvulkan, libwayland-client and
-libxkbcommon when the program is linked.
+Open the live service once on the Initial thread. The toolchain's System
+provider binds libvulkan, libwayland-client and libxkbcommon at link time.
 
 ```hirsel
-pub fn main(f: Foreign[vulkan.VulkanService]) -> Result[(), Exit] waits {
+pub fn main(f: Foreign[gfx.Gfx]) -> Result[(), Exit] waits {
     let Ok(os) = vulkan.open_service(f) else { fail("no Vulkan service") }
     let Ok((adapter, time)) = vulkan.probe(os) else { fail("no Vulkan 1.3 device") }
     Ok(())
 }
 ```
 
-Declare `Foreign("hirsel.ai/gfx/vulkan@0/vulkan/VulkanService")` in the program's
+Declare `Foreign("hirsel.ai/gfx@1/gfx/Gfx")` in the program's
 grants and launch it with
-`--grant Foreign=hirsel.ai/gfx/vulkan@0/vulkan/VulkanService`. The launcher's
+`--grant Foreign=hirsel.ai/gfx@1/gfx/Gfx`. The launcher's
 `foreign:` line lists the system libraries, and an archive would show there.
 The service owns one session for the GPU, window, event queue and all dependent
 tokens. Destroy contexts and close the window before the service drops. On
@@ -37,8 +34,8 @@ and returns adapter information and the elapsed GPU time between marks 0
 and 63. It requires a working Vulkan driver and no shaders or compositor.
 
 For a window, call `open_window(os, width, height, title)` and
-`create_windowed(os, window)`. Keep both objects on the service thread.
-Use `create(os, width, height, 0, 0)` for offscreen use. Resource creation
+`create_windowed(os, window, 0)`. Keep both objects on the service thread.
+Use `create(os, width, height, 0, 0, 0)` for offscreen use. Resource creation
 returns the u32 ids encoded directly into the gfx stream. Texture and
 graphics pipeline descriptors take the existing little-endian bytes from
 `encode_texture_desc` and `encode_graphics_pipeline_desc`. Shader inputs are
@@ -105,9 +102,9 @@ and `layout.hirsel` before dispatch. The literal names below describe the
 finite inventory for typed runtime cases. Only the toolchain assigns case
 numbers and resolves the matching Vulkan procedures. The checked plan
 selects Vulkan cases 1–91, mapped reads (104) and writes (108), Wayland
-operations (201–213), the six interface tokens (214–219), dispatcher (220),
-queue (221) and xkbcommon (301–308). The remaining restricted libc cases
-101–103 and 105–107 and persistent protocol upload (109) use Wayland.
+operations (201–213), core interface tokens (214–219 and 222–228), dispatcher
+(220), queue (221) and xkbcommon (301–308). The Wayland transport also
+handles 101, 105–107 and 109–112.
 
 Direct mapped reads and direct shared writes require a retired device. A slot-owned write
 uses case 108 with mask 2 and four words `[address, 0, size, fence]`. Use the
@@ -144,11 +141,15 @@ Unavailable and −2 reports Invalid. Native errors keep their own bit patterns.
 For mapped copies, mask 1 selects the packet destination and mask 2 the
 packet source. The other argument is a logical address within the session's
 mapped range. Check the full span, owner and generation in the runtime and
-invalidate on unmap. The special Wayland protocol upload uses mask 2 with
-a nonempty offset table and a separate typed arena. Its fields contain the
-original relative offsets. Relocate them against the persistent allocation,
-keep it stable until proxies are destroyed and invalidate on free. No raw
-address, callback pointer or general libc access crosses this interface.
+invalidate on unmap.
+
+Wayland `ProtocolUpload` (109) takes `[0]`, mask 1 and no relocations.
+The 72-byte `WlArenaHeader` holds nine little-endian u64 words. The first
+two are `0x414e4552414c5748` (`HWLARENA`) and version 1. The next seven
+identify the extension roles 400–406 once each. The System service replaces
+each role with its opaque session token in place. The link plan owns the
+xdg-shell, relative-pointer and pointer-constraints interfaces. Closing the
+window destroys proxies and leaves these tokens with the session.
 
 **libvulkan.so.1**
 
@@ -182,7 +183,7 @@ vkUpdateDescriptorSets vkWaitForFences
 **libc.so.6**
 
 ```text
-close free malloc memcpy mmap munmap pipe2 poll read write
+close memcpy mmap munmap pipe2 poll read write
 ```
 
 **libwayland-client.so.0 and libxkbcommon.so.0**
@@ -195,12 +196,12 @@ wl_proxy_marshal_array_flags xkb_context_new xkb_context_unref xkb_keymap_new_fr
 xkb_keymap_unref xkb_state_key_get_utf32 xkb_state_new xkb_state_unref xkb_state_update_mask
 ```
 
-The same service supplies opaque interface tokens for wl_registry_interface,
-wl_compositor_interface, wl_surface_interface, wl_seat_interface,
-wl_keyboard_interface and wl_pointer_interface. The package builds and
-retains its own xdg-shell, relative-pointer, pointer-constraints, output and
-data-device tables. Registry binds negotiate up to output v2 and data-device
-manager v3. A server-created offer arrives with its dispatcher attached.
+The service supplies fixed interface tokens for the registry, compositor,
+surface, seat, keyboard, pointer, output, data device manager, data device,
+offer, source, buffer and region. Each lookup has empty arguments, offsets
+and data with mask zero. Registry binds negotiate up to output v2 and data
+device manager v3. The service checks each child and object argument
+against the parent interface and opcode. A server-created offer arrives with its dispatcher attached.
 The runtime owns the wl_dispatcher_func_t trampoline and queue.
 The trampoline receives implementation (the queue token), target, opcode,
 wl_message and wl_argument array. Copy the target, opcode and arguments
@@ -238,8 +239,8 @@ The focused law `hirsel.ai/gfx@1/vulkan/native_frame` checks
 independent layout offsets and wire bytes, malformed streams, lowering to
 an observed indexed draw, rollback, event packing, clock wrap, present
 accounting and delayed timestamp availability across slot reuse. It also
-checks malformed calls before dispatch, logical ranges, persistent protocol
-relocation, negative zero in depth bias, native error words, retained FIFO
+checks malformed calls before dispatch, logical ranges, protocol headers,
+opaque interface tokens, pointer locking, negative zero in depth bias, native error words, retained FIFO
 heads, timed and untimed drains across overflow and poll call ordering.
 Its virtual probe stops at the 364-byte mapped readback request. Only the
 live probe can verify the returned pixels.

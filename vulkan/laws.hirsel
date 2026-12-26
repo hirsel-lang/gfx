@@ -22,10 +22,7 @@ fn reference_abi() {
     let present = present_info(123, 2, 903)
     assert(u32_at(present.data, 0) == 1000001001 && u64_at(present.data, 72) == 123)
     assert(u64_at(present.data, 64) == 903 && u32_at(present.data, 80) == 2)
-    let protocols = protocol_tables()
-    assert(u32_at(protocols.data, 12) == 4 && u64_at(protocols.data, 16) % 8 == 0)
-    assert(u32_at(protocols.data, 104) == 2 && u64_at(protocols.data, 112) % 8 == 0)
-    for p in [inst, device, layout, submit, present, protocols] {
+    for p in [inst, device, layout, submit, present] {
         for off in p.pointers {
             assert(off % 8 == 0 && u64_at(p.data, off) < list.len(p.data))
         }
@@ -132,6 +129,10 @@ fn queued_input(take events: List[Event]) -> Wayland {
             return 0
         }
         let e: View[Event] = events[i]
+        if e.proxy == 0 {
+            cell.set(cursor, i + 1)
+            return 0
+        }
         meta[0] = e.proxy
         meta[1] = int.widen(e.opcode)
         meta[2] = e.now_ns
@@ -244,11 +245,112 @@ fn text_event(proxy: u64, opcode: u32, take args: List[u64], take text: String) 
     Event(proxy: proxy, opcode: opcode, args: take args, text: take text, now_ns: 1)
 }
 
+fn observe_window(
+    name: String,
+    args: List[u64],
+    mask: u64,
+    mut p: Packet,
+) -> Result[u64, Failure] waits {
+    match name {
+        "wl_display_connect" => Ok(10),
+        "ProtocolUpload" => {
+            assert(args == [0] && mask == 1 && list.is_empty(p.pointers))
+            assert(list.len(p.data) == 72 && list.slice(p.data, 0, 8) == b"HWLARENA")
+            assert(u64_at(p.data, 8) == 1)
+            let tokens: List[
+                u64,
+            ] = [
+                0x700000005,
+                0x70000000d,
+                0x700000002,
+                0x700000019,
+                0x700000007,
+                0x70000000b,
+                0x700000010,
+            ]
+            for i in 0u64 .. 7u64 {
+                assert(u64_at(p.data, 16 + 8 * i) == 400 + i)
+                wide(mut p, 16 + 8 * i, tokens[i])
+            }
+            Ok(0)
+        },
+        "wl_proxy_marshal_array_flags" => {
+            assert(mask == 32)
+            if args[2] == 0 {
+                assert(
+                    (args[0] == 19 && args[1] == 2)
+                        || (args[0] == 17 && args[1] == 6)
+                        || (args[0] == 18 && args[1] == 4 && u64_at(p.data, 0) == 77)
+                        || (args[0] == 23 && args[1] == 0),
+                )
+                return Ok(0)
+            }
+            let (parent, opcode, child) = match args[2] {
+                0x6400000017 => (10u64, 1u64, 11u64),
+                0x6400000014 => (11, 0, 12),
+                0x700000005 => (11, 0, 13),
+                0x6400000018 => (11, 0, 14),
+                0x700000019 => (11, 0, 15),
+                0x70000000b => (11, 0, 16),
+                0x6400000019 => (12, 0, 17),
+                0x70000000d => {
+                    assert(u64_at(p.data, 8) == 17)
+                    (13, 2, 18)
+                },
+                0x700000002 => (18, 1, 19),
+                0x6400000016 => (14, 0, 20),
+                0x6400000015 => (14, 1, 21),
+                0x700000007 => {
+                    assert(u64_at(p.data, 8) == 20)
+                    (15, 1, 22)
+                },
+                0x700000010 => {
+                    assert(u64_at(p.data, 8) == 17 && u64_at(p.data, 16) == 20)
+                    (16, 1, 23)
+                },
+                _ => fail("unknown Wayland child interface"),
+            }
+            assert(args[0] == parent && args[1] == opcode)
+            if parent == 11 {
+                assert(u64_at(p.data, 0) == child && u64_at(p.data, 16) == 1)
+            }
+            Ok(child)
+        },
+        "wl_display_roundtrip"
+            | "wl_display_dispatch"
+            | "wl_display_disconnect"
+            | "wl_proxy_add_dispatcher"
+            | "wl_proxy_destroy" => Ok(0),
+        _ => fail("unexpected Wayland operation"),
+    }
+}
+
+fn window_protocol_law() -> Result[(), Failure] waits {
+    let wl = queued_input([
+        text_event(11, 0, [12, 0, 1], "wl_compositor"),
+        text_event(11, 0, [13, 0, 6], "xdg_wm_base"),
+        text_event(11, 0, [14, 0, 1], "wl_seat"),
+        text_event(11, 0, [15, 0, 1], "zwp_relative_pointer_manager_v1"),
+        text_event(11, 0, [16, 0, 1], "zwp_pointer_constraints_v1"),
+        received(0, 0, [], 0),
+        received(14, 0, [3], 1),
+        received(19, 0, [800, 600, 0], 2),
+        received(18, 0, [77], 3),
+    ])
+    let os = Virtual(observe_window, Some(take wl))
+    let mut w = open_window(os, 640, 480, "Window")?
+    assert(w.width == 800 && w.height == 600 && w.keyboard == 21 && w.relative == 22)
+    set_cursor_locked(os, mut w, true, 4)?
+    assert(w.lock == 23)
+    set_cursor_locked(os, mut w, false, 5)?
+    close_window(os, take w)
+    Ok(())
+}
+
 fn output_law() -> Result[(), Failure] waits {
     let mut w = blank_window(640, 480)
     w.registry = 9
     w.surface = 8
-    w.protocol = 1000
     let invoke = fn(
         name: String,
         args: List[u64],
@@ -256,7 +358,7 @@ fn output_law() -> Result[(), Failure] waits {
         mut p: Packet,
     ) -> Result[u64, Failure] waits {
         if name == "wl_proxy_marshal_array_flags" {
-            assert(args[0] == 9 && args[2] == 1280 && args[3] == 1)
+            assert(args[0] == 9 && args[2] == 0x6400000022 && args[3] == 1)
             let id = u64_at(p.data, 0)
             assert(
                 u64_at(p.data, 16)
@@ -321,7 +423,6 @@ fn clipboard_law() -> Result[(), Failure] waits {
         w.keyboard = 9
         w.pointer = 4
         w.seat = 5
-        w.protocol = 1000
         let reads = cell.new(0u64)
         let writes = cell.new(0u64)
         let closed = cell.new(0u64)
@@ -392,15 +493,15 @@ fn clipboard_law() -> Result[(), Failure] waits {
             } else if name == "wl_proxy_marshal_array_flags" {
                 assert(mask == 32)
                 if args[0] == 8 {
-                    assert(args[2] == 1320 && u64_at(p.data, 16) == 3)
+                    assert(args[2] == 0x6400000023 && u64_at(p.data, 16) == 3)
                     return Ok(10)
                 }
                 if args[0] == 10 {
                     if args[1] == 1 {
-                        assert(args[2] == 1360 && u64_at(p.data, 8) == 5)
+                        assert(args[2] == 0x6400000024 && u64_at(p.data, 8) == 5)
                         return Ok(11)
                     }
-                    assert(args[2] == 1440)
+                    assert(args[2] == 0x6400000026)
                     return Ok(30)
                 }
                 if args[0] == 11 {
@@ -454,7 +555,6 @@ fn clipboard_law() -> Result[(), Failure] waits {
                         || name == "wl_display_flush"
                         || name == "wl_display_cancel_read"
                         || name == "wl_proxy_destroy"
-                        || name == "free"
                         || (name == "wl_proxy_add_dispatcher" && args[0] != 12 && args[0] != 13),
                 )
             }
@@ -905,6 +1005,7 @@ fn native_frame() -> Result[(), Failure] waits {
     pointer_law()
     receive_law()?
     overflow_law()
+    window_protocol_law()?
     output_law()?
     clipboard_law()?
     loan_law()?
@@ -997,22 +1098,6 @@ fn observe_projection(
         assert(args[1] == 0x80000000 && args[2] == 0 && args[3] == 0xbf800000)
         return Ok(0x8877665544332211)
     }
-    if name == "malloc" {
-        return Ok(0x5900000000)
-    }
-    if name == "memcpy" {
-        assert(mask == 2 && args[0] == 0x5900000000 && args[1] == 0 && args[2] == list.len(p.data))
-        assert(list.len(p.pointers) > 30 && u64_at(p.data, 0) == 544)
-        assert(u64_at(p.data, 480) == 0 && u64_at(p.data, 520) == 0)
-        let mut saw_types = false
-        for at in p.pointers {
-            if u64_at(p.data, at) == 480 {
-                saw_types = true
-            }
-        }
-        assert(saw_types)
-        return Ok(0)
-    }
     if name == "wl_proxy_marshal_array_flags" || name == "wl_proxy_destroy" {
         return Ok(0)
     }
@@ -1030,8 +1115,21 @@ fn observe_projection(
 }
 
 fn law_symbol(name: String) -> Result[u64, Failure] waits {
-    assert(name == "wl_surface_interface")
-    Ok(0x6400000000)
+    Ok(
+        match name {
+            "wl_compositor_interface" => 0x6400000014,
+            "wl_keyboard_interface" => 0x6400000015,
+            "wl_pointer_interface" => 0x6400000016,
+            "wl_registry_interface" => 0x6400000017,
+            "wl_seat_interface" => 0x6400000018,
+            "wl_surface_interface" => 0x6400000019,
+            "wl_output_interface" => 0x6400000022,
+            "wl_data_device_manager_interface" => 0x6400000023,
+            "wl_data_device_interface" => 0x6400000024,
+            "wl_data_source_interface" => 0x6400000026,
+            _ => fail("unexpected interface lookup"),
+        },
+    )
 }
 
 fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Bytes) -> i32 waits {
@@ -1253,11 +1351,7 @@ fn catalog_law() -> Result[(), Failure] {
         project("vkGetQueryPoolResults", [1, 2, 0, 64, 1024, 0, 16, 5], 32, block(1024))?.code
             == 82,
     )
-    let p = protocol_tables()
-    let n = list.len(p.data)
     assert(project("close", [3], 0, block(0))?.code == 101)
-    assert(project("free", [44], 0, block(0))?.code == 102)
-    assert(project("malloc", [n], 0, block(0))?.code == 103)
     assert(project("memcpy", [0, 123, 32], 1, block(32))?.code == 104)
     assert(project("mmap", [0, 2, 1, 2, 3, 0], 0, block(0))?.code == 105)
     assert(project("munmap", [123, 2], 0, block(0))?.code == 106)
@@ -1266,7 +1360,7 @@ fn catalog_law() -> Result[(), Failure] {
     assert(project("poll", [0, 1, 0], 1, fd)?.code == 107)
     assert(project("memcpy", [123, 0, 32], 2, block(32))?.code == 108)
     assert(project("memcpy", [123, 0, 32, 54], 2, block(32))?.code == 108)
-    let upload = project("memcpy", [123, 0, n], 2, p)?
+    let upload = project("ProtocolUpload", [0], 1, protocol_header())?
     assert(upload.code == 109)
     assert(project("pipe2", [0], 1, block(16))?.code == 110)
     assert(project("read", [0x100000001, 0, 4], 2, block(4))?.code == 111)
@@ -1275,7 +1369,7 @@ fn catalog_law() -> Result[(), Failure] {
     assert(project("close", [0x100000003], 0, block(0))?.code == 101)
     match upload.family {
         ProtocolUpload => (),
-        _ => fail("protocol upload must use a persistent arena"),
+        _ => fail("expected Wayland protocol upload"),
     }
     assert(project("wl_proxy_add_dispatcher", [70, 71, 72, 0], 0, block(0))?.code == 211)
     assert(interface_case("wl_compositor_interface")? == 214)
@@ -1285,6 +1379,13 @@ fn catalog_law() -> Result[(), Failure] {
     assert(interface_case("wl_seat_interface")? == 218)
     assert(interface_case("wl_surface_interface")? == 219)
     assert(dispatcher_case() == 220 && queue_case() == 221)
+    assert(interface_case("wl_output_interface")? == 222)
+    assert(interface_case("wl_data_device_manager_interface")? == 223)
+    assert(interface_case("wl_data_device_interface")? == 224)
+    assert(interface_case("wl_data_offer_interface")? == 225)
+    assert(interface_case("wl_data_source_interface")? == 226)
+    assert(interface_case("wl_buffer_interface")? == 227)
+    assert(interface_case("wl_region_interface")? == 228)
     assert(project("xkb_context_new", [0], 0, block(0))?.code == 301)
     assert(project("xkb_state_update_mask", [1, 2, 3, 0, 0, 0, 1], 0, block(0))?.code == 308)
     Ok(())
@@ -1398,15 +1499,27 @@ fn projection_law() -> Result[(), Failure] waits {
         Error(Invalid) => (),
         _ => fail("lost bad projection")
     }
-    let mut w = blank_window(640, 480)
-    retain_protocol(os, mut w)?
-    assert(w.protocol == 0x5900000000)
-    let mut corrupt = protocol_tables()
-    let len = list.len(corrupt.data)
-    wide(mut corrupt, 0, w.protocol + 544)
-    reject_projection("memcpy", [w.protocol, 0, len], 2, take corrupt)?
+    let mut swapped = protocol_header()
+    wide(mut swapped, 16, 406)
+    wide(mut swapped, 64, 400)
+    assert(project("ProtocolUpload", [0], 1, swapped)?.code == 109)
+    reject_projection("ProtocolUpload", [0], 2, protocol_header())?
+    reject_projection("ProtocolUpload", [0], 1, block(64))?
+    reject_projection("ProtocolUpload", [0], 1, block(80))?
+    for (
+        at,
+        value,
+    ) in [(0u64, 0u64), (8u64, 2u64), (16u64, 399u64), (24u64, 400u64), (64u64, 407u64)] {
+        let mut bad = protocol_header()
+        wide(mut bad, at, value)
+        reject_projection("ProtocolUpload", [0], 1, take bad)?
+    }
+    let mut linked = protocol_header()
+    list.push(mut linked.pointers, 8)
+    reject_projection("ProtocolUpload", [0], 1, clone(linked))?
+    reject_projection("memcpy", [123, 0, 72], 2, take linked)?
     listen(os, 70)?
-    assert(interface_token(os, "wl_surface_interface")? == 0x6400000000)
+    assert(interface_token(os, "wl_surface_interface")? == 0x6400000019)
     let Some(e) = next_event(os)? else {
         fail("missing event")
     }

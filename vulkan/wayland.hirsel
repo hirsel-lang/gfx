@@ -33,6 +33,16 @@ type Output {
     removed: bool
 }
 
+type Extensions {
+    wm_base: u64,
+    xdg_surface: u64,
+    toplevel: u64,
+    relative_manager: u64,
+    relative_pointer: u64,
+    constraints: u64,
+    locked_pointer: u64
+}
+
 pub opaque type Window {
     display: u64,
     registry: u64,
@@ -48,7 +58,7 @@ pub opaque type Window {
     constraints: u64,
     relative: u64,
     lock: u64,
-    protocol: u64,
+    extensions: Extensions,
     xkb: u64,
     state: u64,
     outputs: List[Output],
@@ -90,7 +100,15 @@ fn blank_window(w: u32, h: u32) -> Window {
         constraints: 0,
         relative: 0,
         lock: 0,
-        protocol: 0,
+        extensions: Extensions(
+            wm_base: 0,
+            xdg_surface: 0,
+            toplevel: 0,
+            relative_manager: 0,
+            relative_pointer: 0,
+            constraints: 0,
+            locked_pointer: 0,
+        ),
         xkb: 0,
         state: 0,
         outputs: [],
@@ -134,178 +152,39 @@ fn nonnull(name: String, value: u64) -> Result[u64, Failure] {
     }
 }
 
-fn messages(mut p: Packet, at: u64, items: List[(String, String)]) {
-    if list.is_empty(items) {
-        return
+fn protocol_header() -> Packet {
+    let mut p = block(72)
+    wide(mut p, 0, 0x414e4552414c5748)
+    wide(mut p, 8, 1)
+    for i in 0u64 .. 7u64 {
+        wide(mut p, 16 + 8 * i, 400 + i)
     }
-    let base = ((list.len(p.data) + 7) / 8) * 8
-    let extra = base - list.len(p.data) + 24 * list.len(items)
-    list.fill(mut p.data, extra, 0)
-    word(mut p, at, int.narrow(list.len(items)))
-    ptr(mut p, ((at + 11) / 8) * 8, base)
-    for i in 0u64 .. list.len(items) {
-        let (name, signature) = items[i]
-        cstring(mut p, base + 24 * i, name)
-        cstring(mut p, base + 24 * i + 8, signature)
-        ptr(mut p, base + 24 * i + 16, 480)
-    }
-}
-
-fn protocol_interface(
-    mut p: Packet,
-    at: u64,
-    name: String,
-    methods: List[(String, String)],
-    events: List[(String, String)],
-) {
-    cstring(mut p, at, name)
-    word(mut p, at + 8, 1)
-    messages(mut p, at + 12, methods)
-    messages(mut p, at + 24, events)
-}
-
-fn protocol_tables() -> Packet {
-    let mut p = block(544)
-    protocol_interface(
-        mut p,
-        0,
-        "xdg_wm_base",
-        [("destroy", ""), ("create_positioner", "n"), ("get_xdg_surface", "no"), ("pong", "u")],
-        [("ping", "u")],
-    )
-    protocol_interface(
-        mut p,
-        40,
-        "xdg_surface",
-        [
-            ("destroy", ""),
-            ("get_toplevel", "n"),
-            ("get_popup", "n?oo"),
-            ("set_window_geometry", "iiii"),
-            ("ack_configure", "u"),
-        ],
-        [("configure", "u")],
-    )
-    protocol_interface(
-        mut p,
-        80,
-        "xdg_toplevel",
-        [
-            ("destroy", ""),
-            ("set_parent", "?o"),
-            ("set_title", "s"),
-            ("set_app_id", "s"),
-            ("show_window_menu", "ouii"),
-            ("move", "ou"),
-            ("resize", "ouu"),
-            ("set_max_size", "ii"),
-            ("set_min_size", "ii"),
-            ("set_maximized", ""),
-            ("unset_maximized", ""),
-            ("set_fullscreen", "?o"),
-            ("unset_fullscreen", ""),
-            ("set_minimized", ""),
-        ],
-        [("configure", "iia"), ("close", "")],
-    )
-    protocol_interface(
-        mut p,
-        120,
-        "zwp_relative_pointer_manager_v1",
-        [("destroy", ""), ("get_relative_pointer", "no")],
-        [],
-    )
-    protocol_interface(
-        mut p,
-        160,
-        "zwp_relative_pointer_v1",
-        [("destroy", "")],
-        [("relative_motion", "uuffff")],
-    )
-    protocol_interface(
-        mut p,
-        200,
-        "zwp_pointer_constraints_v1",
-        [("destroy", ""), ("lock_pointer", "noo?ou"), ("confine_pointer", "noo?ou")],
-        [],
-    )
-    protocol_interface(
-        mut p,
-        240,
-        "zwp_locked_pointer_v1",
-        [("destroy", ""), ("set_cursor_position_hint", "ff"), ("set_region", "?o")],
-        [("locked", ""), ("unlocked", "")],
-    )
-    protocol_interface(
-        mut p,
-        280,
-        "wl_output",
-        [],
-        [("geometry", "iiiiissi"), ("mode", "uiii"), ("done", "2"), ("scale", "2i")],
-    )
-    word(mut p, 288, 2)
-    protocol_interface(
-        mut p,
-        320,
-        "wl_data_device_manager",
-        [("create_data_source", "n"), ("get_data_device", "no")],
-        [],
-    )
-    word(mut p, 328, 3)
-    protocol_interface(
-        mut p,
-        360,
-        "wl_data_device",
-        [("start_drag", "?oo?ou"), ("set_selection", "?ou"), ("release", "2")],
-        [
-            ("data_offer", "n"),
-            ("enter", "uoff?o"),
-            ("leave", ""),
-            ("motion", "uff"),
-            ("drop", ""),
-            ("selection", "?o"),
-        ],
-    )
-    word(mut p, 368, 3)
-    protocol_interface(
-        mut p,
-        400,
-        "wl_data_offer",
-        [
-            ("accept", "u?s"),
-            ("receive", "sh"),
-            ("destroy", ""),
-            ("finish", "3"),
-            ("set_actions", "3uu"),
-        ],
-        [("offer", "s"), ("source_actions", "3u"), ("action", "3u")],
-    )
-    word(mut p, 408, 3)
-    protocol_interface(
-        mut p,
-        440,
-        "wl_data_source",
-        [("offer", "s"), ("destroy", ""), ("set_actions", "3u")],
-        [
-            ("target", "?s"),
-            ("send", "sh"),
-            ("cancelled", ""),
-            ("dnd_drop_performed", "3"),
-            ("dnd_finished", "3"),
-            ("action", "3u"),
-        ],
-    )
-    word(mut p, 448, 3)
     p
 }
 
-fn retain_protocol(os: Service, mut w: Window) -> Result[(), Failure] waits {
-    let mut p = protocol_tables()
-    w.protocol = nonnull("malloc", raw(os, "malloc", [list.len(p.data)])?)?
-    let length = list.len(p.data)
-    let _ = checked_range(w.protocol, length, 0, length)?
-    let _ = call(os, "memcpy", [w.protocol, 0, length], 2, mut p)?
-    Ok(())
+fn load_extensions(os: Service) -> Result[Extensions, Failure] waits {
+    let mut p = protocol_header()
+    issue(os, "ProtocolUpload", [0], 1, mut p)?
+    for i in 0u64 .. 7u64 {
+        let token = u64_at(p.data, 16 + 8 * i)
+        if token == 0 {
+            return Error(Invalid)
+        }
+        for j in 0u64 .. i {
+            if u64_at(p.data, 16 + 8 * j) == token {
+                return Error(Invalid)
+            }
+        }
+    }
+    Ok(Extensions(
+        wm_base: u64_at(p.data, 16),
+        xdg_surface: u64_at(p.data, 24),
+        toplevel: u64_at(p.data, 32),
+        relative_manager: u64_at(p.data, 40),
+        relative_pointer: u64_at(p.data, 48),
+        constraints: u64_at(p.data, 56),
+        locked_pointer: u64_at(p.data, 64),
+    ))
 }
 
 fn request(
@@ -407,7 +286,14 @@ fn ensure_data_device(os: Service, mut w: Window) -> Result[(), Failure] waits {
     if w.data_device != 0 || w.data_manager == 0 || w.seat == 0 {
         return Ok(())
     }
-    w.data_device = child_proxy(os, w.data_manager, 1, w.protocol + 360, [0, w.seat])?
+    w
+        .data_device = child_proxy(
+        os,
+        w.data_manager,
+        1,
+        interface_token(os, "wl_data_device_interface")?,
+        [0, w.seat],
+    )?
     Ok(())
 }
 
@@ -429,15 +315,15 @@ fn bind_global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] wait
     } else if name == "wl_seat" && w.seat == 0 {
         interface_token(os, "wl_seat_interface")?
     } else if name == "xdg_wm_base" && w.shell == 0 {
-        w.protocol
+        w.extensions.wm_base
     } else if name == "zwp_relative_pointer_manager_v1" && w.manager == 0 {
-        w.protocol + 120
+        w.extensions.relative_manager
     } else if name == "zwp_pointer_constraints_v1" && w.constraints == 0 {
-        w.protocol + 200
+        w.extensions.constraints
     } else if name == "wl_output" {
-        w.protocol + 280
+        interface_token(os, "wl_output_interface")?
     } else if name == "wl_data_device_manager" && w.data_manager == 0 {
-        w.protocol + 320
+        interface_token(os, "wl_data_device_manager_interface")?
     } else {
         return Ok(())
     }
@@ -525,7 +411,14 @@ fn capabilities(
     if bits & 1 != 0 && w.pointer == 0 {
         w.pointer = child_proxy(os, w.seat, 0, interface_token(os, "wl_pointer_interface")?, [0])?
         if w.manager != 0 {
-            w.relative = child_proxy(os, w.manager, 1, w.protocol + 160, [0, w.pointer])?
+            w
+                .relative = child_proxy(
+                os,
+                w.manager,
+                1,
+                w.extensions.relative_pointer,
+                [0, w.pointer],
+            )?
         }
     }
     if bits & 1 == 0 && w.pointer != 0 {
@@ -563,7 +456,7 @@ pub fn set_cursor_locked(
             os,
             w.constraints,
             1,
-            w.protocol + 240,
+            w.extensions.locked_pointer,
             [0, w.surface, w.pointer, 0, 2],
         )?
         if w.input.focused {
@@ -1077,7 +970,7 @@ fn display_call(os: Service, name: String, display: u64) -> Result[(), Failure] 
 
 fn connect(os: Service, mut w: Window, title: String) -> Result[(), Failure] waits {
     w.display = nonnull("wl_display_connect", raw(os, "wl_display_connect", [0])?)?
-    retain_protocol(os, mut w)?
+    w.extensions = load_extensions(os)?
     w.registry = child_proxy(os, w.display, 1, interface_token(os, "wl_registry_interface")?, [0])?
     display_call(os, "wl_display_roundtrip", w.display)?
     drain(os, mut w)?
@@ -1085,8 +978,8 @@ fn connect(os: Service, mut w: Window, title: String) -> Result[(), Failure] wai
         return Error(Unsupported)
     }
     w.surface = child_proxy(os, w.compositor, 0, interface_token(os, "wl_surface_interface")?, [0])?
-    w.xdg = child_proxy(os, w.shell, 2, w.protocol + 40, [0, w.surface])?
-    w.top = child_proxy(os, w.xdg, 1, w.protocol + 80, [0])?
+    w.xdg = child_proxy(os, w.shell, 2, w.extensions.xdg_surface, [0, w.surface])?
+    w.top = child_proxy(os, w.xdg, 1, w.extensions.toplevel, [0])?
     let _ = request(os, w.top, 2, 0, [0], 0, title)?
     send_request(os, w.surface, 6, [])?
     while !w.configured {
@@ -1288,7 +1181,13 @@ pub fn set_clipboard_text(os: Service, mut w: Window, text: Bytes) -> Result[(),
     if w.data_manager == 0 || w.data_device == 0 {
         return Error(Unavailable("wl_data_device_manager"))
     }
-    let source = child_proxy(os, w.data_manager, 0, w.protocol + 440, [0])?
+    let source = child_proxy(
+        os,
+        w.data_manager,
+        0,
+        interface_token(os, "wl_data_source_interface")?,
+        [0],
+    )?
     if let Error(e) = advertise(os, source, w.data_device, w.clipboard_serial) {
         release_data(os, source, 1)
         return Error(e)
@@ -1425,8 +1324,5 @@ pub fn close_window(os: Service, take w: Window) waits {
     }
     if w.display != 0 {
         let _ = raw(os, "wl_display_disconnect", [w.display])
-    }
-    if w.protocol != 0 {
-        let _ = raw(os, "free", [w.protocol])
     }
 }
