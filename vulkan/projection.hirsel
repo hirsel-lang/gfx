@@ -47,6 +47,7 @@ fn packet_case(
     name: String,
     mask: u64,
     relocations: bool,
+    arity: u64,
 ) -> Result[(u32, Family, Returns, String), Failure] {
     Ok(
         match name {
@@ -157,6 +158,8 @@ fn packet_case(
                 (109u32, ProtocolUpload, NoResult, "hpq")
             } else if mask == 1 {
                 (104u32, Vulkan, NoResult, "phq")
+            } else if arity == 4 {
+                (108u32, Vulkan, NoResult, "hpqh")
             } else {
                 (108u32, Vulkan, NoResult, "hpq")
             },
@@ -193,7 +196,12 @@ fn packet_case(
 }
 
 fn project(name: String, a: List[u64], mask: u64, p: Packet) -> Result[Plan, Failure] {
-    let (code, family, returns, shape) = packet_case(name, mask, !list.is_empty(p.pointers))?
+    let (
+        code,
+        family,
+        returns,
+        shape,
+    ) = packet_case(name, mask, !list.is_empty(p.pointers), list.len(a))?
     if !operands(shape, a, mask, list.len(p.data)) || !layout_ok(name, a, mask, p) {
         return Error(Invalid)
     }

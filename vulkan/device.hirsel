@@ -30,6 +30,7 @@ pub opaque type Context {
     rejected: u64,
     resize: bool,
     synced: bool,
+    idle_waits: Cell[u64],
     buffers: List[Buffer],
     textures: List[Texture],
     pipelines: List[Pipeline],
@@ -89,6 +90,7 @@ fn empty_context(width: u32, height: u32) -> Context {
         rejected: 0,
         resize: false,
         synced: true,
+        idle_waits: cell.new(0u64),
         buffers: [empty_buffer()],
         textures: [empty_texture()],
         pipelines: [empty_pipeline()],
@@ -105,7 +107,15 @@ fn instance_info_with_validation(windowed: bool) -> Packet {
     ptr(mut p, 24, 64)
     word(mut p, 108, 0x00403000)
     word(mut p, 32, 1)
-    word(mut p, 48, if windowed { 3 } else { 1 })
+    word(
+        mut p,
+        48,
+        if windowed {
+            3
+        } else {
+            1
+        },
+    )
 
     let layers = list.len(p.data)
     ptr(mut p, 40, layers)
@@ -117,7 +127,11 @@ fn instance_info_with_validation(windowed: bool) -> Packet {
 
     let extensions = list.len(p.data)
     ptr(mut p, 56, extensions)
-    let count = if windowed { 3u64 } else { 1u64 }
+    let count = if windowed {
+        3u64
+    } else {
+        1u64
+    }
     list.fill(mut p.data, count * 8, 0)
     let debug = list.len(p.data)
     ptr(mut p, extensions, debug)
@@ -329,7 +343,10 @@ fn setup_descriptors(os: Service, mut c: Context) -> Result[(), Failure] waits {
 
 fn layer_absent(e: Failure) -> bool {
     match e {
-        Native(name, code) => name == "vkCreateInstance" && (code == 0xfffffffau32 || code == 0xfffffff9u32),
+        Native(
+            name,
+            code,
+        ) => name == "vkCreateInstance" && (code == 0xfffffffau32 || code == 0xfffffff9u32),
         _ => false,
     }
 }
@@ -442,9 +459,14 @@ pub fn wait_idle(os: Service, c: Context) -> Result[(), Failure] waits {
     let Some(take mut w) = cell.replace(c.polling, None) else {
         return Error(Busy)
     }
+    cell.set(c.idle_waits, cell.get(c.idle_waits) + 1)
     let outcome = frame_simple(os, "vkDeviceWaitIdle", inline.as_list([c.device]), mut w)
     cell.set(c.polling, Some(take w))
     outcome
+}
+
+pub fn idle_wait_count(c: Context) -> u64 {
+    cell.get(c.idle_waits)
 }
 
 pub fn destroy(os: Service, take c: Context) waits {

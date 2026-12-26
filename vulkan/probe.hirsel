@@ -17,7 +17,7 @@ fn clear_readback(os: Service, mut c: Context) -> Result[Duration, Failure] wait
     let mut desc = block(28)
     words(mut desc, 0, [13, 7, 1, 1, 1, 36, 1])
     let texture_id = create_texture(os, mut c, desc.data)?
-    let dst = create_buffer(os, mut c, 364, 64)?
+    let dst = create_buffer(os, mut c, 364, 64, None)?
     let id = frame_begin(os, mut c, false)?
     frame_encode(os, mut c, probe_stream(texture_id, dst))?
     frame_latch_and_submit(os, mut c, 0, 0, [])?

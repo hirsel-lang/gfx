@@ -660,6 +660,96 @@ fn reuse_packets(
     Ok(())
 }
 
+type SlotUploads {
+    camera: gpu.Buffer,
+    glass: gpu.Buffer,
+    records: gpu.Buffer
+}
+
+fn slot_submissions(
+    mut ctx: gpu.Context,
+    ring: List[SlotUploads],
+    history: gpu.Buffer,
+    mut enc: gpu.cmd.Encoder,
+    mut batch: gpu.Scatter,
+) -> Result[(), gpu.GfxError] waits {
+    for frame in 0u64 .. 8 {
+        let Ready(t) = gpu.frame_begin(mut ctx)? else {
+            fail("missing frame")
+        }
+        let slot = (t.frame_id - 1) % gpu.FRAME_SLOTS
+        assert(slot == frame % 2)
+        let active = view ring[slot]
+        let other = view ring[1 - slot]
+        let tag: u8 = int.narrow(frame + 1)
+        let data: Inline[u8, 4] = [tag, 0x22u8, 0x33u8, 0x44u8]
+        let words: Inline[u32, 1] = [0xabcdef00u32 + (int.widen(tag) : u32)]
+        let late: Inline[f32, 1] = [(float.from_int(frame + 1) : f32)]
+        refused(gpu.upload_u8(mut ctx, other.glass, 0, inline.as_list(data)), gpu.ERR_INVALID_ARG)
+        gpu.upload_u8(mut ctx, active.glass, 0, inline.as_list(data))?
+        gpu.begin_scatter(ctx, mut batch)?
+        gpu.scatter_span(mut batch, active.records, 0, gpu.SourceA, 0, 4)?
+        gpu.scatter_span(mut batch, active.records, 4, gpu.SourceU32, 0, 1)?
+        gpu.upload_scatter(mut ctx, mut batch, inline.as_list(data), [], [], inline.as_list(words))?
+        gpu.upload_f32(mut ctx, active.camera, 4, inline.as_list([-1.0f32]))?
+        let dst = gpu.buffer_id(history)
+        let base = 16 * frame
+        gpu.cmd.reset(mut enc)
+        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(other.camera), dst, 4, base, 4)
+        refused(gpu.frame_encode(mut ctx, enc.buf), gpu.ERR_INVALID_ARG)
+        gpu.cmd.reset(mut enc)
+        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(active.camera), dst, 4, base, 4)
+        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(active.glass), dst, 0, base + 4, 4)
+        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(active.records), dst, 0, base + 8, 8)
+        gpu.frame_encode(mut ctx, enc.buf)?
+        refused(
+            gpu.frame_latch_and_submit(mut ctx, other.camera, 4, inline.as_list(late)),
+            gpu.ERR_INVALID_ARG,
+        )
+        gpu.frame_latch_and_submit(mut ctx, active.camera, 4, inline.as_list(late))?
+        assert(gpu.idle_wait_count(ctx)? == 0)
+    }
+    Ok(())
+}
+
+@test
+fn headless_alternating_slot_late_camera_latch(
+    f: Foreign[gpu.Gfx],
+) -> Result[(), gpu.GfxError] waits {
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
+    let mut ring: List[SlotUploads] = list.with_capacity(gpu.FRAME_SLOTS)
+    for slot in 0u64 .. gpu.FRAME_SLOTS {
+        let uploads = SlotUploads(
+            camera: gpu.create_frame_buffer(mut ctx, 8, gpu.USAGE_UNIFORM, slot)?,
+            glass: gpu.create_frame_buffer(mut ctx, 4, gpu.USAGE_STORAGE, slot)?,
+            records: gpu.create_scatter_buffer(mut ctx, 8, gpu.USAGE_STORAGE, slot)?,
+        )
+        list.push(mut ring, take uploads)
+    }
+    let history = gpu.create_buffer(mut ctx, 128, gpu.USAGE_READBACK)?
+    let mut enc = gpu.cmd.new_encoder(120)
+    let mut batch = gpu.new_scatter(ctx, 2)?
+    let result = bound bytes 0 {
+        slot_submissions(mut ctx, ring, history, mut enc, mut batch)
+    }
+    match take result {
+        Ok(take frames) => frames?,
+        Error(_) => fail("frame uploads allocated"),
+    }
+    let mut got = filled(128, 0)
+    gpu.download_u8(mut ctx, history, 0, mut got)?
+    assert(gpu.idle_wait_count(ctx)? == 1)
+    for frame in 0u64 .. 8 {
+        let base = 16 * frame
+        let tag: u32 = int.narrow(frame + 1)
+        assert(read_word(got, base) == float.to_bits32(float.from_int(tag)))
+        assert(read_word(got, base + 4) == 0x44332200 + tag)
+        assert(read_word(got, base + 8) == 0x44332200 + tag)
+        assert(read_word(got, base + 12) == 0xabcdef00 + tag)
+    }
+    Ok(())
+}
+
 @test
 fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", list.new())?

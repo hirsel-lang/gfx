@@ -107,6 +107,11 @@ operations (201–213), the six interface tokens (214–219), dispatcher (220),
 queue (221) and xkbcommon (301–308). The remaining restricted libc cases
 101–103 and 105–107 and persistent protocol upload (109) use Wayland.
 
+Mapped reads and shared writes require a retired device. A slot-owned write
+uses case 108 with mask 2 and four words `[address, 0, size, fence]`. Use the
+acquired slot's fence for every chunk of the mapping, through late latch and
+before resetting that fence. The other slot may still have work in flight.
+
 The argument list holds up to eight words. A set bit i in the mask changes argument i
 from an offset to a pointer into the same mutable 8-byte-aligned packet.
 Relocate each nested pointer field listed in `Packet.pointers` the same

@@ -46,11 +46,18 @@ Readback requires `USAGE_READBACK`. Out-of-range spans, foreign resources,
 wrong frame slots, and invalid command streams return `ERR_INVALID_ARG` or
 `ERR_INVALID_CMD`.
 
-`create_scatter_buffer` creates a mapped destination for one of the two frame
-slots. Select `(timing.frame_id - 1) % FRAME_SLOTS`, call `begin_scatter`, add
-spans, and consume them with `upload_scatter` before `frame_encode`. Source
-ranges are checked before the first write. The operation preserves list order
-and rejects stale or wrong-slot destinations.
+Use `create_frame_buffer` for direct writes or `create_scatter_buffer` for a
+buffer that also accepts scatter spans. Allocate one per slot and select
+`(timing.frame_id - 1) % FRAME_SLOTS` after acquisition. Only reference these
+buffers in their own slot, including bindless shader reads. Vulkan waits for
+the slot fence at acquisition, so direct and scatter uploads before
+`frame_encode` and the camera write in `frame_latch_and_submit` can overlap
+the previous frame. Shared buffers and readback still synchronize.
+`idle_wait_count(ctx)` reports cumulative Vulkan device-wide waits.
+
+Call `begin_scatter`, add spans, and consume them with `upload_scatter` before
+`frame_encode`. Source ranges are checked before the first write. The operation
+preserves list order and rejects stale or wrong-slot destinations.
 
 Use `gpu_time(mut ctx, frame_id, first, last)` to read elapsed time between
 two timestamp commands. Handle `NotReady` before completion, `Expired` after

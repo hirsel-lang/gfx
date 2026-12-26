@@ -569,6 +569,73 @@ fn inspect_call(
     Ok(0)
 }
 
+fn repeated_state_law(mut c: Context, draw: Bytes) -> Result[(), Failure] waits {
+    let mut state = block(56)
+    words(
+        mut state,
+        0,
+        [0x00380009, 15, 0, 0, 0x44200000, 0x43f00000, 0, 0, 640, 480, 1, 0, 0, 0x3f800000],
+    )
+    let mut stream = clone(state.data)
+    list.append(mut stream, list.slice(draw, 0, 56))
+    list.append(mut stream, state.data)
+    word(mut state, 44, 0x3f800000)
+    word(mut state, 32, 320)
+    list.append(mut stream, state.data)
+    word(mut state, 52, 0x3f000000)
+    list.append(mut stream, state.data)
+    word(mut state, 40, 6)
+    list.append(mut stream, state.data)
+    list.append(mut stream, list.slice(draw, 48, list.len(draw)))
+    let views = cell.new(0u64)
+    let clips = cell.new(0u64)
+    let culls = cell.new(0u64)
+    let biases = cell.new(0u64)
+    let sets = cell.new(0u64)
+    let invoke = fn(
+        name: String,
+        args: List[u64],
+        mask: u64,
+        mut p: Packet,
+    ) -> Result[u64, Failure] waits {
+        if name == "vkCmdSetViewport" {
+            let i = cell.get(views)
+            assert(i < 2 && u32_at(p.data, 20) == [0x3f800000u32, 0x3f000000u32][i])
+            cell.set(views, i + 1)
+        } else if name == "vkCmdSetScissor" {
+            let i = cell.get(clips)
+            assert(i < 2 && u32_at(p.data, 8) == [640u32, 320u32][i])
+            cell.set(clips, i + 1)
+        } else if name == "vkCmdSetCullMode" {
+            let i = cell.get(culls)
+            assert(i < 2 && args[1] == i + 1)
+            cell.set(culls, i + 1)
+        } else if name == "vkCmdSetDepthBias" {
+            let i = cell.get(biases)
+            assert(i < 2 && args[1] == [0u64, 0x3f800000u64][i])
+            cell.set(biases, i + 1)
+        } else if name == "vkCmdBindDescriptorSets" {
+            assert(args[1] == 0 && u64_at(p.data, 0) == 33)
+            cell.set(sets, cell.get(sets) + 1)
+        } else if name == "vkCmdDrawIndexed" {
+            assert(
+                cell.get(views) == 2
+                    && cell.get(clips) == 2
+                    && cell.get(culls) == 2
+                    && cell.get(biases) == 2
+                    && cell.get(sets) == 1,
+            )
+        }
+        inspect_call(name, args, mask, mut p)
+    }
+    let os = Virtual(take invoke, None)
+    match frame_encode(os, mut c, stream) {
+        Error(Unavailable(s)) => assert(s == "observed draw"),
+        _ => fail("missing draw after dynamic state changes"),
+    }
+    Ok(())
+}
+
 fn command_law() -> Result[(), Failure] waits {
     let stream: Bytes = [
         8,
@@ -741,7 +808,10 @@ fn command_law() -> Result[(), Failure] waits {
             layout: 0,
         ),
     )
-    list.push(mut c.buffers, Buffer(handle: 444, memory: 0, mapped: 0, size: 36, usage: 2))
+    list.push(
+        mut c.buffers,
+        Buffer(handle: 444, memory: 0, mapped: 0, size: 36, usage: 2, frame_slot: None),
+    )
     list.push(
         mut c.pipelines,
         Pipeline(handle: 555, compute: false, cull: 0, color: 43, depth: 0, samples: 1),
@@ -751,6 +821,7 @@ fn command_law() -> Result[(), Failure] waits {
         _ => fail("wire draw did not reach Vulkan"),
     }
     assert(c.phase == 1 && c.textures[1].layout == 0)
+    repeated_state_law(mut c, stream)?
     c.adapter.timestamp_valid_bits = 48
     c.adapter.timestamp_period_ns = 0.5
     c.phase = 0
@@ -1175,6 +1246,7 @@ fn catalog_law() -> Result[(), Failure] {
     words(mut fd, 0, [43, 5])
     assert(project("poll", [0, 1, 0], 1, fd)?.code == 107)
     assert(project("memcpy", [123, 0, 32], 2, block(32))?.code == 108)
+    assert(project("memcpy", [123, 0, 32, 54], 2, block(32))?.code == 108)
     let upload = project("memcpy", [123, 0, n], 2, p)?
     assert(upload.code == 109)
     assert(project("pipe2", [0], 1, block(16))?.code == 110)
@@ -1279,6 +1351,8 @@ fn projection_law() -> Result[(), Failure] waits {
     reject_projection("vkGetQueryPoolResults", [1, 2, 0, 64, 1024, 0, 16, 7], 32, block(1024))?
     reject_projection("vkCmdSetDepthBias", [7, 0, 0], 0, block(0))?
     reject_projection("vkCmdSetDepthBias", [7, 0, 0, 0x100000000], 0, block(0))?
+    reject_projection("memcpy", [123, 0, 32, 0], 2, block(32))?
+    reject_projection("memcpy", [0, 123, 32, 54], 1, block(32))?
     reject_projection("memcpy", [0, 800, 9], 1, block(8))?
     reject_projection("memcpy", [0, 0xfffffffffffffffc, 8], 1, block(8))?
     reject_projection("memcpy", [0, 0, 8], 3, block(8))?

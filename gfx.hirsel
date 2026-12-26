@@ -704,7 +704,12 @@ pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
 pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] waits {
     match ctx.backend {
         Vk(v) => {
-            let (errors, warnings, info, info_enabled) = vulkan.validation_counts(v.gpu)?=> map_failure
+            let (
+                errors,
+                warnings,
+                info,
+                info_enabled,
+            ) = vulkan.validation_counts(v.gpu) ?=> map_failure
             Ok(ValidationCounts(errors, warnings, info, info_enabled))
         },
         Mac(_) | Closed => Error(unsupported()),
@@ -1215,21 +1220,13 @@ fn make_buffer(
         },
         Vk(
             mut v,
-        ) => (vulkan.create_buffer(v.os, mut v.gpu, size_bytes, usage) ?=> map_failure, None),
+        ) => (
+            vulkan.create_buffer(v.os, mut v.gpu, size_bytes, usage, frame_slot) ?=> map_failure,
+            None,
+        ),
         Closed => return Error(invalid()),
     }
-    let destination: Option[BufferDestination] = match frame_slot {
-        None => None,
-        Some(slot) => Some(register_destination(mut ctx, slot)),
-    }
-    match Buffer(
-        owner_id: ctx.owner_id,
-        id,
-        size_bytes,
-        usage,
-        mac,
-        destination: take destination,
-    ) {
+    match Buffer(owner_id: ctx.owner_id, id, size_bytes, usage, mac, destination: None) {
         Ok(take b) => Ok(take b),
         Error(_) => Error(error_for_code(ERR_OOM)),
     }
@@ -1241,6 +1238,20 @@ pub fn create_buffer(
     usage_flags: u32,
 ) -> Result[Buffer, GfxError] waits {
     make_buffer(mut ctx, size_bytes, usage_flags, None)
+}
+
+/// Use this buffer only in frames acquired for frame_slot, including shader reads.
+/// Vulkan retires the slot before direct uploads and the late camera write.
+pub fn create_frame_buffer(
+    mut ctx: Context,
+    size_bytes: u64,
+    usage_flags: u32,
+    frame_slot: u64,
+) -> Result[Buffer, GfxError] waits {
+    if frame_slot >= FRAME_SLOTS || usage_flags & USAGE_DEVICE_ONLY != 0 {
+        return Error(invalid())
+    }
+    make_buffer(mut ctx, size_bytes, usage_flags | USAGE_HOST_RING, Some(frame_slot))
 }
 
 pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] waits {
@@ -1470,10 +1481,9 @@ pub fn create_scatter_buffer(
     usage_flags: u32,
     frame_slot: u64,
 ) -> Result[Buffer, GfxError] waits {
-    if frame_slot >= FRAME_SLOTS || usage_flags & USAGE_DEVICE_ONLY != 0 {
-        return Error(invalid())
-    }
-    make_buffer(mut ctx, size_bytes, usage_flags | USAGE_HOST_RING, Some(frame_slot))
+    let mut dst = create_frame_buffer(mut ctx, size_bytes, usage_flags, frame_slot)?
+    dst.destination = Some(register_destination(mut ctx, frame_slot))
+    Ok(take dst)
 }
 
 pub fn new_scatter(ctx: Context, capacity: u64) -> Result[Scatter, GfxError] {
@@ -1796,6 +1806,15 @@ pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
         Closed => return Error(invalid()),
     }
     Ok(())
+}
+
+/// Cumulative Vulkan device-wide waits, including explicit waits and readbacks.
+pub fn idle_wait_count(ctx: Context) -> Result[u64, GfxError] {
+    match ctx.backend {
+        Mac(_) => Error(unsupported()),
+        Vk(v) => Ok(vulkan.idle_wait_count(v.gpu)),
+        Closed => return Error(invalid()),
+    }
 }
 
 pub type GpuTime = Unsupported | Expired | NotReady | Nanoseconds(f64)

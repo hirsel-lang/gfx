@@ -190,6 +190,11 @@ fn transition(
 type Recording {
     cmd: u64,
     dynamic: u32,
+    viewport: (u64, u64, u64),
+    scissor: (u64, u64),
+    raster: u64,
+    bias: u64,
+    bound_sets: u64,
     stored: u64,
     color: u32,
     depth: u32,
@@ -418,8 +423,35 @@ fn dynamic_state(
     b: Bytes,
 ) -> Result[(), Failure] waits {
     let flags = u32_at(b, 4)
-    r.dynamic |= flags
+    let mut changed = flags
     if flags & 1 != 0 {
+        let depth = if list.len(b) == 56 {
+            u64_at(b, 48)
+        } else {
+            0x3f80000000000000u64
+        }
+        let viewport = (u64_at(b, 8), u64_at(b, 16), depth)
+        if r.dynamic & 1 != 0 && r.viewport == viewport {
+            changed ^= 1
+        }
+        r.viewport = viewport
+    }
+    if flags & 2 != 0 {
+        let scissor = (u64_at(b, 24), u64_at(b, 32))
+        if r.dynamic & 2 != 0 && r.scissor == scissor {
+            changed ^= 2
+        }
+        r.scissor = scissor
+    }
+    if flags & 4 != 0 {
+        let raster = arg(b, 40)
+        if r.dynamic & 4 != 0 && r.raster == raster {
+            changed ^= 4
+        }
+        r.raster = raster
+    }
+    r.dynamic |= flags
+    if changed & 1 != 0 {
         let lo = if list.len(b) == 56 {
             real(b, 48)
         } else {
@@ -447,7 +479,7 @@ fn dynamic_state(
             mut c.scratch,
         )?
     }
-    if flags & 2 != 0 {
+    if changed & 2 != 0 {
         reset_block(mut c.scratch.packet, 16)
         list.copy_from_slice(mut c.scratch.packet.data, 0, list.slice(b, 24, 40))
         frame_issue(
@@ -458,8 +490,8 @@ fn dynamic_state(
             mut c.scratch,
         )?
     }
-    if flags & 4 != 0 {
-        let mode = arg(b, 40)
+    if changed & 4 != 0 {
+        let mode = r.raster
         let cull = mode & 3
         frame_simple(
             os,
@@ -481,11 +513,12 @@ fn dynamic_state(
             mut c.scratch,
         )?
     }
-    if flags & 8 != 0 {
+    if flags & 8 != 0 && r.bias != arg(b, 44) {
+        r.bias = arg(b, 44)
         frame_simple(
             os,
             "vkCmdSetDepthBias",
-            inline.as_list([r.cmd, arg(b, 44), 0u64, 0u64]),
+            inline.as_list([r.cmd, r.bias, 0u64, 0u64]),
             mut c.scratch,
         )?
     }
@@ -495,7 +528,7 @@ fn dynamic_state(
 fn bind_pipeline(
     os: Service,
     mut c: Context,
-    r: Recording,
+    mut r: Recording,
     id: u64,
     compute: bool,
 ) -> Result[(), Failure] waits {
@@ -523,6 +556,12 @@ fn bind_pipeline(
     if !compute && r.dynamic & 4 == 0 {
         frame_simple(os, "vkCmdSetCullMode", inline.as_list([r.cmd, pipe.cull]), mut c.scratch)?
     }
+    // All pipelines share c.layout and c.set. Bind once per bind point per recording.
+    let bit = 1u64 << point
+    if r.bound_sets & bit != 0 {
+        return Ok(())
+    }
+    r.bound_sets |= bit
     reset_block(mut c.scratch.packet, 8)
     wide(mut c.scratch.packet, 0, c.set)
     frame_issue(
@@ -550,7 +589,7 @@ fn readback(os: Service, mut c: Context, cmd: u64, b: Bytes) -> Result[(), Failu
         return Error(Invalid)
     }
     let count = arg(b, 24) * arg(b, 28) * texel_size(t.format)
-    let dst = buffer(c, arg(b, 8), 0, off, count)?
+    let dst = frame_buffer(c, arg(b, 8), 0, off, count)?
     let _ = transition(os, mut c, cmd, arg(b, 4), 32, 6)?
     fill_region(mut c.scratch.packet, off, w, h)
     frame_issue(
@@ -595,13 +634,13 @@ fn indirect(
     } else {
         (count - 1) * stride + 20
     }
-    let draws = buffer(c, arg(b, 4), 4, off, len)?
+    let draws = frame_buffer(c, arg(b, 4), 4, off, len)?
     if counted {
         let count_off = u64_at(b, 24)
         if count_off % 4 != 0 || stride < 20 || stride % 4 != 0 {
             return Error(Invalid)
         }
-        let counts = buffer(c, arg(b, 16), 4, count_off, 4)?
+        let counts = frame_buffer(c, arg(b, 16), 4, count_off, 4)?
         frame_simple(
             os,
             "vkCmdDrawIndexedIndirectCount",
@@ -619,14 +658,14 @@ fn indirect(
 }
 
 fn decals(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] waits {
-    let _ = buffer(c, arg(b, 8), 0, 0, (arg(b, 28) + arg(b, 32)) * 80)?
+    let _ = frame_buffer(c, arg(b, 8), 0, 0, (arg(b, 28) + arg(b, 32)) * 80)?
     let _ = texture(c, arg(b, 12), 1)?
-    let _ = buffer(c, arg(b, 16), 0, arg(b, 20), 64)?
-    let ib = buffer(c, arg(b, 24), 2, 0, 12)?
+    let _ = frame_buffer(c, arg(b, 16), 0, arg(b, 20), 64)?
+    let ib = frame_buffer(c, arg(b, 24), 2, 0, 12)?
     if arg(b, 44) > 1 {
         return Error(Invalid)
     }
-    bind_pipeline(os, mut c, r, arg(b, 4), false)?
+    bind_pipeline(os, mut c, mut r, arg(b, 4), false)?
     frame_simple(
         os,
         "vkCmdSetDepthBias",
@@ -667,6 +706,7 @@ fn decals(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(),
         inline.as_list([r.cmd, 6u64, arg(b, 32), 0u64, 0u64, arg(b, 28)]),
         mut c.scratch,
     )?
+    r.bias = 0
     frame_simple(os, "vkCmdSetDepthBias", inline.as_list([r.cmd, 0u64, 0u64, 0u64]), mut c.scratch)
 }
 
@@ -680,8 +720,8 @@ fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), 
             let from = u64_at(b, 16)
             let to = u64_at(b, 24)
             let len = u64_at(b, 32)
-            let src = buffer(c, id, 0, from, len)?
-            let dst = buffer(c, arg(b, 8), 0, to, len)?
+            let src = frame_buffer(c, id, 0, from, len)?
+            let dst = frame_buffer(c, arg(b, 8), 0, to, len)?
             if len == 0 || (src.handle == dst.handle && from < to + len && to < from + len) {
                 return Error(Invalid)
             }
@@ -702,7 +742,7 @@ fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), 
             if off % 4 != 0 || len % 4 != 0 || len == 0 {
                 return Error(Invalid)
             }
-            let dst = buffer(c, id, 0, off, len)?
+            let dst = frame_buffer(c, id, 0, off, len)?
             memory_barrier(os, mut c, cmd, 0x10000, 0x18000, 0x1000, 0x1000)?
             frame_simple(
                 os,
@@ -711,7 +751,7 @@ fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), 
                 mut c.scratch,
             )
         },
-        4 => bind_pipeline(os, mut c, r, id, true),
+        4 => bind_pipeline(os, mut c, mut r, id, true),
         5 => {
             let start: u64 = int.widen(b[6])
             let size: u64 = int.widen(b[7])
@@ -739,7 +779,7 @@ fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), 
             if off % 4 != 0 {
                 return Error(Invalid)
             }
-            let src = buffer(c, id, 4, off, 12)?
+            let src = frame_buffer(c, id, 4, off, 12)?
             frame_simple(
                 os,
                 "vkCmdDispatchIndirect",
@@ -749,12 +789,12 @@ fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), 
         },
         8 => begin_render(os, mut c, mut r, b),
         9 => dynamic_state(os, mut c, mut r, b),
-        10 => bind_pipeline(os, mut c, r, id, false),
+        10 => bind_pipeline(os, mut c, mut r, id, false),
         11 => {
             let kind = arg(b, 16)
             let off = u64_at(b, 8)
             let index_width = 2 + 2 * kind
-            let ib = buffer(c, id, 2, off, index_width)?
+            let ib = frame_buffer(c, id, 2, off, index_width)?
             if off % index_width != 0 {
                 return Error(Invalid)
             }
@@ -822,6 +862,11 @@ fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] wai
     let mut r = Recording(
         cmd: cmd,
         dynamic: 0,
+        viewport: (0, 0, 0),
+        scissor: (0, 0),
+        raster: 0,
+        bias: 0,
+        bound_sets: 0,
         stored: ABSENT,
         color: 0,
         depth: 0,
