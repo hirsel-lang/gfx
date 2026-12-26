@@ -122,7 +122,7 @@ fn marshal_ok(a: List[u64], p: Packet) -> bool {
         return u64_at(p.data, 8) == 0 && u64_at(p.data, 16) == 0 && u64_at(p.data, 24) == 0
     }
     return (n == 8 && (op <= 2 || op == 6 || op == 12))
-        || (n == 16 && (op == 3 || op == 4 || (op == 11 && u64_at(p.data, 0) == 0)))
+        || (n == 16 && (op == 3 || op == 4 || op == 11))
 }
 
 fn shader_name_end(b: Bytes, start: u64, end: u64) -> u64 {

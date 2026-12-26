@@ -64,6 +64,9 @@ pub opaque type Window {
     clipboard_mime: u32,
     clipboard_serial: u64,
     configured: bool,
+    fullscreen: bool,
+    restoring: bool,
+    resized: bool,
     width: u32,
     height: u32,
     pending_w: u32,
@@ -103,6 +106,9 @@ fn blank_window(w: u32, h: u32) -> Window {
         clipboard_mime: 0,
         clipboard_serial: 0,
         configured: false,
+        fullscreen: false,
+        restoring: false,
+        resized: false,
         width: w,
         height: h,
         pending_w: w,
@@ -573,12 +579,78 @@ pub fn set_cursor_locked(
     Ok(())
 }
 
-pub fn fullscreen(os: Service, w: Window, enabled: bool) -> Result[(), Failure] waits {
-    if enabled {
-        send_request(os, w.top, 11, [0])
-    } else {
-        send_request(os, w.top, 12, [])
+fn apply_size(mut w: Window, time: u32, now_ns: u64) {
+    if w.width != w.pending_w || w.height != w.pending_h {
+        w.width = w.pending_w
+        w.height = w.pending_h
+        w.resized = w.configured
+        push_event(mut w.input, 2, w.width, w.height, time, now_ns)
     }
+}
+
+pub fn place_window(
+    os: Service,
+    mut w: Window,
+    mut c: Context,
+    display_id: u32,
+    size: Option[(u32, u32)],
+) -> Result[(), Failure] waits {
+    if c.phase != 0 {
+        return Error(Invalid)
+    }
+    if w.top == 0 {
+        let Some((width, height)) = size else {
+            return Error(Unsupported)
+        }
+        let mode = c.present_mode
+        return resize(os, mut c, width, height, mode)
+    }
+    pump(os, mut w)?
+    let output = if display_id == 0 {
+        0u64
+    } else {
+        let i = output_at(w.outputs, display_id)
+        if i == list.len(w.outputs) || !w.outputs[i].done {
+            return Error(Invalid)
+        }
+        w.outputs[i].proxy
+    }
+    match size {
+        None => {
+            send_request(os, w.top, 11, [output])?
+            w.fullscreen = true
+            w.restoring = false
+        },
+        Some((width, height)) => {
+            if width == 0 || height == 0 || width > 0x7fffffff || height > 0x7fffffff {
+                return Error(Invalid)
+            }
+            if w.fullscreen {
+                send_request(os, w.top, 12, [])?
+                w.fullscreen = false
+                w.restoring = true
+            }
+            w.pending_w = width
+            w.pending_h = height
+            apply_size(mut w, 0, 0)
+        },
+    }
+    let _ = flush_blocked(os, w.display)?
+    Ok(())
+}
+
+pub fn prepare_window(os: Service, mut w: Window, mut c: Context) -> Result[(), Failure] waits {
+    if c.phase != 0 {
+        return Error(Invalid)
+    }
+    pump(os, mut w)?
+    if w.resized {
+        c.width = w.width
+        c.height = w.height
+        c.resize = true
+        w.resized = false
+    }
+    Ok(())
 }
 
 fn geometry_strings(e: Event) -> bool {
@@ -952,7 +1024,12 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
         return capabilities(os, mut w, e.args[0], e.now_ns)
     }
     if e.proxy == w.top && op == 0 {
-        if e.args[0] > 0 && e.args[1] > 0 && e.args[0] <= 0x7fffffff && e.args[1] <= 0x7fffffff {
+        if w.restoring {
+            w.restoring = false
+        } else if e.args[0] > 0
+            && e.args[1] > 0
+            && e.args[0] <= 0x7fffffff
+            && e.args[1] <= 0x7fffffff {
             w.pending_w = int.narrow(e.args[0])
             w.pending_h = int.narrow(e.args[1])
         }
@@ -960,12 +1037,8 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
         push_event(mut w.input, 1, 0, 0, time, e.now_ns)
     } else if e.proxy == w.xdg && op == 0 {
         send_request(os, w.xdg, 4, [e.args[0]])?
+        apply_size(mut w, time, e.now_ns)
         w.configured = true
-        if w.width != w.pending_w || w.height != w.pending_h {
-            w.width = w.pending_w
-            w.height = w.pending_h
-            push_event(mut w.input, 2, w.width, w.height, time, e.now_ns)
-        }
     } else if e.proxy == w.keyboard {
         keyboard_event(os, mut w, e)?
     } else if e.proxy == w.pointer {

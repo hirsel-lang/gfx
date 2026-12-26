@@ -410,8 +410,7 @@ type VkState {
     os: vulkan.Service,
     gpu: vulkan.Context,
     window: vulkan.Window,
-    has_window: bool,
-    present_mode: u32
+    has_window: bool
 }
 
 type Backend = Vk(VkState) | Mac(metal.Context) | Closed
@@ -631,13 +630,7 @@ fn open_vulkan(
     match take result {
         Ok(
             take gpu,
-        ) => Ok(Vk(VkState(
-            os: take os,
-            gpu: take gpu,
-            window: take window,
-            has_window,
-            present_mode: PRESENT_LOW_LATENCY_PACED,
-        ))),
+        ) => Ok(Vk(VkState(os: take os, gpu: take gpu, window: take window, has_window))),
         Error(e) => {
             if has_window {
                 vulkan.close_window(os, take window)
@@ -722,13 +715,7 @@ pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] wai
     }
     match ctx.backend {
         Mac(mut m) => metal.set_present_mode(mut m, mode) ?=> apple_error,
-        Vk(mut v) => {
-            if v.present_mode != mode && v.has_window {
-                let info = vulkan.surface_info(v.gpu, 120, 0)
-                vulkan.resize(v.os, mut v.gpu, info[0], info[1], mode) ?=> map_failure
-            }
-            v.present_mode = mode
-        },
+        Vk(mut v) => vulkan.set_present_mode(v.os, mut v.gpu, mode) ?=> map_failure,
         Closed => return Error(invalid()),
     }
     Ok(())
@@ -847,8 +834,14 @@ pub fn place_window(
             metal.place_window(mut m, display_id, p) ?=> apple_error
         },
         Vk(mut v) => match placement {
-            Windowed(w, h) => vulkan.resize(v.os, mut v.gpu, w, h, v.present_mode) ?=> map_failure,
-            _ => return Error(unsupported()),
+            Windowed(
+                w,
+                h,
+            ) => vulkan.place_window(v.os, mut v.window, mut v.gpu, display_id, Some((w, h)))
+                ?=> map_failure,
+            Borderless => vulkan.place_window(v.os, mut v.window, mut v.gpu, display_id, None)
+                ?=> map_failure,
+            Exclusive(_) => return Error(unsupported()),
         },
         Closed => return Error(invalid()),
     }
@@ -1710,33 +1703,38 @@ fn acquire(mut ctx: Context, attempt: bool) -> Result[TryFrameBegin, GfxError] w
         } else {
             Started(apple_frame(metal.frame_begin(mut m) ?=> apple_error))
         },
-        Vk(mut v) => match vulkan.frame_begin(v.os, mut v.gpu, attempt) {
-            Ok(
-                frame,
-            ) => Started(Ready(FrameTiming(
-                frame_id: frame,
-                now_ns: 0,
-                target_present_ns: 0,
-                last_on_glass_ns: 0,
-                last_gpu_ns: 0,
-                refresh_period_ns: 0,
-                flags: if v.has_window {
-                    0
+        Vk(mut v) => {
+            if v.has_window {
+                vulkan.prepare_window(v.os, mut v.window, mut v.gpu) ?=> map_failure
+            }
+            match vulkan.frame_begin(v.os, mut v.gpu, attempt) {
+                Ok(
+                    frame,
+                ) => Started(Ready(FrameTiming(
+                    frame_id: frame,
+                    now_ns: 0,
+                    target_present_ns: 0,
+                    last_on_glass_ns: 0,
+                    last_gpu_ns: 0,
+                    refresh_period_ns: 0,
+                    flags: if v.has_window {
+                        0
+                    } else {
+                        int.widen(CAP_HEADLESS)
+                    },
+                ))),
+                Error(vulkan.Recreate) => if attempt {
+                    NeedsRecreate
                 } else {
-                    int.widen(CAP_HEADLESS)
+                    Started(Resized)
                 },
-            ))),
-            Error(vulkan.Recreate) => if attempt {
-                NeedsRecreate
-            } else {
-                Started(Resized)
-            },
-            Error(vulkan.Busy) => if attempt {
-                Busy
-            } else {
-                Started(Occluded)
-            },
-            Error(take e) => return Error(map_failure(take e)),
+                Error(vulkan.Busy) => if attempt {
+                    Busy
+                } else {
+                    Started(Occluded)
+                },
+                Error(take e) => return Error(map_failure(take e)),
+            }
         },
         Closed => return Error(invalid()),
     }

@@ -179,7 +179,20 @@ fn recreate(os: Service, mut c: Context, preference: u32) -> Result[(), Failure]
         let ready = semaphore(os, c.device)?
         list.push(mut c.present, ready)
     }
+    c.present_mode = preference
     c.resize = false
+    Ok(())
+}
+
+pub fn set_present_mode(os: Service, mut c: Context, mode: u32) -> Result[(), Failure] waits {
+    if mode > 2 {
+        return Error(Invalid)
+    }
+    if c.present_mode != mode && c.surface != 0 {
+        let width = c.width
+        let height = c.height
+        resize(os, mut c, width, height, mode)?
+    }
     Ok(())
 }
 
@@ -236,12 +249,21 @@ fn present_result(mut c: Context, rc: u64) -> Result[(), Failure] {
     Ok(())
 }
 
+fn rebuild_for_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64, Failure] waits {
+    c.resize = true
+    if !nonblocking {
+        let mode = c.present_mode
+        recreate(os, mut c, mode)?
+    }
+    Error(Recreate)
+}
+
 pub fn frame_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64, Failure] waits {
     if c.phase != 0 {
         return Error(Invalid)
     }
     if c.resize {
-        return Error(Recreate)
+        return rebuild_for_begin(os, mut c, nonblocking)
     }
     let timeout: u64 = if nonblocking {
         0
@@ -272,6 +294,9 @@ pub fn frame_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64
             32,
             mut c.scratch,
         )?
+        if rc == 3294966292 {
+            return rebuild_for_begin(os, mut c, nonblocking)
+        }
         if rc == 1000001003 {
             c.resize = true
         } else {

@@ -46,13 +46,15 @@ SPIR-V. Bindless set zero has 4096 storage buffers, 4096 sampled images and
 32 samplers, with linear and nearest at indices 0 and 1. Push constants
 cover 128 bytes.
 
-1. Call `pump(os, mut window)` and drain `poll_input` and `poll_pointer_samples`. Input
-   records are 16 bytes, pointer samples are 48 bytes and raw deltas use
-   16.16 fixed point. Pass resize events to `resize` between frames.
+1. Call `prepare_window(os, mut window, mut ctx)` to pump events and apply
+   pending dimensions before each acquire. Drain `poll_input` and
+   `poll_pointer_samples` for input. Input records are 16 bytes, pointer
+   samples are 48 bytes and raw deltas use 16.16 fixed point.
 2. Call `frame_begin(os, mut ctx, nonblocking)`. A successful frame id
    starts at 1. Select resources with `(id - 1) % 2`. Retry Busy later
-   and handle Recreate with `resize` using the current window size and
-   preferred mode (0 low latency, 1 immediate, 2 FIFO).
+   and retry Recreate with a blocking begin. A blocking begin rebuilds
+   the swapchain before reporting Recreate, retaining the preferred mode
+   (0 low latency, 1 immediate, 2 FIFO).
 3. Upload the frame resources, call `frame_encode` with the gfx stream,
    then `frame_latch_and_submit(os, mut ctx, camera_id, offset, floats)`.
    An empty float list skips the latch. A rejected encode can be retried

@@ -76,6 +76,13 @@ Wayland synchronously. Pointer records preserve compositor timestamps and
 include monotonic receipt timestamps in the timed record helpers. Relative
 mouse capture is exposed by `set_cursor_locked`.
 
+On Wayland, `place_window` requests `Borderless` fullscreen on the selected
+output (ID zero lets the compositor choose). `Windowed(w, h)` leaves fullscreen
+and requests the given logical size. Exclusive mode is unsupported. Both frame
+begin calls pump configure events. A pending resize makes `try_frame_begin`
+return `NeedsRecreate`. Call `frame_begin` to rebuild the swapchain. On
+`Resized`, read the new surface dimensions and begin again.
+
 `displays` reads completed Wayland outputs. `display_modes` returns the current
 mode for a known output. Headless Linux contexts return `ERR_UNSUPPORTED` for both
 queries and clipboard operations. On Wayland, an unfocused window reports
@@ -100,4 +107,9 @@ reopens the device after dropping contexts at setup, resource creation,
 acquisition, encoding and submission. It then verifies a 13 × 7 clear,
 mapped upload, readback and delayed timestamp result. It also checks that a
 dropped scatter destination stays invalid when its table entry is reused.
-The Ramshoot game run is owned by the consumer repository.
+
+The Linux placement law in `tests/wayland` runs against one isolated Wayland
+output. In a scratch workspace with sibling members `gfx` and `wayland`, build
+the latter with `hirsel build wayland --set build.root_limit=67108864 -o window`.
+Launch the executable with the compositor’s `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`.
+It exercises three fullscreen cycles, windowed resizes and both acquire paths.

@@ -1,0 +1,94 @@
+fn submit(mut ctx: gpu.Context, buffer: gpu.Buffer) -> Result[(), gpu.GfxError] waits {
+    gpu.frame_encode(mut ctx, [])?
+    gpu.frame_latch_and_submit(mut ctx, buffer, 0, [])
+}
+
+fn transition(
+    mut ctx: gpu.Context,
+    buffer: gpu.Buffer,
+    id: u32,
+    placement: gpu.WindowPlacement,
+    width: u32,
+    height: u32,
+    attempt: bool,
+) -> Result[(), gpu.GfxError] waits {
+    gpu.place_window(mut ctx, id, placement)?
+    if let Windowed(_, _) = placement {
+        let mut events: Bytes = []
+        list.fill(mut events, 512 * gpu.INPUT_EVENT_BYTES, 0)
+        let poll = gpu.poll_input(mut ctx, mut events)?
+        let mut found = false
+        for i in 0u64 .. poll.event_count {
+            let e = gpu.decode_input_event(events, i * gpu.INPUT_EVENT_BYTES)?
+            if int.widen(e.kind) == gpu.EVENT_RESIZE && e.code == width && e.value == height {
+                found = true
+            }
+        }
+        assert(found)
+        if attempt {
+            let NeedsRecreate = gpu.try_frame_begin(mut ctx)? else {
+                fail("nonblocking begin must defer recreation")
+            }
+        }
+    }
+    for _ in 0u64 .. 32u64 {
+        let frame = if attempt {
+            match gpu.try_frame_begin(mut ctx)? {
+                NeedsRecreate => {
+                    let Resized = gpu.frame_begin(mut ctx)? else {
+                        fail("regular begin must rebuild the swapchain")
+                    }
+                    gpu.Resized
+                },
+                Busy => gpu.frame_begin(mut ctx)?,
+                Started(f) => f,
+            }
+        } else {
+            gpu.frame_begin(mut ctx)?
+        }
+        match frame {
+            Ready(_) => submit(mut ctx, buffer)?,
+            Occluded => fail("unexpectedly occluded"),
+            Resized => {
+                let info = gpu.get_surface_info(mut ctx)?
+                assert(info.pixel_w == width && info.pixel_h == height)
+                let Ready(_) = gpu.frame_begin(mut ctx)? else {
+                    fail("regular acquire did not consume resize")
+                }
+                submit(mut ctx, buffer)?
+                return Ok(())
+            },
+        }
+    }
+    fail("placement never resized the swapchain")
+}
+
+fn repeated_placement(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+    let mut ctx = gpu.create(f, 224, 144, 0, "Wayland placement", [])?
+    let screens = gpu.displays(mut ctx)?
+    assert(list.len(screens) == 1)
+    let id = screens[0].id
+    let width = screens[0].logical_w
+    let height = screens[0].logical_h
+    let buffer = gpu.create_buffer(mut ctx, 16, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
+    let Ready(_) = gpu.frame_begin(mut ctx)? else {
+        fail("initial acquire")
+    }
+    submit(mut ctx, buffer)?
+    for i in 0u32 .. 3u32 {
+        transition(mut ctx, buffer, id, gpu.Borderless, width, height, i != 1)?
+        transition(mut ctx, buffer, id, gpu.Windowed(240 + i, 160), 240 + i, 160, i == 1)?
+        transition(mut ctx, buffer, id, gpu.Windowed(270, 180 + i), 270, 180 + i, true)?
+    }
+    gpu.wait_idle(mut ctx)?
+    let counts = gpu.present_counts(ctx)?
+    assert(counts.queued >= 10)
+    Ok(())
+}
+
+pub fn main(f: Foreign[gpu.Gfx]) -> Result[(), Exit] waits {
+    match repeated_placement(f) {
+        Ok(()) => Ok(()),
+        Error(e) => fail(e.message),
+    }
+}
