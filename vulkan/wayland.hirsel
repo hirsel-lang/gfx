@@ -17,6 +17,9 @@ type Output {
     version: u32,
     x: i32,
     y: i32,
+    pending_x: i32,
+    pending_y: i32,
+    pending_scale: u32,
     pixel_w: u32,
     pixel_h: u32,
     scale: u32,
@@ -52,11 +55,13 @@ pub opaque type Window {
     data_manager: u64,
     data_device: u64,
     clipboard_pending: u64,
-    clipboard_pending_mime: bool,
+    clipboard_pending_mime: u32,
     clipboard_offer: u64,
     clipboard_source: u64,
     clipboard_text: Bytes,
-    clipboard_mime: bool,
+    sends: List[ClipboardSend],
+    keyboard_focus: bool,
+    clipboard_mime: u32,
     clipboard_serial: u64,
     configured: bool,
     width: u32,
@@ -89,11 +94,13 @@ fn blank_window(w: u32, h: u32) -> Window {
         data_manager: 0,
         data_device: 0,
         clipboard_pending: 0,
-        clipboard_pending_mime: false,
+        clipboard_pending_mime: 0,
         clipboard_offer: 0,
         clipboard_source: 0,
         clipboard_text: [],
-        clipboard_mime: false,
+        sends: [],
+        keyboard_focus: false,
+        clipboard_mime: 0,
         clipboard_serial: 0,
         configured: false,
         width: w,
@@ -227,15 +234,15 @@ fn protocol_tables() -> Packet {
         mut p,
         280,
         "wl_output",
-        [("release", "")],
-        [("geometry", "iiiiussi"), ("mode", "uiiu"), ("done", ""), ("scale", "i")],
+        [],
+        [("geometry", "iiiiissi"), ("mode", "uiii"), ("done", "2"), ("scale", "2i")],
     )
     word(mut p, 288, 2)
     protocol_interface(
         mut p,
         320,
         "wl_data_device_manager",
-        [("create_data_source", "n"), ("get_data_device", "no"), ("destroy", "")],
+        [("create_data_source", "n"), ("get_data_device", "no")],
         [],
     )
     word(mut p, 328, 3)
@@ -243,14 +250,14 @@ fn protocol_tables() -> Packet {
         mut p,
         360,
         "wl_data_device",
-        [("start_drag", "?oo?ou"), ("set_selection", "?ou"), ("release", "")],
+        [("start_drag", "?oo?ou"), ("set_selection", "?ou"), ("release", "2")],
         [
             ("data_offer", "n"),
-            ("enter", "uoffo"),
+            ("enter", "uoff?o"),
             ("leave", ""),
             ("motion", "uff"),
             ("drop", ""),
-            ("selection", "o"),
+            ("selection", "?o"),
         ],
     )
     word(mut p, 368, 3)
@@ -259,27 +266,27 @@ fn protocol_tables() -> Packet {
         400,
         "wl_data_offer",
         [
-            ("accept", "us"),
+            ("accept", "u?s"),
             ("receive", "sh"),
             ("destroy", ""),
-            ("finish", ""),
-            ("set_actions", "uu"),
+            ("finish", "3"),
+            ("set_actions", "3uu"),
         ],
-        [("offer", "s"), ("source_actions", "u"), ("action", "u")],
+        [("offer", "s"), ("source_actions", "3u"), ("action", "3u")],
     )
     word(mut p, 408, 3)
     protocol_interface(
         mut p,
         440,
         "wl_data_source",
-        [("offer", "s"), ("destroy", ""), ("set_actions", "u")],
+        [("offer", "s"), ("destroy", ""), ("set_actions", "3u")],
         [
             ("target", "?s"),
             ("send", "sh"),
             ("cancelled", ""),
-            ("dnd_drop_performed", ""),
-            ("dnd_finished", ""),
-            ("action", "u"),
+            ("dnd_drop_performed", "3"),
+            ("dnd_finished", "3"),
+            ("action", "3u"),
         ],
     )
     word(mut p, 448, 3)
@@ -335,6 +342,30 @@ fn send_request(
     Ok(())
 }
 
+fn pipe(os: Service) -> Result[(u64, u64), Failure] waits {
+    let mut p = block(16)
+    let rc = call(os, "pipe2", [0], 1, mut p)?
+    if rc != 0 {
+        return Error(Native("pipe2", int.truncate(rc)))
+    }
+    let reader = u64_at(p.data, 0)
+    let writer = u64_at(p.data, 8)
+    if reader == 0 || writer == 0 || reader == writer {
+        close_endpoint(os, reader)
+        if reader != writer {
+            close_endpoint(os, writer)
+        }
+        return Error(Invalid)
+    }
+    Ok((reader, writer))
+}
+
+fn close_endpoint(os: Service, token: u64) waits {
+    if token != 0 {
+        let _ = raw(os, "close", [token])
+    }
+}
+
 fn listen(os: Service, proxy: u64) -> Result[(), Failure] waits {
     let (dispatcher, queue) = listener_tokens(os)?
     simple(os, "wl_proxy_add_dispatcher", [proxy, dispatcher, queue, 0])
@@ -359,7 +390,7 @@ fn child_proxy(
 
 fn output_at(outputs: List[Output], global: u32) -> u64 {
     for i in 0u64 .. list.len(outputs) {
-        if outputs[i].global == global {
+        if outputs[i].global == global && !outputs[i].removed {
             return i
         }
     }
@@ -374,49 +405,41 @@ fn ensure_data_device(os: Service, mut w: Window) -> Result[(), Failure] waits {
     Ok(())
 }
 
+fn global_version(name: String) -> u64 {
+    match name {
+        "wl_compositor" => 4,
+        "wl_seat" => 7,
+        "wl_output" => 2,
+        "wl_data_device_manager" => 3,
+        "xdg_wm_base" | "zwp_relative_pointer_manager_v1" | "zwp_pointer_constraints_v1" => 1,
+        _ => 0,
+    }
+}
+
 fn bind_global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     let name: View[String] = e.text
-    let iface: u64
-    let version: u64
-    if name == "wl_compositor" && w.compositor == 0 {
-        iface = interface_token(os, "wl_compositor_interface")?
-        version = if e.args[2] < 4 {
-            e.args[2]
-        } else {
-            4
-        }
+    let iface = if name == "wl_compositor" && w.compositor == 0 {
+        interface_token(os, "wl_compositor_interface")?
     } else if name == "wl_seat" && w.seat == 0 {
-        iface = interface_token(os, "wl_seat_interface")?
-        version = if e.args[2] < 7 {
-            e.args[2]
-        } else {
-            7
-        }
+        interface_token(os, "wl_seat_interface")?
     } else if name == "xdg_wm_base" && w.shell == 0 {
-        iface = w.protocol
-        version = 1
+        w.protocol
     } else if name == "zwp_relative_pointer_manager_v1" && w.manager == 0 {
-        iface = w.protocol + 120
-        version = 1
+        w.protocol + 120
     } else if name == "zwp_pointer_constraints_v1" && w.constraints == 0 {
-        iface = w.protocol + 200
-        version = 1
+        w.protocol + 200
     } else if name == "wl_output" {
-        iface = w.protocol + 280
-        version = if e.args[2] < 2 {
-            e.args[2]
-        } else {
-            2
-        }
+        w.protocol + 280
     } else if name == "wl_data_device_manager" && w.data_manager == 0 {
-        iface = w.protocol + 320
-        version = if e.args[2] < 3 {
-            e.args[2]
-        } else {
-            3
-        }
+        w.protocol + 320
     } else {
         return Ok(())
+    }
+    let maximum = global_version(name)
+    let version = if e.args[2] < maximum {
+        e.args[2]
+    } else {
+        maximum
     }
     let handle = request(os, w.registry, 0, iface, [e.args[0], 0, version, 0], 1, name)?
     if name == "wl_compositor" {
@@ -439,6 +462,9 @@ fn bind_global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] wait
                 version: int.narrow(version),
                 x: 0,
                 y: 0,
+                pending_x: 0,
+                pending_y: 0,
+                pending_scale: 1,
                 pixel_w: 0,
                 pixel_h: 0,
                 scale: 1,
@@ -510,6 +536,8 @@ fn capabilities(
     if bits & 2 == 0 && w.keyboard != 0 {
         drop_proxy(os, w.keyboard)
         w.keyboard = 0
+        w.keyboard_focus = false
+        w.clipboard_serial = 0
     }
     Ok(())
 }
@@ -553,10 +581,37 @@ pub fn fullscreen(os: Service, w: Window, enabled: bool) -> Result[(), Failure] 
     }
 }
 
-fn finish_output(mut output: Output) {
-    if output.scale == 0 {
-        output.scale = 1
+fn geometry_strings(e: Event) -> bool {
+    let raw_text = string.as_bytes(e.text)
+    let n = list.len(raw_text)
+    let make = e.args[5]
+    let model = e.args[6]
+    if make == 0 || model == 0 {
+        if make == 0 && model == 0 {
+            return n == 0
+        }
+        for octet in raw_text {
+            if octet == 0 {
+                return false
+            }
+        }
+        return (make | model) == n + 1
     }
+    if make > n || model != ((make << 32) | (n - make + 1)) {
+        return false
+    }
+    for i in 0u64 .. n {
+        if (raw_text[i] == 0) != (i == make - 1) {
+            return false
+        }
+    }
+    true
+}
+
+fn finish_output(mut output: Output) {
+    output.x = output.pending_x
+    output.y = output.pending_y
+    output.scale = output.pending_scale
     if output.mode_current || (output.mode_w != 0 && output.pixel_w == 0) {
         output.pixel_w = output.mode_w
         output.pixel_h = output.mode_h
@@ -570,8 +625,11 @@ fn output_event(mut w: Window, e: Event) {
             continue
         }
         if e.opcode == 0 {
-            w.outputs[i].x = int.truncate(e.args[0])
-            w.outputs[i].y = int.truncate(e.args[1])
+            w.outputs[i].pending_x = int.truncate(e.args[0])
+            w.outputs[i].pending_y = int.truncate(e.args[1])
+            if w.outputs[i].version < 2 && w.outputs[i].done {
+                finish_output(mut w.outputs[i])
+            }
         } else if e.opcode == 1 {
             let current = e.args[0] & 1 != 0
             if current || !w.outputs[i].mode_current {
@@ -585,9 +643,7 @@ fn output_event(mut w: Window, e: Event) {
                 }
             }
         } else if e.opcode == 3 {
-            if e.args[0] != 0 {
-                w.outputs[i].scale = int.narrow(e.args[0])
-            }
+            w.outputs[i].pending_scale = int.narrow(e.args[0])
         } else if e.opcode == 2 {
             finish_output(mut w.outputs[i])
             w.outputs[i].done = true
@@ -596,85 +652,157 @@ fn output_event(mut w: Window, e: Event) {
     }
 }
 
+const CLIPBOARD_LIMIT: u64 = 16777216
+
+type ClipboardSend {
+    token: u64,
+    sent: u64
+}
+
+fn mime_rank(text: String) -> u32 {
+    match text {
+        "text/plain;charset=utf-8" => 2,
+        "text/plain" => 1,
+        _ => 0,
+    }
+}
+
+fn release_data(os: Service, proxy: u64, opcode: u64) waits {
+    if proxy != 0 {
+        let _ = send_request(os, proxy, opcode, [])
+        drop_proxy(os, proxy)
+    }
+}
+
+fn cancel_source(os: Service, mut w: Window) waits {
+    for transfer in w.sends {
+        close_endpoint(os, transfer.token)
+    }
+    list.clear(mut w.sends)
+    release_data(os, w.clipboard_source, 1)
+    w.clipboard_source = 0
+    list.clear(mut w.clipboard_text)
+}
+
+fn advance_send(
+    os: Service,
+    mut transfer: ClipboardSend,
+    text: Bytes,
+) -> Result[(), Failure] waits {
+    let token = transfer.token
+    if token == 0 {
+        return Ok(())
+    }
+    let remaining = list.len(text) - transfer.sent
+    if remaining != 0 {
+        let n = if remaining > TRANSFER_BYTES {
+            TRANSFER_BYTES
+        } else {
+            remaining
+        }
+        let mut p = block(n)
+        list.copy_from_slice(mut p.data, 0, list.slice(text, transfer.sent, transfer.sent + n))
+        let rc = match call(os, "write", [token, 0, n], 2, mut p) {
+            Ok(value) => value,
+            Error(e) => {
+                transfer.token = 0
+                close_endpoint(os, token)
+                return Error(e)
+            },
+        }
+        if rc == 0xffffffff {
+            return Ok(())
+        }
+        if rc == 0 || rc > n {
+            transfer.token = 0
+            if rc != 0xfffffffe {
+                close_endpoint(os, token)
+            }
+            return Error(Unavailable("clipboard.write"))
+        }
+        transfer.sent += rc
+        if transfer.sent < list.len(text) {
+            return Ok(())
+        }
+    }
+    transfer.token = 0
+    close_endpoint(os, token)
+    Ok(())
+}
+
+fn source_send(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+    let token = e.args[1]
+    if token == 0 {
+        return Error(Invalid)
+    }
+    if mime_rank(e.text) == 0 {
+        close_endpoint(os, token)
+        return Ok(())
+    }
+    let mut slot = list.len(w.sends)
+    for i in 0u64 .. list.len(w.sends) {
+        if w.sends[i].token == token {
+            return Error(Invalid)
+        }
+        if w.sends[i].token == 0 {
+            slot = i
+        }
+    }
+    if slot == 16 {
+        close_endpoint(os, token)
+        return Error(Busy)
+    }
+    if slot == list.len(w.sends) {
+        list.push(mut w.sends, ClipboardSend(token: token, sent: 0))
+    } else {
+        w.sends[slot] = ClipboardSend(token: token, sent: 0)
+    }
+    advance_send(os, mut w.sends[slot], w.clipboard_text)
+}
+
 fn data_offer_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     if e.proxy == w.data_device && e.opcode == 0 {
-        if list.len(e.args) != 1 || e.args[0] == 0 {
+        let offer = e.args[0]
+        if offer == 0 {
             return Error(Invalid)
         }
-        if e.args[0] == w.clipboard_offer || e.args[0] == w.clipboard_pending {
+        if offer != w.clipboard_offer && offer != w.clipboard_pending {
+            release_data(os, w.clipboard_pending, 2)
+            w.clipboard_pending = offer
+            w.clipboard_pending_mime = 0
+        }
+    } else if e.proxy == w.data_device && e.opcode == 5 {
+        let offer = e.args[0]
+        if offer != 0 && offer == w.clipboard_offer {
             return Ok(())
         }
-        if w.clipboard_pending != 0 && w.clipboard_pending != e.args[0] {
-            drop_proxy(os, w.clipboard_pending)
-        }
-        w.clipboard_pending = e.args[0]
-        w.clipboard_pending_mime = false
-        return listen(os, w.clipboard_pending)
-    }
-    if e.proxy == w.data_device && e.opcode == 5 {
-        if list.len(e.args) != 1 {
+        if offer != 0 && offer != w.clipboard_pending {
             return Error(Invalid)
         }
-        if e.args[0] == 0 {
-            if w.clipboard_offer != 0 {
-                drop_proxy(os, w.clipboard_offer)
-            }
-            if w.clipboard_pending != 0 {
-                drop_proxy(os, w.clipboard_pending)
-            }
-            w.clipboard_offer = 0
-            w.clipboard_pending = 0
-            w.clipboard_mime = false
-            w.clipboard_pending_mime = false
-            return Ok(())
-        }
-        if e.args[0] == w.clipboard_offer {
-            return Ok(())
-        }
-        if e.args[0] == w.clipboard_pending {
-            if w.clipboard_offer != 0 {
-                drop_proxy(os, w.clipboard_offer)
-            }
-            w.clipboard_offer = w.clipboard_pending
+        release_data(os, w.clipboard_offer, 2)
+        w.clipboard_offer = offer
+        if offer == 0 {
+            release_data(os, w.clipboard_pending, 2)
+            w.clipboard_mime = 0
+        } else {
             w.clipboard_mime = w.clipboard_pending_mime
-            w.clipboard_pending = 0
-            w.clipboard_pending_mime = false
-            return Ok(())
         }
-        if w.clipboard_offer != 0 {
-            drop_proxy(os, w.clipboard_offer)
+        w.clipboard_pending = 0
+        w.clipboard_pending_mime = 0
+    } else if e.proxy == w.clipboard_pending && e.opcode == 0 {
+        let rank = mime_rank(e.text)
+        if rank > w.clipboard_pending_mime {
+            w.clipboard_pending_mime = rank
         }
-        w.clipboard_offer = e.args[0]
-        w.clipboard_mime = false
-        return Ok(())
-    }
-    if e.proxy == w.clipboard_pending && e.opcode == 0 {
-        let mime: View[String] = e.text
-        if mime == "text/plain" || mime == "text/plain;charset=utf-8" {
-            w.clipboard_pending_mime = true
+    } else if e.proxy == w.clipboard_offer && e.opcode == 0 {
+        let rank = mime_rank(e.text)
+        if rank > w.clipboard_mime {
+            w.clipboard_mime = rank
         }
-        return Ok(())
-    }
-    if e.proxy == w.clipboard_offer && e.opcode == 0 {
-        let mime: View[String] = e.text
-        if mime == "text/plain" || mime == "text/plain;charset=utf-8" {
-            w.clipboard_mime = true
-        }
-        return Ok(())
-    }
-    // wl_data_offer.action reports the selected drag action. It does not cancel a selection.
-    if (e.proxy == w.clipboard_offer || e.proxy == w.clipboard_pending) && e.opcode == 2 {
-        return Ok(())
-    }
-    if e.proxy == w.clipboard_source && e.opcode == 1 {
-        let _ = raw(os, "close", [e.args[1]])?
-        return Error(Unavailable("write"))
-    }
-    if e.proxy == w.clipboard_source && e.opcode == 2 {
-        drop_proxy(os, w.clipboard_source)
-        w.clipboard_source = 0
-        list.clear(mut w.clipboard_text)
-        return Ok(())
+    } else if e.proxy == w.clipboard_source && e.opcode == 1 {
+        return source_send(os, mut w, e)
+    } else if e.proxy == w.clipboard_source && e.opcode == 2 {
+        cancel_source(os, mut w)
     }
     Ok(())
 }
@@ -692,10 +820,8 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     } else if e.proxy == w.seat || e.proxy == w.shell || e.proxy == w.xdg {
         1
     } else if e.proxy == w.surface {
-        if e.opcode == 0 {
+        if e.opcode <= 1 {
             1
-        } else if e.opcode == 1 {
-            0
         } else {
             return Error(Invalid)
         }
@@ -710,6 +836,9 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
             0 | 3 => 4,
             1 => 2,
             2 | 4 => 3,
+            5 => 0,
+            6 => 1,
+            7 | 8 => 2,
             _ => return Error(Invalid)
         }
     } else if e.proxy == w.keyboard {
@@ -718,6 +847,7 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
             2 => 2,
             3 => 4,
             4 => 5,
+            5 => 2,
             _ => return Error(Invalid)
         }
     } else if e.proxy == w.relative {
@@ -762,6 +892,9 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
                 _ => return Error(Invalid),
             }
         } else {
+            if e.opcode == 1 && list.len(e.args) == 2 && string.byte_len(e.text) != 0 {
+                close_endpoint(os, e.args[1])
+            }
             return Ok(())
         }
     }
@@ -777,22 +910,31 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
         return global(os, mut w, e)
     }
     if e.proxy == w.surface {
-        if op == 0 {
-            let output = e.args[0]
-            for i in 0u64 .. list.len(w.outputs) {
-                if w.outputs[i].proxy == output {
-                    w.outputs[i].current = true
-                }
-            }
-        } else {
-            for i in 0u64 .. list.len(w.outputs) {
-                w.outputs[i].current = false
+        for i in 0u64 .. list.len(w.outputs) {
+            if w.outputs[i].proxy == e.args[0] && !w.outputs[i].removed {
+                w.outputs[i].current = op == 0
             }
         }
         return Ok(())
     }
     for i in 0u64 .. list.len(w.outputs) {
         if w.outputs[i].proxy == e.proxy && !w.outputs[i].removed {
+            if op == 0 && !geometry_strings(e) {
+                return Error(Invalid)
+            }
+            if op == 1
+                && (
+                    e.args[1] == 0
+                        || e.args[1] > 0x7fffffff
+                        || e.args[2] == 0
+                        || e.args[2] > 0x7fffffff
+                        || e.args[3] > 0x7fffffff
+                ) {
+                return Error(Invalid)
+            }
+            if op == 3 && (e.args[0] == 0 || e.args[0] > 0xffffffff / 120) {
+                return Error(Invalid)
+            }
             output_event(mut w, e)
             return Ok(())
         }
@@ -827,6 +969,9 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     } else if e.proxy == w.keyboard {
         keyboard_event(os, mut w, e)?
     } else if e.proxy == w.pointer {
+        if op == 3 && w.keyboard_focus {
+            w.clipboard_serial = e.args[0]
+        }
         pointer_event(mut w.input, e)
         if op == 0 && w.lock != 0 {
             send_request(os, w.pointer, 0, [e.args[0], 0, 0, 0])?
@@ -946,9 +1091,17 @@ fn dispatch_pending(os: Service, mut w: Window) -> Result[(), Failure] waits {
     drain(os, mut w)
 }
 
+fn retry_clipboard_send(os: Service, mut w: Window) -> Result[(), Failure] waits {
+    for i in 0u64 .. list.len(w.sends) {
+        advance_send(os, mut w.sends[i], w.clipboard_text)?
+    }
+    Ok(())
+}
+
 pub fn pump(os: Service, mut w: Window) -> Result[(), Failure] waits {
     let d = w.display
     dispatch_pending(os, mut w)?
+    retry_clipboard_send(os, mut w)?
     let fd = raw(os, "wl_display_get_fd", [d])?
     if fd > 0x7fffffff {
         return Error(Native("wl_display_get_fd", int.truncate(fd)))
@@ -967,7 +1120,8 @@ pub fn pump(os: Service, mut w: Window) -> Result[(), Failure] waits {
     match poll_prepared(os, d, fd) {
         Ok(true) => {
             display_call(os, "wl_display_read_events", d)?
-            dispatch_pending(os, mut w)
+            dispatch_pending(os, mut w)?
+            retry_clipboard_send(os, mut w)
         },
         Ok(false) => simple(os, "wl_display_cancel_read", [d]),
         Error(e) => {
@@ -1044,24 +1198,77 @@ pub fn get_display_modes(
     Error(Invalid)
 }
 
-/// Wayland data offers and sources are tracked, but this package's finite System catalog has
-/// no pipe/read/write operations. Failing before advertising a source avoids false clipboard
-/// success and leaves the offer lifecycle available for the later ABI extension.
+fn advertise(os: Service, source: u64, device: u64, serial: u64) -> Result[(), Failure] waits {
+    let _ = request(os, source, 0, 0, [0], 0, "text/plain;charset=utf-8")?
+    let _ = request(os, source, 0, 0, [0], 0, "text/plain")?
+    send_request(os, device, 1, [source, serial])
+}
+
 pub fn set_clipboard_text(os: Service, mut w: Window, text: Bytes) -> Result[(), Failure] waits {
-    if !w.input.focused {
+    if list.len(text) > CLIPBOARD_LIMIT {
+        return Error(Invalid)
+    }
+    pump(os, mut w)?
+    if !w.keyboard_focus {
         return Error(Unavailable("clipboard.focus"))
     }
     if w.data_manager == 0 || w.data_device == 0 {
         return Error(Unavailable("wl_data_device_manager"))
     }
-    if list.len(text) > 16 * 1024 * 1024 {
-        return Error(Invalid)
+    let source = child_proxy(os, w.data_manager, 0, w.protocol + 440, [0])?
+    if let Error(e) = advertise(os, source, w.data_device, w.clipboard_serial) {
+        release_data(os, source, 1)
+        return Error(e)
     }
-    Error(Unavailable("write"))
+    cancel_source(os, mut w)
+    w.clipboard_source = source
+    list.append(mut w.clipboard_text, text)
+    let _ = flush_blocked(os, w.display)?
+    Ok(())
 }
 
-/// A selection offer is retained and MIME-advertised, but reading it needs pipe2/read in the
-/// System catalog. No request is sent, so this path never reads a user's clipboard implicitly.
+fn read_selection(
+    os: Service,
+    mut w: Window,
+    reader: u64,
+    mut out: Bytes,
+) -> Result[u32, Failure] waits {
+    let offer = w.clipboard_offer
+    let mut p = block(TRANSFER_BYTES)
+    for attempt in 0u64 .. 4096u64 {
+        pump(os, mut w)?
+        if !w.keyboard_focus {
+            return Error(Unavailable("clipboard.focus"))
+        }
+        if w.clipboard_offer != offer {
+            return Ok(5)
+        }
+        let remaining = CLIPBOARD_LIMIT - list.len(out)
+        if remaining < list.len(p.data) {
+            reset_block(mut p, remaining)
+        }
+        let n = list.len(p.data)
+        let rc = call(os, "read", [reader, 0, n], 2, mut p)?
+        if rc == 0xffffffff {
+            continue
+        }
+        if rc == 0xfffffffe {
+            return Ok(0xfffffffe)
+        }
+        if rc > n {
+            return Error(Invalid)
+        }
+        if rc == 0 {
+            return Ok(0)
+        }
+        list.append(mut out, list.slice(p.data, 0, rc))
+        if list.len(out) == CLIPBOARD_LIMIT {
+            return Ok(0)
+        }
+    }
+    Ok(int.truncate(gfx.ERR_TIMEOUT))
+}
+
 pub fn get_clipboard_text(
     os: Service,
     mut w: Window,
@@ -1069,19 +1276,52 @@ pub fn get_clipboard_text(
     mut len: List[u64],
 ) -> Result[u32, Failure] waits {
     list.clear(mut out)
-    if !w.input.focused {
+    if !list.is_empty(len) {
+        len[0] = 0
+    }
+    pump(os, mut w)?
+    if !w.keyboard_focus {
         return Error(Unavailable("clipboard.focus"))
     }
-    if w.clipboard_offer == 0 || !w.clipboard_mime {
-        if !list.is_empty(len) {
-            len[0] = 0
-        }
+    if w.clipboard_offer == 0 || w.clipboard_mime == 0 {
         return Ok(5)
     }
-    Error(Unavailable("pipe2/read"))
+    let mime = if w.clipboard_mime == 2 {
+        "text/plain;charset=utf-8"
+    } else {
+        "text/plain"
+    }
+    let (reader, writer) = pipe(os)?
+    if let Error(e) = request(os, w.clipboard_offer, 1, 0, [0, writer], 0, mime) {
+        close_endpoint(os, reader)
+        close_endpoint(os, writer)
+        return Error(e)
+    }
+    let result = read_selection(os, mut w, reader, mut out)
+    if let Ok(0xfffffffe) = result {
+        list.clear(mut out)
+        return Error(Unavailable("clipboard.read"))
+    }
+    close_endpoint(os, reader)
+    if let Ok(0) = result {
+        if !list.is_empty(len) {
+            len[0] = list.len(out)
+        }
+    } else {
+        list.clear(mut out)
+    }
+    take result
 }
 
 pub fn close_window(os: Service, take w: Window) waits {
+    for transfer in w.sends {
+        close_endpoint(os, transfer.token)
+    }
+    release_data(os, w.clipboard_source, 1)
+    release_data(os, w.clipboard_offer, 2)
+    release_data(os, w.clipboard_pending, 2)
+    drop_proxy(os, w.data_device)
+    drop_proxy(os, w.data_manager)
     if w.state != 0 {
         let _ = raw(os, "xkb_state_unref", [w.state])
     }
@@ -1110,11 +1350,6 @@ pub fn close_window(os: Service, take w: Window) waits {
             drop_proxy(os, output.proxy)
         }
     }
-    drop_proxy(os, w.clipboard_offer)
-    drop_proxy(os, w.clipboard_pending)
-    drop_proxy(os, w.clipboard_source)
-    drop_proxy(os, w.data_device)
-    drop_proxy(os, w.data_manager)
     if w.display != 0 {
         let _ = raw(os, "wl_display_disconnect", [w.display])
     }

@@ -150,7 +150,7 @@ fn packet_case(
             "vkUnmapMemory" => (89u32, Vulkan, NoResult, "hh"),
             "vkUpdateDescriptorSets" => (90u32, Vulkan, NoResult, "h1p00"),
             "vkWaitForFences" => (91u32, Vulkan, LowWord, "h1p1q"),
-            "close" => (101u32, WaylandClient, LowWord, "u"),
+            "close" => (101u32, WaylandClient, LowWord, "h"),
             "free" => (102u32, WaylandClient, NoResult, "h"),
             "malloc" => (103u32, WaylandClient, Token, "q"),
             "memcpy" => if relocations {
@@ -160,9 +160,11 @@ fn packet_case(
             } else {
                 (108u32, Vulkan, NoResult, "hpq")
             },
-            "mmap" => (105u32, WaylandClient, Token, "0q12u0"),
+            "mmap" => (105u32, WaylandClient, Token, "0q12h0"),
             "munmap" => (106u32, WaylandClient, LowWord, "hq"),
+            "pipe2" => (110u32, WaylandClient, LowWord, "p"),
             "poll" => (107u32, WaylandClient, LowWord, "p10"),
+            "read" => (111u32, WaylandClient, LowWord, "hpq"),
             "wl_display_cancel_read" => (201u32, WaylandClient, NoResult, "h"),
             "wl_display_connect" => (202u32, WaylandClient, Token, "0"),
             "wl_display_disconnect" => (203u32, WaylandClient, NoResult, "h"),
@@ -176,6 +178,7 @@ fn packet_case(
             "wl_proxy_add_dispatcher" => (211u32, WaylandClient, LowWord, "hhh0"),
             "wl_proxy_destroy" => (212u32, WaylandClient, NoResult, "h"),
             "wl_proxy_marshal_array_flags" => (213u32, WaylandClient, Token, "huq10p"),
+            "write" => (112u32, WaylandClient, LowWord, "hpq"),
             "xkb_context_new" => (301u32, Xkb, Token, "0"),
             "xkb_context_unref" => (302u32, Xkb, NoResult, "h"),
             "xkb_keymap_new_from_buffer" => (303u32, Xkb, Token, "hhq10"),
@@ -248,11 +251,7 @@ fn listener_tokens(os: Service) -> Result[(u64, u64), Failure] waits {
 }
 
 fn valid_header(meta: List[u64]) -> bool {
-    list.len(meta) == 5
-        && meta[0] != 0
-        && meta[1] <= 0xffffffff
-        && (meta[3] <= 6 || meta[3] == 8)
-        && meta[4] <= 65535
+    list.len(meta) == 5 && meta[0] != 0 && meta[1] <= 0xffffffff && meta[3] <= 8 && meta[4] <= 65535
 }
 
 fn next_event(os: Service) -> Result[Option[Event], Failure] waits {
@@ -268,9 +267,6 @@ fn next_event(os: Service) -> Result[Option[Event], Failure] waits {
         return Error(Invalid)
     }
     let head = clone(meta)
-    if head[3] > 8 || head[4] > 65535 {
-        return Error(Invalid)
-    }
     let args_short = head[3] > list.len(args)
     let text_short = head[4] > list.len(text)
     if !args_short && !text_short {

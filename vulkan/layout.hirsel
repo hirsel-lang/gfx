@@ -76,26 +76,52 @@ fn marshal_ok(a: List[u64], p: Packet) -> bool {
     let op = a[1]
     if !list.is_empty(p.pointers) {
         if op == 0 && a[2] != 0 {
-            return n > 41
-                && links(p, [(8, 40)])
-                && terminated(p.data, 40, n)
-                && u64_at(p.data, 16) == 1
+            if n <= 41 || !links(p, [(8, 40)]) || !terminated(p.data, 40, n) {
+                return false
+            }
+            let Some(name) = string.view_utf8(list.slice(p.data, 40, n - 1)) else {
+                return false
+            }
+            let version = u64_at(p.data, 16)
+            return u64_at(p.data, 0) <= 0xffffffff
+                && version != 0
+                && version <= global_version(name)
                 && u64_at(p.data, 24) == 0
+                && u64_at(p.data, 32) == 0
+        }
+        if op == 0 && a[2] == 0 {
+            return n > 17
+                && links(p, [(0, 16)])
+                && u64_at(p.data, 8) == 0
+                && terminated(p.data, 16, n)
+        }
+        if op == 1 && a[2] == 0 {
+            return n > 25
+                && links(p, [(0, 24)])
+                && terminated(p.data, 24, n)
+                && u64_at(p.data, 8) != 0
+                && u64_at(p.data, 16) == 0
         }
         return op == 2 && a[2] == 0 && links(p, [(0, 16)]) && terminated(p.data, 16, n)
+    }
+    if n < 8 || n % 8 != 0 || u64_at(p.data, n - 8) != 0 {
+        return false
     }
     if a[2] != 0 {
         if n < 16 || u64_at(p.data, 0) != 0 {
             return false
         }
         return (n == 16 && op <= 1)
-            || (n == 24 && (op == 1 || op == 2))
+            || (n == 24 && (op == 1 || op == 2) && u64_at(p.data, 8) != 0)
             || (n == 48 && op == 1 && u64_at(p.data, 24) == 0 && u64_at(p.data, 32) == 2)
+    }
+    if op == 1 && n == 24 {
+        return u64_at(p.data, 8) <= 0xffffffff
     }
     if op == 0 && n == 40 {
         return u64_at(p.data, 8) == 0 && u64_at(p.data, 16) == 0 && u64_at(p.data, 24) == 0
     }
-    return (n == 8 && (op == 0 || op == 6 || op == 12))
+    return (n == 8 && (op <= 2 || op == 6 || op == 12))
         || (n == 16 && (op == 3 || op == 4 || (op == 11 && u64_at(p.data, 0) == 0)))
 }
 
@@ -407,6 +433,8 @@ fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
                 <= 0xffffffffffffffff - n,
         "malloc" => plain_data(p, 0) && a[0] == list.len(protocol_tables().data),
         "mmap" | "munmap" => plain_data(p, 0) && a[1] >= 2 && a[1] <= 0xffffffff,
+        "pipe2" => plain_data(p, 16),
+        "read" | "write" => plain_data(p, a[2]) && n != 0 && n <= 16 * 1024 * 1024,
         "xkb_keymap_new_from_buffer" => plain_data(p, 0) && a[2] >= 1 && a[2] < 0xffffffff,
         "poll" => plain_data(p, 8)
             && u32_at(b, 0) <= 0x7fffffff

@@ -162,7 +162,7 @@ vkUpdateDescriptorSets vkWaitForFences
 **libc.so.6**
 
 ```text
-close free malloc memcpy mmap munmap poll
+close free malloc memcpy mmap munmap pipe2 poll read write
 ```
 
 **libwayland-client.so.0 and libxkbcommon.so.0**
@@ -178,7 +178,9 @@ xkb_keymap_unref xkb_state_key_get_utf32 xkb_state_new xkb_state_unref xkb_state
 The same service supplies opaque interface tokens for wl_registry_interface,
 wl_compositor_interface, wl_surface_interface, wl_seat_interface,
 wl_keyboard_interface and wl_pointer_interface. The package builds and
-retains its own xdg-shell, relative-pointer and pointer-constraints tables.
+retains its own xdg-shell, relative-pointer, pointer-constraints, output and
+data-device tables. Registry binds negotiate up to output v2 and data-device
+manager v3. A server-created offer arrives with its dispatcher attached.
 The runtime owns the wl_dispatcher_func_t trampoline and queue.
 The trampoline receives implementation (the queue token), target, opcode,
 wl_message and wl_argument array. Copy the target, opcode and arguments
@@ -190,9 +192,10 @@ maps it, constructs the xkb state and closes it. The event header contains
 five u64 values (proxy, opcode, receive time in ns, argument count, text
 length). Bounded loans supply the argument words and UTF-8 bytes. Status
 1 delivers an event and 0 indicates an empty queue. Status −3 retains the
-head and only writes the header. The package supplies all six argument
-slots up front, grows the text loan to the reported length (at most
-65,535 bytes), retries once and requires all five header words to match.
+head and only writes the header. The package starts with six argument
+slots, grows to eight for geometry and loans up to 65,535 text bytes. It
+retries once and requires all five header words to match. Geometry carries
+NUL-separated make and model strings with byte offsets and lengths.
 Status −2 signals invalid data. Status −1 means fatal queue loss and
 propagates as `EventOverflow`. The runtime closes rejected and undrained fds.
 
@@ -201,9 +204,17 @@ on its zero-timeout poll and retries the flush once on writable readiness.
 Further EAGAIN defers work to the next pump. Writable-only readiness,
 timeouts and failures cancel the prepared read. Only POLLIN allows a read.
 
+Keyboard focus and the latest keyboard or pointer button serial govern
+selection ownership. Only an explicit clipboard read requests data. The
+request transfers the pipe writer to the service. Reads pump events between
+nonblocking attempts and discard incomplete output on error, focus loss,
+selection replacement or timeout. Each endpoint allows 16 MiB. Up to 16
+concurrent source sends retain independent offsets across pump calls.
+Cancellation, replacement and window teardown release outstanding endpoints.
+
 ## Scope of verification
 
-The focused law `hirsel.ai/gfx/vulkan@0/vulkan/native_frame` checks
+The focused law `hirsel.ai/gfx@1/vulkan/native_frame` checks
 independent layout offsets and wire bytes, malformed streams, lowering to
 an observed indexed draw, rollback, event packing, clock wrap, present
 accounting and delayed timestamp availability across slot reuse. It also
@@ -216,6 +227,7 @@ live probe can verify the returned pixels.
 The backend currently uses coherent host-visible buffers even for
 device-only requests, conservative idle waits for shared uploads, one mip
 and layer per texture and one sample or 4x MSAA. The window path uses
-version-one proxies at unit scale. Display enumeration, fractional scale,
-clipboard, restoring a visible cursor after capture, pipeline cache,
-validation callbacks and presentation pacing are still outside this package.
+versioned output and data-device proxies, reports logical and pixel geometry,
+and supports bounded focused clipboard transfers. Restoring a visible cursor
+after capture, pipeline cache, validation callbacks and presentation pacing
+are still outside this package.

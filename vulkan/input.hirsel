@@ -253,11 +253,20 @@ fn keyboard_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] w
         let _ = raw(os, "close", [a[1]])
         result?
     } else if e.opcode == 1 || e.opcode == 2 {
+        w.keyboard_focus = e.opcode == 1
+        w.clipboard_serial = if w.keyboard_focus {
+            a[0]
+        } else {
+            0
+        }
         push_event(mut w.input, 8, 0, 2 - e.opcode, int.truncate(e.now_ns / 1000000), e.now_ns)
     } else if e.opcode == 3 {
         let down = a[3] == 1
         let key: u32 = int.truncate(a[2])
         let ms: u32 = int.truncate(a[1])
+        if w.keyboard_focus {
+            w.clipboard_serial = a[0]
+        }
         push_event(
             mut w.input,
             if down {

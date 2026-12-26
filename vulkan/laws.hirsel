@@ -136,7 +136,11 @@ fn queued_input(take events: List[Event]) -> Wayland {
         meta[1] = int.widen(e.opcode)
         meta[2] = e.now_ns
         meta[3] = list.len(e.args)
-        meta[4] = 0
+        meta[4] = string.byte_len(e.text)
+        if meta[4] > list.len(text) || meta[3] > list.len(args) {
+            return -3
+        }
+        list.copy_from_slice(mut text, 0, string.as_bytes(e.text))
         list.copy_from_slice(mut args, 0, e.args)
         cell.set(cursor, i + 1)
         1
@@ -236,104 +240,284 @@ fn overflow_law() {
     }
 }
 
+fn text_event(proxy: u64, opcode: u32, take args: List[u64], take text: String) -> Event {
+    Event(proxy: proxy, opcode: opcode, args: take args, text: take text, now_ns: 1)
+}
+
 fn output_law() -> Result[(), Failure] waits {
     let mut w = blank_window(640, 480)
     w.registry = 9
     w.surface = 8
-    list.push(
-        mut w.outputs,
-        Output(
-            global: 41,
-            proxy: 51,
-            version: 2,
-            x: 0,
-            y: 0,
-            pixel_w: 0,
-            pixel_h: 0,
-            scale: 1,
-            refresh_mhz: 0,
-            mode_w: 0,
-            mode_h: 0,
-            mode_refresh_mhz: 0,
-            mode_current: false,
-            current: false,
-            done: false,
-            removed: false,
-        ),
-    )
-    let os = Virtual(observe_projection, Some(queued_input([])))
-    event(os, mut w, received(51, 0, [11, 22, 400, 300, 0, 0, 0, 0], 1))?
-    event(os, mut w, received(51, 1, [1, 1280, 720, 60000], 2))?
-    event(os, mut w, received(51, 3, [2], 3))?
-    event(os, mut w, received(51, 2, [], 4))?
-    event(os, mut w, received(8, 0, [51], 5))?
-    let mut displays: List[u32] = list.with_capacity(11)
-    list.fill(mut displays, 11, 0)
-    assert(get_displays(mut w, mut displays) == 1)
-    assert(displays[0] == 41 && displays[1] == 11 && displays[2] == 22)
-    assert(displays[3] == 640 && displays[4] == 360 && displays[5] == 1280)
-    assert(displays[7] == 240 && displays[8] == 60000 && displays[10] == 1)
-    let mut modes: List[u32] = list.with_capacity(3)
-    list.fill(mut modes, 3, 0)
-    assert(get_display_modes(mut w, 41, mut modes)? == 1)
-    assert(modes == [1280, 720, 60000])
-    event(os, mut w, received(9, 1, [41], 6))?
-    assert(get_displays(mut w, mut displays) == 0)
-    Ok(())
-}
-
-fn clipboard_law() -> Result[(), Failure] waits {
-    let mut w = blank_window(1, 1)
-    w.input.focused = true
-    w.data_manager = 10
-    w.data_device = 11
+    w.protocol = 1000
     let invoke = fn(
         name: String,
         args: List[u64],
         mask: u64,
         mut p: Packet,
     ) -> Result[u64, Failure] waits {
-        if name == "wl_proxy_add_dispatcher" || name == "wl_proxy_destroy" {
-            return Ok(0)
+        if name == "wl_proxy_marshal_array_flags" {
+            assert(args[0] == 9 && args[2] == 1280 && args[3] == 1)
+            let id = u64_at(p.data, 0)
+            assert(
+                u64_at(p.data, 16)
+                    == if id == 41 {
+                        2
+                    } else {
+                        1
+                    },
+            )
+            return Ok(id + 10)
         }
-        fail("unexpected clipboard call")
+        assert(name == "wl_proxy_add_dispatcher" || name == "wl_proxy_destroy")
+        Ok(0)
     }
-    let os = Virtual(take invoke, Some(queued_input([])))
-    let mut out: Bytes = [7, 8, 9]
-    let mut len: List[u64] = [99]
-    event(os, mut w, Event(proxy: 11, opcode: 0, args: [12], text: "", now_ns: 1))?
-    event(os, mut w, Event(proxy: 12, opcode: 0, args: [0], text: "text/plain", now_ns: 2))?
-    event(os, mut w, Event(proxy: 11, opcode: 5, args: [12], text: "", now_ns: 3))?
-    match get_clipboard_text(os, mut w, mut out, mut len) {
-        Error(Unavailable(name)) => assert(name == "pipe2/read"),
-        _ => fail("clipboard read must refuse without bounded fd I/O"),
+    let wl = queued_input([
+        text_event(9, 0, [41, 0, 4], "wl_output"),
+        text_event(51, 0, [11, 22, 400, 300, 0, 1, 0x100000001, 0], "\0"),
+        received(51, 1, [1, 1280, 720, 60000], 2),
+        received(51, 1, [2, 1024, 768, 60000], 2),
+        received(51, 3, [2], 3),
+        received(51, 2, [], 4),
+        received(8, 0, [51], 5),
+        text_event(9, 0, [42, 0, 1], "wl_output"),
+        text_event(52, 0, [0xfffffff0, 0, 400, 300, 0, 3, 0x300000004, 0], "AB\0XYZ"),
+        received(52, 1, [1, 800, 600, 50000], 6),
+        received(8, 0, [52], 7),
+        received(8, 1, [52], 8),
+    ])
+    let os = Virtual(take invoke, Some(take wl))
+    drain(os, mut w)?
+    assert(w.outputs[1].x == -16 && !w.outputs[1].current)
+    let mut displays: List[u32] = list.with_capacity(11)
+    list.fill(mut displays, 11, 0)
+    assert(get_displays(mut w, mut displays) == 2)
+    assert(displays[0] == 41 && displays[1] == 11 && displays[2] == 22)
+    assert(displays[3] == 640 && displays[4] == 360 && displays[5] == 1280)
+    assert(displays[7] == 240 && displays[8] == 60000 && displays[10] == 1)
+    event(os, mut w, received(51, 3, [3], 8))?
+    assert(get_displays(mut w, mut displays) == 2 && displays[7] == 240)
+    event(os, mut w, received(51, 2, [], 9))?
+    assert(get_displays(mut w, mut displays) == 2 && displays[7] == 360)
+    if let Ok(()) = event(os, mut w, text_event(51, 0, [0, 0, 0, 0, 0, 1, 1, 0], "\0")) {
+        fail("overlapping geometry strings")
     }
-    assert(list.is_empty(out) && len[0] == 99)
-    event(os, mut w, Event(proxy: 11, opcode: 5, args: [12], text: "", now_ns: 4))?
-    event(os, mut w, Event(proxy: 12, opcode: 2, args: [1], text: "", now_ns: 5))?
-    match get_clipboard_text(os, mut w, mut out, mut len) {
-        Error(Unavailable(name)) => assert(name == "pipe2/read"),
-        _ => fail("drag action must not cancel the active selection"),
+    let mut modes: List[u32] = list.with_capacity(3)
+    list.fill(mut modes, 3, 0)
+    assert(get_display_modes(mut w, 41, mut modes)? == 1)
+    assert(modes == [1280, 720, 60000])
+    event(os, mut w, received(9, 1, [41], 6))?
+    assert(get_displays(mut w, mut displays) == 1 && displays[0] == 42)
+    assert(get_display_modes(mut w, 42, mut modes)? == 1 && modes == [800, 600, 50000])
+    event(os, mut w, received(9, 1, [42], 7))?
+    assert(get_displays(mut w, mut displays) == 0)
+    Ok(())
+}
+
+fn clipboard_law() -> Result[(), Failure] waits {
+    for mode in 0u64 .. 5u64 {
+        let mut w = blank_window(1, 1)
+        w.display = 7
+        w.registry = 8
+        w.keyboard = 9
+        w.pointer = 4
+        w.seat = 5
+        w.protocol = 1000
+        let reads = cell.new(0u64)
+        let writes = cell.new(0u64)
+        let closed = cell.new(0u64)
+        let ads = cell.new(0u64)
+        let invoke = fn(
+            name: String,
+            args: List[u64],
+            mask: u64,
+            mut p: Packet,
+        ) -> Result[u64, Failure] waits {
+            if name == "pipe2" {
+                assert(mask == 1 && list.len(p.data) == 16)
+                wide(mut p, 0, 0x100000001)
+                wide(mut p, 8, 0x100000002)
+            } else if name == "read" {
+                assert(mask == 2 && args[0] == 0x100000001 && args[2] == 65536)
+                let i = cell.get(reads)
+                cell.set(reads, i + 1)
+                if i == 0 {
+                    list.copy_from_slice(mut p.data, 0, b"ab")
+                    return Ok(2)
+                }
+                if mode == 1 {
+                    return Ok(0xfffffffe)
+                }
+                if mode == 2 {
+                    return Error(Invalid)
+                }
+                if i == 1 {
+                    return Ok(0xffffffff)
+                }
+                if i == 2 {
+                    p.data[0] = 99
+                    return Ok(1)
+                }
+                assert(i == 3)
+            } else if name == "write" {
+                assert(mask == 2)
+                if args[0] == 302 {
+                    return Ok(0xffffffff)
+                }
+                if args[0] == 303 {
+                    return Ok(0xfffffffe)
+                }
+                let i = cell.get(writes)
+                cell.set(writes, i + 1)
+                assert(args[0] == 301)
+                if i == 0 {
+                    assert(p.data == b"sent")
+                    return Ok(2)
+                }
+                assert(p.data == b"nt")
+                if i == 1 {
+                    return Ok(0xffffffff)
+                }
+                assert(i == 2)
+                return Ok(2)
+            } else if name == "close" {
+                let bit = match args[0] {
+                    0x100000001 => 1u64,
+                    0x100000002 => 2u64,
+                    301 => 4u64,
+                    302 => 8u64,
+                    _ => fail("closed a consumed or auto-closed transfer"),
+                }
+                assert(cell.get(closed) & bit == 0)
+                cell.set(closed, cell.get(closed) | bit)
+            } else if name == "wl_proxy_marshal_array_flags" {
+                assert(mask == 32)
+                if args[0] == 8 {
+                    assert(args[2] == 1320 && u64_at(p.data, 16) == 3)
+                    return Ok(10)
+                }
+                if args[0] == 10 {
+                    if args[1] == 1 {
+                        assert(args[2] == 1360 && u64_at(p.data, 8) == 5)
+                        return Ok(11)
+                    }
+                    assert(args[2] == 1440)
+                    return Ok(30)
+                }
+                if args[0] == 11 {
+                    assert(
+                        args[1] == 1
+                            && u64_at(p.data, 0) == 30
+                            && u64_at(p.data, 8) == 99
+                            && cell.get(ads) == 2,
+                    )
+                } else if args[0] == 30 && args[1] == 0 {
+                    assert(links(p, [(0, 16)]))
+                    let i = cell.get(ads)
+                    assert(
+                        list.slice(p.data, 16, list.len(p.data))
+                            == if i == 0 {
+                                b"text/plain;charset=utf-8\x00"
+                            } else {
+                                b"text/plain\x00"
+                            },
+                    )
+                    cell.set(ads, i + 1)
+                } else if args[1] == 1 && args[0] != 30 {
+                    assert(links(p, [(0, 24)]) && u64_at(p.data, 8) == 0x100000002)
+                    let text = list.slice(p.data, 24, list.len(p.data))
+                    if mode == 0 {
+                        assert(args[0] == 13 && text == b"text/plain;charset=utf-8\x00")
+                    } else {
+                        assert(args[0] == 12 && text == b"text/plain\x00")
+                    }
+                    if mode == 3 {
+                        return Error(Invalid)
+                    }
+                } else {
+                    assert(args[1] == 2 || args[0] == 30)
+                }
+            } else if name == "wl_display_get_fd" {
+                return Ok(43)
+            } else if name == "poll" {
+                assert(u32_at(p.data, 0) == 43)
+            } else if name == "wl_display_disconnect" {
+                let expected = match mode {
+                    1 => 12u64,
+                    3 => 15u64,
+                    _ => 13u64
+                }
+                assert(cell.get(closed) == expected)
+            } else {
+                assert(
+                    name == "wl_display_prepare_read"
+                        || name == "wl_display_dispatch_pending"
+                        || name == "wl_display_flush"
+                        || name == "wl_display_cancel_read"
+                        || name == "wl_proxy_destroy"
+                        || name == "free"
+                        || (name == "wl_proxy_add_dispatcher" && args[0] != 12 && args[0] != 13),
+                )
+            }
+            Ok(0)
+        }
+        let wl = queued_input([
+            text_event(8, 0, [100, 0, 4], "wl_data_device_manager"),
+            received(9, 1, [9, 6, 0], 1),
+            received(9, 5, [25, 400], 1),
+            received(9, 3, [98, 21, 17, 1], 2),
+            received(4, 3, [99, 22, 272, 1], 3),
+            received(4, 5, [], 4),
+            received(4, 1, [100, 6], 5),
+            received(11, 0, [12], 6),
+            text_event(12, 0, [0], "text/plain"),
+            received(11, 5, [12], 7),
+            received(11, 5, [12], 8),
+            received(12, 2, [1], 9),
+        ])
+        let os = Virtual(take invoke, Some(take wl))
+        drain(os, mut w)?
+        if mode == 0 {
+            event(os, mut w, received(11, 0, [13], 10))?
+            event(os, mut w, text_event(13, 0, [0], "text/plain;charset=utf-8"))?
+            event(os, mut w, text_event(13, 0, [0], "text/plain"))?
+            event(os, mut w, received(11, 5, [13], 11))?
+        }
+        let mut out: Bytes = [7]
+        let mut len: List[u64] = [99]
+        match get_clipboard_text(os, mut w, mut out, mut len) {
+            Ok(0) => assert((mode == 0 || mode == 4) && out == b"abc" && len[0] == 3),
+            Error(Unavailable(name)) => assert(mode == 1 && name == "clipboard.read"),
+            Error(Invalid) => assert(mode == 2 || mode == 3),
+            _ => fail("incorrect clipboard read result"),
+        }
+        if mode >= 1 && mode <= 3 {
+            assert(list.is_empty(out) && len[0] == 0)
+        }
+        set_clipboard_text(os, mut w, b"sent")?
+        event(os, mut w, text_event(30, 1, [0, 301], "text/plain"))?
+        event(os, mut w, text_event(30, 1, [0, 302], "text/plain"))?
+        pump(os, mut w)?
+        pump(os, mut w)?
+        match event(os, mut w, text_event(30, 1, [0, 303], "text/plain")) {
+            Error(Unavailable(name)) => assert(name == "clipboard.write"),
+            _ => fail("failed source write was accepted"),
+        }
+        if mode != 4 {
+            event(os, mut w, received(30, 2, [], 12))?
+        }
+        event(os, mut w, received(11, 5, [0], 13))?
+        assert(
+            get_clipboard_text(os, mut w, mut out, mut len)? == 5
+                && len[0] == 0
+                && list.is_empty(out),
+        )
+        event(os, mut w, received(9, 2, [101, 6], 14))?
+        match set_clipboard_text(os, mut w, b"no") {
+            Error(Unavailable(name)) => assert(name == "clipboard.focus"),
+            _ => fail("clipboard publication without keyboard focus"),
+        }
+        close_window(os, take w)
     }
-    event(os, mut w, Event(proxy: 11, opcode: 0, args: [13], text: "", now_ns: 6))?
-    event(
-        os,
-        mut w,
-        Event(proxy: 13, opcode: 0, args: [0], text: "text/plain;charset=utf-8", now_ns: 7),
-    )?
-    event(os, mut w, Event(proxy: 11, opcode: 5, args: [13], text: "", now_ns: 8))?
-    match get_clipboard_text(os, mut w, mut out, mut len) {
-        Error(Unavailable(name)) => assert(name == "pipe2/read"),
-        _ => fail("replacement selection lost its advertised MIME"),
-    }
-    event(os, mut w, Event(proxy: 11, opcode: 5, args: [0], text: "", now_ns: 9))?
-    assert(get_clipboard_text(os, mut w, mut out, mut len)? == 5 && len[0] == 0)
-    match set_clipboard_text(os, mut w, b"synthetic") {
-        Error(Unavailable(name)) => assert(name == "write"),
-        _ => fail("clipboard source must refuse without write"),
-    }
-    w.clipboard_mime = false
-    assert(get_clipboard_text(os, mut w, mut out, mut len)? == 5 && len[0] == 0)
     Ok(())
 }
 
@@ -737,7 +921,7 @@ fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Byte
     meta[1] = 0
     meta[2] = 3009
     meta[3] = if queue == 75 {
-        7
+        9
     } else if queue == 84 || queue == 85 || queue == 87 {
         8
     } else {
@@ -782,8 +966,7 @@ fn loan_law() -> Result[(), Failure] waits {
             refuse_call,
             Some(Wayland(symbol: law_symbol, dispatcher: 71, queue: queue, next: law_next)),
         )
-        let mut w = blank_window(1, 1)
-        match drain(os, mut w) {
+        match next_event(os) {
             Error(Invalid) => assert(queue != 73 && queue != 78),
             Error(EventOverflow) => assert(queue == 73 || queue == 78),
             _ => fail("event retry accepted a lost or malformed FIFO head"),
@@ -950,6 +1133,11 @@ fn catalog_law() -> Result[(), Failure] {
     assert(project("memcpy", [123, 0, 32], 2, block(32))?.code == 108)
     let upload = project("memcpy", [123, 0, n], 2, p)?
     assert(upload.code == 109)
+    assert(project("pipe2", [0], 1, block(16))?.code == 110)
+    assert(project("read", [0x100000001, 0, 4], 2, block(4))?.code == 111)
+    assert(project("write", [0x100000002, 0, 4], 2, block(4))?.code == 112)
+    assert(project("mmap", [0, 2, 1, 2, 0x100000003, 0], 0, block(0))?.code == 105)
+    assert(project("close", [0x100000003], 0, block(0))?.code == 101)
     match upload.family {
         ProtocolUpload => (),
         _ => fail("protocol upload must use a persistent arena"),
@@ -968,6 +1156,39 @@ fn catalog_law() -> Result[(), Failure] {
 }
 
 fn projection_law() -> Result[(), Failure] waits {
+    reject_projection("pipe2", [0], 1, block(8))?
+    for op in ["read", "write"] {
+        reject_projection(op, [0, 0, 8], 2, block(8))?
+        reject_projection(op, [123, 0, 9], 2, block(8))?
+        let mut linked = block(16)
+        ptr(mut linked, 0, 8)
+        reject_projection(op, [123, 0, 16], 2, take linked)?
+    }
+    let marshal = "wl_proxy_marshal_array_flags"
+    for (
+        name,
+        cap,
+    ) in [
+        ("wl_output", 2u64),
+        ("wl_data_device_manager", 3u64),
+        ("wl_seat", 7u64),
+        ("wl_compositor", 4u64),
+    ] {
+        let mut bind = block(40)
+        cstring(mut bind, 8, name)
+        for version in 1u64 .. cap + 1 {
+            wide(mut bind, 16, version)
+            assert(project(marshal, [10, 0, 20, 1, 0, 0], 32, bind)?.code == 213)
+        }
+        wide(mut bind, 16, cap + 1)
+        reject_projection(marshal, [10, 0, 20, 1, 0, 0], 32, take bind)?
+    }
+    let mut broken = block(24)
+    cstring(mut broken, 0, "text/plain")
+    reject_projection(marshal, [10, 1, 0, 1, 0, 0], 32, take broken)?
+    let mut short = block(8)
+    cstring(mut short, 0, "text/plain")
+    reject_projection(marshal, [10, 0, 0, 1, 0, 0], 32, take short)?
     let os = Virtual(
         observe_projection,
         Some(Wayland(symbol: law_symbol, dispatcher: 71, queue: 72, next: law_next)),
