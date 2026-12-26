@@ -124,3 +124,37 @@ pub fn srgb_encode(rgb: Value, mut p: Program) -> Value {
     let encoded = binary(Sub, curve, splat(real(0.055, mut p), count, mut p), mut p)
     ternary(Choose, low, linear, encoded, mut p)
 }
+
+/// Extract a constant-width field from one unsigned word, counting from the low bit.
+pub fn field(word: Value, start: u32, width: u32, mut p: Program) -> Value {
+    if word.ty != U || start >= 32 || width == 0 || width > 32 - start {
+        return leaf(Invalid, U, mut p)
+    }
+    if width == 32 {
+        return word
+    }
+    let shifted = if start == 0 {
+        word
+    } else {
+        binary(Shr, word, uint(start, mut p), mut p)
+    }
+    binary(BitAnd, shifted, uint((1u32 << width) - 1, mut p), mut p)
+}
+
+/// Extract a signed field with sign extension, including packed negative coordinates.
+pub fn signed_field(word: Value, start: u32, width: u32, mut p: Program) -> Value {
+    if word.ty != U || start >= 32 || width == 0 || width > 32 - start {
+        return leaf(Invalid, I, mut p)
+    }
+    let left = 32u32 - start - width
+    let top = if left == 0 {
+        word
+    } else {
+        binary(Shl, word, uint(left, mut p), mut p)
+    }
+    let signed = bits(Sint, top, mut p)
+    if width == 32 {
+        return signed
+    }
+    binary(Shr, signed, bits(Sint, uint(32 - width, mut p), mut p), mut p)
+}

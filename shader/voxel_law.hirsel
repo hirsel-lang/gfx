@@ -1,0 +1,178 @@
+//! Quad8 geometry shared by compacted, full block and translucent instance streams.
+type Corner {
+    position: V,
+    normal: V,
+    ao: V,
+    material: V
+}
+
+fn span(word: V, start: u32, mut p: P) -> V {
+    let count = shader.field(word, start, 5, mut p)
+    shader.cast(Float, add(count, shader.uint(1, mut p), mut p), mut p)
+}
+
+fn quad_corner(a: V, b: V, origin: V, vertex: V, frame: V, mut p: P) -> Corner {
+    let xyz = shader.vec3(
+        shader.field(a, 0, 5, mut p),
+        shader.field(a, 5, 5, mut p),
+        shader.field(a, 10, 5, mut p),
+        mut p,
+    )
+    let w = span(a, 15, mut p)
+    let h = span(a, 20, mut p)
+    let dir = shader.field(a, 25, 3, mut p)
+    let ao0 = shader.field(b, 0, 2, mut p)
+    let ao1 = shader.field(b, 2, 2, mut p)
+    let ao2 = shader.field(b, 4, 2, mut p)
+    let ao3 = shader.field(b, 6, 2, mut p)
+    let flip = shader.binary(Lt, add(ao0, ao2, mut p), add(ao1, ao3, mut p), mut p)
+    let c = shader.field(
+        add(shader.field(vertex, 0, 2, mut p), shader.cast(Uint, flip, mut p), mut p),
+        0,
+        2,
+        mut p,
+    )
+    let zero = f(0.0, mut p)
+    let one = f(1.0, mut p)
+    let u = shader.lookup([zero, w, w, zero], c, mut p)
+    let v = shader.lookup([zero, zero, h, h], c, mut p)
+    let brightness = shader.lookup([ao0, ao1, ao2, ao3], c, mut p)
+    let ao = add(f(0.25, mut p), times(shader.cast(Float, brightness, mut p), 0.25, mut p), mut p)
+    let base = add(shader.cast(Float, origin, mut p), shader.cast(Float, xyz, mut p), mut p)
+    let normal = shader.lookup(
+        [
+            rgb(0.0, 1.0, 0.0, mut p),
+            rgb(0.0, -1.0, 0.0, mut p),
+            rgb(1.0, 0.0, 0.0, mut p),
+            rgb(-1.0, 0.0, 0.0, mut p),
+            rgb(0.0, 0.0, 1.0, mut p),
+            rgb(0.0, 0.0, -1.0, mut p),
+        ],
+        dir,
+        mut p,
+    )
+    let offset = shader.lookup(
+        [
+            shader.vec3(u, one, v, mut p),
+            shader.vec3(u, zero, sub(h, v, mut p), mut p),
+            shader.vec3(one, v, u, mut p),
+            shader.vec3(zero, v, sub(w, u, mut p), mut p),
+            shader.vec3(u, v, one, mut p),
+            shader.vec3(sub(w, u, mut p), v, zero, mut p),
+        ],
+        dir,
+        mut p,
+    )
+    let scale = shader.bits(Float, shader.load(frame, shader.uint(30, mut p), mut p), mut p)
+    let position = shader.scale(add(base, offset, mut p), scale, mut p)
+    Corner(position, normal, ao, material: shader.field(b, 8, 12, mut p))
+}
+
+fn project(buffer: V, pos: V, mut p: P) -> V {
+    let matrix = shader.read_mat4(buffer, shader.uint(0, mut p), mut p)
+    shader.transform(matrix, shader.with_w(pos, f(1.0, mut p), mut p), mut p)
+}
+
+fn glass() -> P {
+    let mut p = shader.program("vs_glass", Vertex, 8)
+    let vertex = shader.input(VertexId, shader.U, mut p)
+    let instance = shader.input(InstanceId, shader.U, mut p)
+    let stream = shader.push(2, mut p)
+    let frame = shader.push(1, mut p)
+    let base = mul(instance, shader.uint(4, mut p), mut p)
+    let a = shader.load(stream, base, mut p)
+    let b = shader.load_at(stream, base, 1, mut p)
+    let xz = shader.load_at(stream, base, 2, mut p)
+    let x = shader.signed_field(xz, 0, 16, mut p)
+    let y = shader.bits(Sint, shader.load_at(stream, base, 3, mut p), mut p)
+    let z = shader.signed_field(xz, 16, 16, mut p)
+    let q = quad_corner(a, b, shader.vec3(x, y, z, mut p), vertex, frame, mut p)
+    let clip = project(shader.push(0, mut p), q.position, mut p)
+    shader.output(Position, clip, mut p)
+    shader.output(Smooth(0), q.position, mut p)
+    shader.output(Flat(1), q.normal, mut p)
+    take p
+}
+
+fn voxels(sun: bool) -> P {
+    let name: String = if sun {
+        "vs_voxel_sun"
+    } else {
+        "vs_voxel_main"
+    }
+    let mut p = shader.program(name, Vertex, 8)
+    let vertex = shader.input(VertexId, shader.U, mut p)
+    let instance = shader.input(InstanceId, shader.U, mut p)
+    let stream = shader.push(2, mut p)
+    let frame = shader.push(1, mut p)
+    let block = shader.binary(Shr, instance, shader.uint(6, mut p), mut p)
+    let local_id = shader.field(instance, 0, 6, mut p)
+    let stride: u32 = if sun {
+        12
+    } else {
+        8
+    }
+    let base = mul(block, shader.uint(stride, mut p), mut p)
+    let count = if sun {
+        shader.field(shader.load_at(stream, base, 7, mut p), 0, 8, mut p)
+    } else {
+        shader.load_at(stream, base, 1, mut p)
+    }
+    let zero = f(0.0, mut p)
+    let one = f(1.0, mut p)
+    let clip = shader.local(shader.vec4(zero, zero, zero, one, mut p), mut p)
+    let pos = shader.local(shader.splat(zero, 3, mut p), mut p)
+    let n = shader.local(shader.vec3(zero, one, zero, mut p), mut p)
+    let ao = shader.local(one, mut p)
+    let material = shader.local(shader.uint(0, mut p), mut p)
+    shader.begin_if(shader.binary(Lt, local_id, count, mut p), mut p)
+    let first = shader.load_at(
+        stream,
+        base,
+        if sun {
+            3
+        } else {
+            0
+        },
+        mut p,
+    )
+    let index = mul(add(first, local_id, mut p), shader.uint(2, mut p), mut p)
+    let quads = shader.push(3, mut p)
+    let a = shader.load(quads, index, mut p)
+    let b = shader.load_at(quads, index, 1, mut p)
+    let coords = add(
+        base,
+        shader.uint(
+            if sun {
+                8
+            } else {
+                2
+            },
+            mut p,
+        ),
+        mut p,
+    )
+    let origin = shader.read_vector(stream, coords, shader.Ty(kind: Sint, lanes: 3), mut p)
+    let corner = quad_corner(a, b, origin, vertex, frame, mut p)
+    let matrix = if sun {
+        frame
+    } else {
+        shader.push(0, mut p)
+    }
+    shader.set(clip, project(matrix, corner.position, mut p), mut p)
+    if !sun {
+        shader.set(pos, corner.position, mut p)
+        shader.set(n, corner.normal, mut p)
+        shader.set(ao, corner.ao, mut p)
+        shader.set(material, corner.material, mut p)
+    }
+    shader.end(mut p)
+    shader.output(Position, shader.get(clip, mut p), mut p)
+    if !sun {
+        shader.output(Smooth(0), shader.get(pos, mut p), mut p)
+        shader.output(Flat(1), shader.get(n, mut p), mut p)
+        shader.output(Smooth(2), shader.get(ao, mut p), mut p)
+        shader.output(Flat(3), shader.get(material, mut p), mut p)
+    }
+    take p
+}

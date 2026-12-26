@@ -29,6 +29,7 @@ For in-memory use, `let asset = shader.embed(textured())` freezes the same data 
 * Use `shader.link(vertex, fragment)` to check the interface. Vertex shaders emit `Position`, fragments emit `Color`. `Smooth(n)` and `Flat(n)` share locations 0 through 15. Use flat interpolation for integers. Declare each port once at top level. `VertexId` and `InstanceId` include the draw base.
 * Values are local to the program that created them. Use equal shapes for arithmetic, `splat` for scalar broadcast and `scale` for vector times scalar. `Choose` selects already evaluated operands. Use `begin_if`, optional `otherwise` and `end` to guard memory operations. Validation errors identify the one-based instruction, or zero for the stage as a whole.
 * `read_vector` reads consecutive 32-bit words. `read_mat4` reads four float4 columns. Feed these and a float4 into `transform`. For short tables such as a palette, `lookup` selects an already evaluated value and clamps the unsigned index to the last element.
+* `field(word, start, width, mut p)` extracts an unsigned field from a uint. `signed_field` sign-extends the result into an int. Both count bits from the least significant bit and check the range during validation.
 * `sample` uses implicit derivatives in a fragment stage. `sample_lod` accepts a float level and `fetch` reads a texel by int2 coordinate and unsigned mip. Keep derivative operations in uniform control flow where their values matter. The validator checks stages, types and lexical scope, without proving uniformity or runtime address bounds.
 
 ## Compute and control flow
@@ -55,3 +56,5 @@ done < "$out/hirsel.ai/gfx/shader@1/laws/shader_contract.stdout"
 On Apple hardware, pass each emitted source to `MTLDevice.makeLibrary(source:options:)` and look up its entry by name. Pair `vs_ui` with `fs_ui_srgb` on a BGRA8 sRGB target. The [compute example](cull_law.hirsel) compacts 48-byte block descriptors into 32-byte visible blocks and updates indirect draw arguments. It uses six frustum planes, face culling, a workgroup prefix allocation and a global atomic reservation.
 
 The [graphics examples](graphics_law.hirsel) also cover a full-screen triangle and display grade, a water vertex transform, a depth fragment and a filtered atlas fragment. The last combines a shadow texel read with a bit-mask loop and explicit-LOD distance-field sampling. It exercises shader operations in isolation from the full material and lighting passes.
+
+The [voxel examples](voxel_law.hirsel) share packed Quad8 corner selection, ambient occlusion and face orientation across three instanced vertex programs. The sun pass reads full blocks, the main pass reads compacted blocks and the glass pass unpacks signed coordinates from translucent instance records.

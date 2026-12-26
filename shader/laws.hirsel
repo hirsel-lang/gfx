@@ -188,6 +188,18 @@ fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
     report(water, out)?
     report(atlas, out)?
     report(depth(), out)?
+    let sun = voxels(true)
+    result.unwrap(shader.link(sun, depth()))
+    report(sun, out)?
+    report(voxels(false), out)?
+    report(glass(), out)?
+    for bad_field in [(0u32, 0u32), (31u32, 2u32), (0xffffffffu32, 1u32), (0u32, 0xffffffffu32)] {
+        let (start, width) = bad_field
+        let mut packed = shader.program("bad_field", Vertex, 0)
+        let word = shader.uint(1, mut packed)
+        let _ = shader.signed_field(word, start, width, mut packed)
+        rejects(packed, BadType)
+    }
     reject_control()
     for width in 1u32 .. 5u32 {
         let mut p = shader.program("invalid", Fragment, 0)

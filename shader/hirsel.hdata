@@ -18,6 +18,7 @@ pkg_v1.Package(
             ("laws.hirsel", "laws"),
             ("cull_law.hirsel", "laws"),
             ("graphics_law.hirsel", "laws"),
+            ("voxel_law.hirsel", "laws"),
         ],
         root_limit: Some(67108864),
         grants: [Stdout],
