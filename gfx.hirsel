@@ -939,12 +939,8 @@ pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] waits
     }
 }
 
-pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] noalloc {
-    if index >= list.len(samples) / POINTER_SAMPLE_BYTES {
-        return None
-    }
-    let at = index * POINTER_SAMPLE_BYTES
-    Some(PointerSample(
+fn pointer_at(samples: Bytes, at: u64) -> PointerSample noalloc {
+    PointerSample(
         kind: list.word_le(samples, at),
         flags: list.word_le(samples, at + 4),
         code: list.word_le(samples, at + 8),
@@ -953,7 +949,14 @@ pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] 
         time_ns: list.word_le(samples, at + 24),
         dx_fp16: list.word_le(samples, at + 32),
         dy_fp16: list.word_le(samples, at + 40),
-    ))
+    )
+}
+
+pub fn read_pointer_sample(samples: Bytes, index: u64) -> Option[PointerSample] noalloc {
+    if index >= list.len(samples) / POINTER_SAMPLE_BYTES {
+        return None
+    }
+    Some(pointer_at(samples, index * POINTER_SAMPLE_BYTES))
 }
 
 pub fn read_pointer_sample_timed(samples: Bytes, index: u64) -> Option[TimedPointerSample] noalloc {
@@ -961,15 +964,10 @@ pub fn read_pointer_sample_timed(samples: Bytes, index: u64) -> Option[TimedPoin
         return None
     }
     let at = index * TIMED_POINTER_SAMPLE_BYTES
-    match read_pointer_sample(samples, index) {
-        None => None,
-        Some(
-            sample,
-        ) => Some(TimedPointerSample(
-            sample: sample,
-            recv_mono_ns: list.word_le(samples, at + POINTER_RECV_MONO_NS_OFFSET),
-        )),
-    }
+    Some(TimedPointerSample(
+        sample: pointer_at(samples, at),
+        recv_mono_ns: list.word_le(samples, at + POINTER_RECV_MONO_NS_OFFSET),
+    ))
 }
 
 pub fn pointer_clock(sample: PointerSample) -> PointerClock noalloc {

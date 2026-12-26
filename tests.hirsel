@@ -840,3 +840,30 @@ fn law_shaders_keep_the_metal_portability_rules(package: Dir) -> Result[(), Stri
     }
     Ok(())
 }
+
+@test
+fn law_pointer_timed_matches_untimed_after_wrap() -> Result[(), ()] {
+    let mut plain: Bytes = list.new()
+    let mut timed: Bytes = list.new()
+    list.fill(mut plain, 512 * 48 + 47, 0)
+    list.fill(mut timed, 512 * 56 + 55, 0)
+    vulkan.wrapped_pointer_records(mut plain, mut timed)
+    for i in 0u64 .. 512u64 {
+        let p = option.unwrap(gfx.read_pointer_sample(plain, i))
+        let t = option.unwrap(gfx.read_pointer_sample_timed(timed, i))
+        assert(t.sample.kind == p.kind && t.sample.flags == p.flags)
+        assert(t.sample.code == p.code && t.sample.value == p.value)
+        assert(t.sample.epoch == p.epoch && t.sample.time_ns == p.time_ns)
+        assert(t.sample.dx_fp16 == p.dx_fp16 && t.sample.dy_fp16 == p.dy_fp16)
+        assert(t.recv_mono_ns == 0x300000000 + 519 + i)
+    }
+    for i in [512u64, int.U64_MAX] {
+        let None = gfx.read_pointer_sample(plain, i) else {
+            fail("incomplete pointer")
+        }
+        let None = gfx.read_pointer_sample_timed(timed, i) else {
+            fail("incomplete timed pointer")
+        }
+    }
+    Ok(())
+}

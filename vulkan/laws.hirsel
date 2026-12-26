@@ -1406,3 +1406,31 @@ fn projection_law() -> Result[(), Failure] waits {
     }
     Ok(())
 }
+
+pub fn wrapped_pointer_records(mut plain: Bytes, mut timed: Bytes) {
+    for pass in 0u64 .. 2u64 {
+        let mut w = blank_window(1, 1)
+        w.input.focused = true
+        for i in 0u64 .. 1031u64 {
+            let code: u32 = int.truncate(i)
+            w.input.epoch = 0x100000000 + i
+            sample(
+                mut w.input,
+                code % 3 + 1,
+                code & 28,
+                code,
+                code + 7,
+                0x200000000 + i,
+                -fixed(i),
+                fixed(i + 11),
+                0x300000000 + i,
+            )
+        }
+        let (count, lost, _, _) = if pass == 0 {
+            poll_pointer_samples(mut w, mut plain)
+        } else {
+            poll_pointer_samples_timed(mut w, mut timed)
+        }
+        assert(count == 512 && lost == 519)
+    }
+}
