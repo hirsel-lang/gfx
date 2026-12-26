@@ -1,0 +1,352 @@
+type Frame {
+    cmd: u64,
+    fence: u64,
+    acquire: u64,
+    submitted: u64,
+    marks: u64,
+    retired: Timestamps
+}
+
+fn alloc_command(os: Service, c: Context) -> Result[u64, Failure] waits {
+    let mut p = block(40)
+    word(mut p, 0, 40)
+    wide(mut p, 16, c.pool)
+    word(mut p, 28, 1)
+    issue(os, "vkAllocateCommandBuffers", [c.device, 0, 32], 6, mut p)?
+    Ok(u64_at(p.data, 32))
+}
+
+fn begin_command(os: Service, cmd: u64) -> Result[(), Failure] waits {
+    let mut p = block(32)
+    word(mut p, 0, 42)
+    word(mut p, 16, 1)
+    issue(os, "vkBeginCommandBuffer", [cmd, 0], 2, mut p)
+}
+
+fn semaphore(os: Service, dev: u64) -> Result[u64, Failure] waits {
+    let mut p = block(24)
+    word(mut p, 0, 9)
+    create_handle(os, "vkCreateSemaphore", dev, mut p)
+}
+
+fn setup_frames(os: Service, mut c: Context) -> Result[(), Failure] waits {
+    let mut pool = block(24)
+    word(mut pool, 0, 39)
+    words(mut pool, 16, [2, c.family])
+    c.pool = create_handle(os, "vkCreateCommandPool", c.device, mut pool)?
+    let mut queries = block(32)
+    word(mut queries, 0, 11)
+    words(mut queries, 20, [2, 128])
+    if supports_timestamps(c.adapter) {
+        c.queries = create_handle(os, "vkCreateQueryPool", c.device, mut queries)?
+    }
+    for i in 0u64 .. 2u64 {
+        let cmd = alloc_command(os, c)?
+        let mut info = block(24)
+        word(mut info, 0, 8)
+        word(mut info, 16, 1)
+        let fence = create_handle(os, "vkCreateFence", c.device, mut info)?
+        list.push(
+            mut c.frames,
+            Frame(
+                cmd: cmd,
+                fence: fence,
+                acquire: 0,
+                submitted: 0,
+                marks: 0,
+                retired: no_timestamps(0, 0),
+            ),
+        )
+        if c.surface != 0 {
+            c.frames[i].acquire = semaphore(os, c.device)?
+        }
+    }
+    Ok(())
+}
+
+fn destroy_chain(os: Service, c: Context) waits {
+    for s in c.present {
+        dispose(os, "vkDestroySemaphore", c.device, s)
+    }
+    for t in c.images {
+        dispose(os, "vkDestroyImageView", c.device, t.view)
+    }
+    dispose(os, "vkDestroySwapchainKHR", c.device, c.chain)
+}
+
+fn extent(value: u32, cap: Bytes, at: u64) -> u32 {
+    let forced = u32_at(cap, 8 + at)
+    if forced != 0xffffffff {
+        return forced
+    }
+    let low = u32_at(cap, 16 + at)
+    let high = u32_at(cap, 24 + at)
+    if value < low {
+        low
+    } else if value > high {
+        high
+    } else {
+        value
+    }
+}
+
+fn swapchain_info(c: Context, caps: Bytes, mode: u32) -> Result[Packet, Failure] {
+    let max_count = u32_at(caps, 4)
+    let mut count = u32_at(caps, 0) + 1
+    if mode == 1 && count < 3 {
+        count = 3
+    }
+    if max_count > 0 && count > max_count {
+        count = max_count
+    }
+    let w = extent(c.width, caps, 0)
+    let h = extent(c.height, caps, 4)
+    if w == 0 || h == 0 {
+        return Error(Busy)
+    }
+    let alpha = u32_at(caps, 44)
+    if alpha == 0 || (u32_at(caps, 48) & 16) == 0 {
+        return Error(Unsupported)
+    }
+    let mut p = block(104)
+    word(mut p, 0, 1000001000)
+    wide(mut p, 24, c.surface)
+    words(mut p, 32, [count, 50, 0, w, h, 1, 16])
+    words(mut p, 80, [u32_at(caps, 40), alpha & int.wrapping_neg(alpha), mode, 1])
+    wide(mut p, 96, c.chain)
+    Ok(take p)
+}
+
+fn recreate(os: Service, mut c: Context, preference: u32) -> Result[(), Failure] waits {
+    let mut caps = block(52)
+    issue(os, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", [c.physical, c.surface, 0], 4, mut caps)?
+    let mut formats = block(8 + 256 * 8)
+    word(mut formats, 0, 256)
+    issue(
+        os,
+        "vkGetPhysicalDeviceSurfaceFormatsKHR",
+        [c.physical, c.surface, 0, 8],
+        12,
+        mut formats,
+    )?
+    let mut bgra = false
+    for i in 0u64 .. arg(formats.data, 0) {
+        if u64_at(formats.data, 8 + i * 8) == 50 {
+            bgra = true
+        }
+    }
+    if !bgra {
+        return Error(Unsupported)
+    }
+    let mut modes = block(8 + 32 * 4)
+    word(mut modes, 0, 32)
+    issue(
+        os,
+        "vkGetPhysicalDeviceSurfacePresentModesKHR",
+        [c.physical, c.surface, 0, 8],
+        12,
+        mut modes,
+    )?
+    let mut mode: u32 = 2
+    for i in 0u64 .. arg(modes.data, 0) {
+        let m = u32_at(modes.data, 8 + i * 4)
+        if (preference == 0 && m == 1) || (preference == 1 && m == 0) {
+            mode = m
+        }
+    }
+    let mut info = swapchain_info(c, caps.data, mode)?
+    wait_idle(os, c)?
+    let chain = create_handle(os, "vkCreateSwapchainKHR", c.device, mut info)?
+    destroy_chain(os, c)
+    list.clear(mut c.images)
+    list.clear(mut c.present)
+    c.chain = chain
+    c.width = u32_at(info.data, 44)
+    c.height = u32_at(info.data, 48)
+    c.resize = true
+    let mut images = block(8 + 64 * 8)
+    word(mut images, 0, 64)
+    issue(os, "vkGetSwapchainImagesKHR", [c.device, chain, 0, 8], 12, mut images)?
+    for i in 0u64 .. arg(images.data, 0) {
+        let mut tex = empty_texture()
+        tex.image = u64_at(images.data, 8 + 8 * i)
+        tex.width = c.width
+        tex.height = c.height
+        tex.format = 50
+        tex.usage = 4
+        tex.view = image_view(os, c.device, tex)?
+        list.push(mut c.images, tex)
+        let ready = semaphore(os, c.device)?
+        list.push(mut c.present, ready)
+    }
+    c.resize = false
+    Ok(())
+}
+
+pub fn resize(
+    os: Service,
+    mut c: Context,
+    width: u32,
+    height: u32,
+    mode: u32,
+) -> Result[(), Failure] waits {
+    if c.phase != 0 || mode > 2 || width == 0 || height == 0 {
+        return Error(Invalid)
+    }
+    c.width = width
+    c.height = height
+    if c.surface != 0 {
+        c.resize = true
+        recreate(os, mut c, mode)?
+    }
+    Ok(())
+}
+
+pub fn surface_info(c: Context, scale_x120: u32, refresh_mhz: u32) -> List[u32] {
+    [
+        c.width,
+        c.height,
+        scale_x120,
+        refresh_mhz,
+        2,
+        if c.surface == 0 {
+            116
+        } else {
+            52
+        },
+    ]
+}
+
+pub fn present_counts(c: Context) -> (u64, u64) {
+    (c.presented, c.rejected)
+}
+
+fn present_result(mut c: Context, rc: u64) -> Result[(), Failure] {
+    if rc == 3294966292 {
+        c.rejected += 1
+        c.resize = true
+    } else {
+        if rc == 1000001003 {
+            c.resize = true
+        } else {
+            check("vkQueuePresentKHR", rc)?
+        }
+        c.presented += 1
+    }
+    Ok(())
+}
+
+pub fn frame_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64, Failure] waits {
+    if c.phase != 0 {
+        return Error(Invalid)
+    }
+    if c.resize {
+        return Error(Recreate)
+    }
+    let timeout: u64 = if nonblocking {
+        0
+    } else {
+        0xffffffffffffffff
+    }
+    let slot = c.serial % 2
+    let mut fence = block(8)
+    wide(mut fence, 0, c.frames[slot].fence)
+    issue(os, "vkWaitForFences", [c.device, 1, 0, 1, timeout], 4, mut fence)?
+    if c.frames[slot].submitted != 0 {
+        let retired = read_queries(os, c, slot)?
+        c.frames[slot].retired = retired
+        c.frames[slot].submitted = 0
+    }
+    if c.chain != 0 {
+        let mut index = block(4)
+        let rc = call(
+            os,
+            "vkAcquireNextImageKHR",
+            [c.device, c.chain, timeout, c.frames[slot].acquire, 0, 0],
+            32,
+            mut index,
+        )?
+        if rc == 1000001003 {
+            c.resize = true
+        } else {
+            check("vkAcquireNextImageKHR", rc)?
+        }
+        c.image = arg(index.data, 0)
+        if c.image >= list.len(c.images) {
+            return Error(Invalid)
+        }
+    }
+    c.phase = 1
+    Ok(c.serial + 1)
+}
+
+fn submit_info(cmd: u64, wait: u64, signal: u64) -> Packet {
+    let mut p = block(104)
+    word(mut p, 0, 4)
+    word(mut p, 40, 1)
+    ptr(mut p, 48, 72)
+    wide(mut p, 72, cmd)
+    if wait != 0 {
+        word(mut p, 16, 1)
+        ptr(mut p, 24, 80)
+        ptr(mut p, 32, 88)
+        wide(mut p, 80, wait)
+        word(mut p, 88, 0x10000)
+        word(mut p, 56, 1)
+        ptr(mut p, 64, 96)
+        wide(mut p, 96, signal)
+    }
+    p
+}
+
+fn present_info(chain: u64, image: u64, ready: u64) -> Packet {
+    let mut p = block(88)
+    word(mut p, 0, 1000001001)
+    word(mut p, 16, 1)
+    ptr(mut p, 24, 64)
+    word(mut p, 32, 1)
+    ptr(mut p, 40, 72)
+    ptr(mut p, 48, 80)
+    wide(mut p, 64, ready)
+    wide(mut p, 72, chain)
+    word(mut p, 80, int.narrow(image))
+    p
+}
+
+pub fn frame_latch_and_submit(
+    os: Service,
+    mut c: Context,
+    camera: u32,
+    offset: u64,
+    values: List[f32],
+) -> Result[(), Failure] waits {
+    if c.phase != 2 {
+        return Error(Invalid)
+    }
+    if !list.is_empty(values) {
+        upload_f32(os, mut c, camera, offset, values)?
+    }
+    let f = c.frames[c.serial % 2]
+    let ready: u64 = if c.chain == 0 {
+        0
+    } else {
+        c.present[c.image]
+    }
+    let mut submit = submit_info(f.cmd, f.acquire, ready)
+    let mut fence = block(8)
+    wide(mut fence, 0, f.fence)
+    issue(os, "vkResetFences", [c.device, 1, 0], 4, mut fence)?
+    issue(os, "vkQueueSubmit", [c.queue, 1, 0, f.fence], 4, mut submit)?
+    c.phase = 0
+    c.synced = false
+    let slot = c.serial % 2
+    c.serial += 1
+    c.frames[slot].submitted = c.serial
+    c.frames[slot].marks = c.encoded_marks
+    if c.chain != 0 {
+        let mut info = present_info(c.chain, c.image, ready)
+        let rc = call(os, "vkQueuePresentKHR", [c.queue, 0], 2, mut info)?
+        present_result(mut c, rc)?
+    }
+    Ok(())
+}

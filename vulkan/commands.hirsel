@@ -1,0 +1,704 @@
+//! Little-endian gfx packet validation and Vulkan dynamic rendering.
+
+const SWAP: u64 = 0xffffffff
+
+const ABSENT: u64 = 0xfffffffe
+
+const SIZES: Inline[
+    u16,
+    19,
+] = [0, 24, 40, 24, 8, 0, 16, 16, 48, 48, 8, 24, 24, 24, 40, 8, 8, 32, 48]
+
+fn short(b: Bytes, at: u64) -> u64 {
+    let v: u16 = list.word_le(b, at)
+    int.widen(v)
+}
+
+fn real(b: Bytes, at: u64) -> f32 {
+    float.from_bits32(u32_at(b, at))
+}
+
+pub fn validate(stream: Bytes) -> Result[(), Failure] {
+    let mut at = 0u64
+    let mut rendering = false
+    let mut graphics = false
+    let mut compute = false
+    let mut index = false
+    let n = list.len(stream)
+    while at < n {
+        if n - at < 8 {
+            return Error(Invalid)
+        }
+        let op = short(stream, at)
+        let size = short(stream, at + 2)
+        if op == 0 || op > 18 || size > n - at || size < 8 || size % 8 != 0 {
+            return Error(Invalid)
+        }
+        if op == 5 {
+            let start: u64 = int.widen(stream[at + 6])
+            let len: u64 = int.widen(stream[at + 7])
+            if start + len > 128
+                || size != 8 + ((len + 7) / 8) * 8
+                || start % 4 != 0
+                || len % 4 != 0 {
+                return Error(Invalid)
+            }
+        } else if op == 9 && size == 56 {
+            let lo = real(stream, at + 48)
+            let hi = real(stream, at + 52)
+            if u32_at(stream, at + 4) & 1 == 0
+                || !float.le(0.0, lo)
+                || !float.le(lo, hi)
+                || !float.le(hi, 1.0) {
+                return Error(Invalid)
+            }
+        } else if size != int.widen(SIZES[op]) {
+            return Error(Invalid)
+        }
+        if op == 8 {
+            if rendering {
+                return Error(Invalid)
+            }
+            rendering = true
+            graphics = false
+        } else if op == 15 {
+            if !rendering {
+                return Error(Invalid)
+            }
+            rendering = false
+        } else if op == 4 {
+            if rendering {
+                return Error(Invalid)
+            }
+            compute = true
+        } else if op == 10 {
+            if !rendering {
+                return Error(Invalid)
+            }
+            graphics = true
+        } else if op == 11 {
+            if u32_at(stream, at + 16) > 1 {
+                return Error(Invalid)
+            }
+            index = true
+        } else if op >= 12 && op <= 14 {
+            if !rendering || !graphics || !index {
+                return Error(Invalid)
+            }
+        } else if op == 6 || op == 7 {
+            if rendering || !compute {
+                return Error(Invalid)
+            }
+        } else if op == 18 {
+            if !rendering {
+                return Error(Invalid)
+            }
+        } else if rendering && (op <= 3 || op == 17) {
+            return Error(Invalid)
+        }
+        at += size
+    }
+    if rendering {
+        Error(Invalid)
+    } else {
+        Ok(())
+    }
+}
+
+fn memory_barrier(
+    os: Service,
+    cmd: u64,
+    src: u64,
+    access: u64,
+    dst: u64,
+    after: u64,
+) -> Result[(), Failure] waits {
+    let mut p = block(112)
+    word(mut p, 0, 1000314003)
+    word(mut p, 20, 1)
+    ptr(mut p, 24, 64)
+    word(mut p, 64, 1000314000)
+    wide(mut p, 80, src)
+    wide(mut p, 88, access)
+    wide(mut p, 96, dst)
+    wide(mut p, 104, after)
+    issue(os, "vkCmdPipelineBarrier2", [cmd, 0], 2, mut p)
+}
+
+fn image_dependency(t: Texture, layout: u32) -> Packet {
+    let mut p = block(160)
+    word(mut p, 0, 1000314003)
+    word(mut p, 48, 1)
+    ptr(mut p, 56, 64)
+    word(mut p, 64, 1000314002)
+    wide(mut p, 80, 0x10000)
+    if t.layout != 0 && t.layout != 1000001002 {
+        wide(mut p, 88, 0x18000)
+    }
+    wide(mut p, 96, 0x10000)
+    if layout != 1000001002 {
+        wide(mut p, 104, 0x18000)
+    }
+    words(mut p, 112, [t.layout, layout, 0xffffffff, 0xffffffff])
+    wide(mut p, 128, t.image)
+    words(mut p, 136, [aspect(t), 0, 1, 0, 1])
+    p
+}
+
+fn image_barrier(os: Service, cmd: u64, t: Texture, layout: u32) -> Result[(), Failure] waits {
+    let mut p = image_dependency(t, layout)
+    issue(os, "vkCmdPipelineBarrier2", [cmd, 0], 2, mut p)
+}
+
+fn texture(c: Context, id: u64, usage: u32) -> Result[Texture, Failure] {
+    if id == SWAP && c.image < list.len(c.images) && usage == 4 {
+        return Ok(c.images[c.image])
+    }
+    if id >= list.len(c.textures)
+        || c.textures[id].image == 0
+        || c.textures[id].usage & usage != usage {
+        return Error(Invalid)
+    }
+    Ok(c.textures[id])
+}
+
+fn transition(
+    os: Service,
+    mut c: Context,
+    cmd: u64,
+    id: u64,
+    usage: u32,
+    layout: u32,
+) -> Result[Texture, Failure] waits {
+    let mut t = texture(c, id, usage)?
+    image_barrier(os, cmd, t, layout)?
+    t.layout = layout
+    if id == SWAP {
+        c.images[c.image] = t
+    } else {
+        c.textures[id] = t
+    }
+    Ok(t)
+}
+
+type Recording {
+    cmd: u64,
+    dynamic: u32,
+    stored: u64,
+    color: u32,
+    depth: u32,
+    samples: u32,
+    indices: u64,
+    timestamps: u64
+}
+
+fn barrier(os: Service, mut c: Context, mut r: Recording, flags: u32) -> Result[(), Failure] waits {
+    if flags & 16 != 0 {
+        if r.stored != ABSENT {
+            let _ = transition(os, mut c, r.cmd, r.stored, 1, 5)?
+            r.stored = ABSENT
+        }
+        if flags & 15 == 0 {
+            return Ok(())
+        }
+    }
+    let mut src = 0u64
+    let mut before = 0u64
+    let mut dst = 0u64
+    let mut after = 0u64
+    if flags & 1 != 0 {
+        src |= 0x800
+        before |= 0x40
+        dst |= 0xa
+        after |= 0x21
+    }
+    if flags & 2 != 0 {
+        src |= 0x1000
+        before |= 0x1000
+        dst |= 0x80a
+        after |= 0x61
+    }
+    if flags & 4 != 0 {
+        src |= 0x400
+        before |= 0x100
+        dst |= 0x1000
+        after |= 0x800
+    }
+    if flags & 8 != 0 {
+        src |= 0x800
+        before |= 0x40
+        dst |= 0x800
+        after |= 0x60
+    }
+    if src == 0 {
+        return memory_barrier(os, r.cmd, 0x10000, 0x10000, 0x10000, 0x18000)
+    }
+    memory_barrier(os, r.cmd, src, before, dst, after)
+}
+
+fn attachment(mut p: Packet, at: u64, t: Texture, flags: u32) {
+    word(mut p, at, 1000044001)
+    wide(mut p, at + 16, t.view)
+    word(mut p, at + 24, t.layout)
+    let load = flags & 3
+    word(
+        mut p,
+        at + 44,
+        if load == 1 {
+            0
+        } else if load == 2 {
+            1
+        } else {
+            2
+        },
+    )
+    word(
+        mut p,
+        at + 48,
+        if flags & 12 == 4 {
+            0
+        } else {
+            1
+        },
+    )
+}
+
+fn rendering_info(
+    b: Bytes,
+    w: u32,
+    h: u32,
+    color: Texture,
+    resolve: Texture,
+    depth: Texture,
+) -> Packet {
+    let mut p = block(216)
+    word(mut p, 0, 1000044000)
+    words(mut p, 28, [w, h, 1])
+    let flags = u32_at(b, 16)
+    if color.view != 0 {
+        word(mut p, 44, 1)
+        ptr(mut p, 48, 72)
+        attachment(mut p, 72, color, flags)
+        list.copy_from_slice(mut p.data, 124, list.slice(b, 20, 36))
+        if resolve.view != 0 {
+            word(mut p, 100, 2)
+            wide(mut p, 104, resolve.view)
+            word(mut p, 112, 2)
+        }
+    }
+    if depth.view != 0 {
+        ptr(mut p, 56, 144)
+        attachment(mut p, 144, depth, flags >> 4)
+        word(mut p, 196, u32_at(b, 36))
+    }
+    p
+}
+
+fn viewport(x: f32, y: f32, width: f32, height: f32, lo: f32, hi: f32) -> Packet {
+    let mut p = block(24)
+    words(
+        mut p,
+        0,
+        [
+            float.to_bits32(x),
+            float.to_bits32(y + height),
+            float.to_bits32(width),
+            float.to_bits32(-height),
+            float.to_bits32(lo),
+            float.to_bits32(hi),
+        ],
+    )
+    p
+}
+
+fn begin_render(
+    os: Service,
+    mut c: Context,
+    mut r: Recording,
+    b: Bytes,
+) -> Result[(), Failure] waits {
+    let color_id = arg(b, 4)
+    let resolve_id = arg(b, 8)
+    let depth_id = arg(b, 12)
+    let store = (u32_at(b, 16) >> 2) & 3
+    if color_id == ABSENT && depth_id == ABSENT {
+        return Error(Invalid)
+    }
+    let mut color = empty_texture()
+    let mut resolve = empty_texture()
+    let mut depth = empty_texture()
+    r.stored = ABSENT
+    if color_id != ABSENT {
+        color = transition(os, mut c, r.cmd, color_id, 4, 2)?
+        if store == 2 {
+            resolve = transition(os, mut c, r.cmd, resolve_id, 4, 2)?
+            if color.samples != 4 || resolve.samples != 1 || resolve.format != color.format {
+                return Error(Invalid)
+            }
+            if resolve.usage & 1 != 0 {
+                r.stored = resolve_id
+            }
+        } else if store == 1 && color.usage & 1 != 0 {
+            r.stored = color_id
+        }
+    }
+    if depth_id != ABSENT {
+        depth = transition(os, mut c, r.cmd, depth_id, 8, 3)?
+        if color_id != ABSENT && color.samples != depth.samples {
+            return Error(Invalid)
+        }
+    }
+    let primary = if color_id == ABSENT {
+        depth
+    } else {
+        color
+    }
+    let w: u32 = if short(b, 40) == 0 {
+        primary.width
+    } else {
+        int.narrow(short(b, 40))
+    }
+    let h: u32 = if short(b, 42) == 0 {
+        primary.height
+    } else {
+        int.narrow(short(b, 42))
+    }
+    for t in [color, resolve, depth] {
+        if t.view != 0 && (w > t.width || h > t.height) {
+            return Error(Invalid)
+        }
+    }
+    r.color = color.format
+    r.depth = depth.format
+    r.samples = primary.samples
+    let mut info = rendering_info(b, w, h, color, resolve, depth)
+    issue(os, "vkCmdBeginRendering", [r.cmd, 0], 2, mut info)?
+    if r.dynamic & 1 == 0 {
+        let mut vp = viewport(0.0, 0.0, float.from_int(w), float.from_int(h), 0.0, 1.0)
+        issue(os, "vkCmdSetViewport", [r.cmd, 0, 1, 0], 8, mut vp)?
+    }
+    if r.dynamic & 2 == 0 {
+        let mut rect = block(16)
+        words(mut rect, 8, [w, h])
+        issue(os, "vkCmdSetScissor", [r.cmd, 0, 1, 0], 8, mut rect)?
+    }
+    Ok(())
+}
+
+fn dynamic_state(os: Service, mut r: Recording, b: Bytes) -> Result[(), Failure] waits {
+    let flags = u32_at(b, 4)
+    r.dynamic |= flags
+    if flags & 1 != 0 {
+        let lo = if list.len(b) == 56 {
+            real(b, 48)
+        } else {
+            0.0f32
+        }
+        let hi = if list.len(b) == 56 {
+            real(b, 52)
+        } else {
+            1.0f32
+        }
+        let mut vp = viewport(real(b, 8), real(b, 12), real(b, 16), real(b, 20), lo, hi)
+        issue(os, "vkCmdSetViewport", [r.cmd, 0, 1, 0], 8, mut vp)?
+    }
+    if flags & 2 != 0 {
+        let mut rect = Packet(data: clone(list.slice(b, 24, 40)), pointers: [])
+        issue(os, "vkCmdSetScissor", [r.cmd, 0, 1, 0], 8, mut rect)?
+    }
+    if flags & 4 != 0 {
+        let mode = arg(b, 40)
+        let cull = mode & 3
+        simple(
+            os,
+            "vkCmdSetCullMode",
+            [
+                r.cmd,
+                if cull == 3 {
+                    0
+                } else {
+                    cull
+                },
+            ],
+        )?
+        simple(os, "vkCmdSetFrontFace", [r.cmd, (mode >> 2) & 1])?
+    }
+    if flags & 8 != 0 {
+        simple(os, "vkCmdSetDepthBias", [r.cmd, arg(b, 44), 0, 0])?
+    }
+    Ok(())
+}
+
+fn bind_pipeline(
+    os: Service,
+    c: Context,
+    r: Recording,
+    id: u64,
+    compute: bool,
+) -> Result[(), Failure] waits {
+    if id >= list.len(c.pipelines) {
+        return Error(Invalid)
+    }
+    let pipe = c.pipelines[id]
+    if pipe.handle == 0 || pipe.compute != compute {
+        return Error(Invalid)
+    }
+    if !compute && (pipe.color != r.color || pipe.depth != r.depth || pipe.samples != r.samples) {
+        return Error(Invalid)
+    }
+    let point: u64 = if compute {
+        1
+    } else {
+        0
+    }
+    simple(os, "vkCmdBindPipeline", [r.cmd, point, pipe.handle])?
+    if !compute && r.dynamic & 4 == 0 {
+        simple(os, "vkCmdSetCullMode", [r.cmd, pipe.cull])?
+    }
+    let mut set = block(8)
+    wide(mut set, 0, c.set)
+    issue(os, "vkCmdBindDescriptorSets", [r.cmd, point, c.layout, 0, 1, 0, 0, 0], 32, mut set)
+}
+
+fn readback(os: Service, mut c: Context, cmd: u64, b: Bytes) -> Result[(), Failure] waits {
+    let t = texture(c, arg(b, 4), 32)?
+    let off = u64_at(b, 16)
+    let w = u32_at(b, 24)
+    let h = u32_at(b, 28)
+    if t.samples != 1
+        || aspect(t) != 1
+        || u32_at(b, 12) != 0
+        || off % 4 != 0
+        || w == 0
+        || h == 0
+        || w > t.width
+        || h > t.height {
+        return Error(Invalid)
+    }
+    let count = arg(b, 24) * arg(b, 28) * texel_size(t.format)
+    let dst = buffer(c, arg(b, 8), 0, off, count)?
+    let _ = transition(os, mut c, cmd, arg(b, 4), 32, 6)?
+    let mut copy_info = image_region(off, w, h)
+    issue(os, "vkCmdCopyImageToBuffer", [cmd, t.image, 6, dst.handle, 1, 0], 32, mut copy_info)?
+    memory_barrier(os, cmd, 0x1000, 0x1000, 0x4000, 0x2000)
+}
+
+fn indirect(
+    os: Service,
+    c: Context,
+    cmd: u64,
+    b: Bytes,
+    counted: bool,
+) -> Result[(), Failure] waits {
+    let off = u64_at(b, 8)
+    let count = arg(
+        b,
+        if counted {
+            20
+        } else {
+            16
+        },
+    )
+    let stride = arg(
+        b,
+        if counted {
+            32
+        } else {
+            20
+        },
+    )
+    if off % 4 != 0 || (count > 1 && (stride < 20 || stride % 4 != 0)) {
+        return Error(Invalid)
+    }
+    let len = if count == 0 {
+        0u64
+    } else {
+        (count - 1) * stride + 20
+    }
+    let draws = buffer(c, arg(b, 4), 4, off, len)?
+    if counted {
+        let count_off = u64_at(b, 24)
+        if count_off % 4 != 0 || stride < 20 || stride % 4 != 0 {
+            return Error(Invalid)
+        }
+        let counts = buffer(c, arg(b, 16), 4, count_off, 4)?
+        simple(
+            os,
+            "vkCmdDrawIndexedIndirectCount",
+            [cmd, draws.handle, off, counts.handle, count_off, count, stride],
+        )
+    } else {
+        simple(os, "vkCmdDrawIndexedIndirect", [cmd, draws.handle, off, count, stride])
+    }
+}
+
+fn decals(os: Service, c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] waits {
+    let _ = buffer(c, arg(b, 8), 0, 0, (arg(b, 28) + arg(b, 32)) * 80)?
+    let _ = texture(c, arg(b, 12), 1)?
+    let _ = buffer(c, arg(b, 16), 0, arg(b, 20), 64)?
+    let ib = buffer(c, arg(b, 24), 2, 0, 12)?
+    if arg(b, 44) > 1 {
+        return Error(Invalid)
+    }
+    bind_pipeline(os, c, r, arg(b, 4), false)?
+    simple(os, "vkCmdSetDepthBias", [r.cmd, arg(b, 36), 0, arg(b, 40)])?
+    let mut pc = block(32)
+    words(
+        mut pc,
+        0,
+        [u32_at(b, 8), u32_at(b, 12), u32_at(b, 44), u32_at(b, 16), u32_at(b, 20), u32_at(b, 28)],
+    )
+    issue(os, "vkCmdPushConstants", [r.cmd, c.layout, 0x7fffffff, 0, 32, 0], 32, mut pc)?
+    simple(os, "vkCmdBindIndexBuffer", [r.cmd, ib.handle, 0, 0])?
+    r.indices = ib.size / 2
+    simple(os, "vkCmdDrawIndexed", [r.cmd, 6, arg(b, 32), 0, 0, arg(b, 28)])?
+    simple(os, "vkCmdSetDepthBias", [r.cmd, 0, 0, 0])
+}
+
+fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] waits {
+    let op = short(b, 0)
+    let id = arg(b, 4)
+    let cmd = r.cmd
+    match op {
+        1 => barrier(os, mut c, mut r, u32_at(b, 4)),
+        2 => {
+            let from = u64_at(b, 16)
+            let to = u64_at(b, 24)
+            let len = u64_at(b, 32)
+            let src = buffer(c, id, 0, from, len)?
+            let dst = buffer(c, arg(b, 8), 0, to, len)?
+            if len == 0 || (src.handle == dst.handle && from < to + len && to < from + len) {
+                return Error(Invalid)
+            }
+            memory_barrier(os, cmd, 0x10000, 0x18000, 0x1000, 0x1800)?
+            let mut copy_info = Packet(data: clone(list.slice(b, 16, 40)), pointers: [])
+            issue(os, "vkCmdCopyBuffer", [cmd, src.handle, dst.handle, 1, 0], 16, mut copy_info)
+        },
+        3 => {
+            let off = u64_at(b, 8)
+            let len = u64_at(b, 16)
+            if off % 4 != 0 || len % 4 != 0 || len == 0 {
+                return Error(Invalid)
+            }
+            let dst = buffer(c, id, 0, off, len)?
+            memory_barrier(os, cmd, 0x10000, 0x18000, 0x1000, 0x1000)?
+            simple(os, "vkCmdFillBuffer", [cmd, dst.handle, off, len, 0])
+        },
+        4 => bind_pipeline(os, c, r, id, true),
+        5 => {
+            let size: u64 = int.widen(b[7])
+            if size == 0 {
+                return Ok(())
+            }
+            let mut pc = Packet(data: clone(list.slice(b, 8, 8 + size)), pointers: [])
+            issue(
+                os,
+                "vkCmdPushConstants",
+                [cmd, c.layout, 0x7fffffff, int.widen(b[6]), size, 0],
+                32,
+                mut pc,
+            )
+        },
+        6 => simple(os, "vkCmdDispatch", [cmd, id, arg(b, 8), arg(b, 12)]),
+        7 => {
+            let off = u64_at(b, 8)
+            if off % 4 != 0 {
+                return Error(Invalid)
+            }
+            let src = buffer(c, id, 4, off, 12)?
+            simple(os, "vkCmdDispatchIndirect", [cmd, src.handle, off])
+        },
+        8 => begin_render(os, mut c, mut r, b),
+        9 => dynamic_state(os, mut r, b),
+        10 => bind_pipeline(os, c, r, id, false),
+        11 => {
+            let kind = arg(b, 16)
+            let off = u64_at(b, 8)
+            let index_width = 2 + 2 * kind
+            let ib = buffer(c, id, 2, off, index_width)?
+            if off % index_width != 0 {
+                return Error(Invalid)
+            }
+            r.indices = (ib.size - off) / index_width
+            simple(os, "vkCmdBindIndexBuffer", [cmd, ib.handle, off, kind])
+        },
+        12 => {
+            if arg(b, 12) + id > r.indices {
+                return Error(Invalid)
+            }
+            simple(os, "vkCmdDrawIndexed", [cmd, id, arg(b, 8), arg(b, 12), arg(b, 16), arg(b, 20)])
+        },
+        13 => indirect(os, c, cmd, b, false),
+        14 => indirect(os, c, cmd, b, true),
+        15 => simple(os, "vkCmdEndRendering", [cmd]),
+        16 => {
+            if id >= 64 {
+                return Error(Invalid)
+            }
+            let bit = 1u64 << id
+            if r.timestamps & bit != 0 {
+                return Error(Invalid)
+            }
+            r.timestamps |= bit
+            if c.queries == 0 {
+                return Ok(())
+            }
+            simple(os, "vkCmdWriteTimestamp2", [cmd, 0x10000, c.queries, (c.serial % 2) * 64 + id])
+        },
+        17 => readback(os, mut c, cmd, b),
+        18 => decals(os, c, mut r, b),
+        _ => Error(Invalid),
+    }
+}
+
+fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] waits {
+    let cmd = c.frames[c.serial % 2].cmd
+    simple(os, "vkResetCommandBuffer", [cmd, 0])?
+    begin_command(os, cmd)?
+    if c.queries != 0 {
+        simple(os, "vkCmdResetQueryPool", [cmd, c.queries, 64 * (c.serial % 2), 64])?
+    }
+    simple(os, "vkCmdSetFrontFace", [cmd, 0])?
+    simple(os, "vkCmdSetDepthBias", [cmd, 0, 0, 0])?
+    let mut r = Recording(
+        cmd: cmd,
+        dynamic: 0,
+        stored: ABSENT,
+        color: 0,
+        depth: 0,
+        samples: 1,
+        indices: 0,
+        timestamps: 0,
+    )
+    let mut at = 0u64
+    while at < list.len(stream) {
+        let next = at + short(stream, at + 2)
+        lower(os, mut c, mut r, list.slice(stream, at, next))?
+        at = next
+    }
+    if c.chain != 0 {
+        let _ = transition(os, mut c, cmd, SWAP, 4, 1000001002)?
+    }
+    c.encoded_marks = r.timestamps
+    simple(os, "vkEndCommandBuffer", [cmd])
+}
+
+pub fn frame_encode(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] waits {
+    if c.phase != 1 {
+        return Error(Invalid)
+    }
+    validate(stream)?
+    let textures = clone(c.textures)
+    let images = clone(c.images)
+    match record(os, mut c, stream) {
+        Ok(()) => {
+            c.phase = 2
+            Ok(())
+        },
+        Error(e) => {
+            c.textures = take textures
+            c.images = take images
+            Error(e)
+        },
+    }
+}

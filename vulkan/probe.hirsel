@@ -1,0 +1,40 @@
+//! Shader-free first frame for a Linux service binding. Verify every pixel of
+//! an odd-sized, non-square render target after transferring it to host memory.
+
+fn probe_stream(tex: u32, dst: u32) -> Bytes {
+    let mut p = block(104)
+    words(mut p, 0, [0x00080010, 0])
+    words(mut p, 8, [0x00300008, tex, 0xfffffffe, 0xfffffffe, 0x106])
+    words(mut p, 28, [0x3f800000, 0, 0x3f800000, 0x3f800000])
+    word(mut p, 48, 0x0007000d)
+    words(mut p, 56, [0x0008000f, 0, 0x00080010, 63])
+    words(mut p, 72, [0x00200011, tex, dst, 0])
+    words(mut p, 96, [13, 7])
+    clone(p.data)
+}
+
+fn clear_readback(os: Service, mut c: Context) -> Result[Duration, Failure] waits {
+    let mut desc = block(28)
+    words(mut desc, 0, [13, 7, 1, 1, 1, 36, 1])
+    let texture_id = create_texture(os, mut c, desc.data)?
+    let dst = create_buffer(os, mut c, 364, 64)?
+    let id = frame_begin(os, mut c, false)?
+    frame_encode(os, mut c, probe_stream(texture_id, dst))?
+    frame_latch_and_submit(os, mut c, 0, 0, [])?
+    let mut pixels = block(364)
+    download_u8(os, mut c, dst, 0, mut pixels.data)?
+    for i in 0u64 .. 91u64 {
+        if u32_at(pixels.data, 4 * i) != 0xffff00ff {
+            return Error(Native("clear readback mismatch", int.narrow(i)))
+        }
+    }
+    gpu_time(os, c, id, 0, 63)
+}
+
+pub fn probe(os: Service) -> Result[(Adapter, Duration), Failure] waits {
+    let mut c = create(os, 13, 7, 0, 0)?
+    let info = clone(c.adapter)
+    let result = clear_readback(os, mut c)
+    destroy(os, take c)
+    Ok((take info, result?))
+}

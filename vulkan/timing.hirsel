@@ -1,0 +1,156 @@
+//! Frame ids start at one. Query numbers 0..63 belong to each frame.
+//! The last completed sample survives reset until the same slot retires again.
+
+pub type Adapter {
+    backend_id: u32,
+    device_type: u32,
+    vendor_id: u32,
+    device_id: u32,
+    name: String,
+    timestamp_valid_bits: u32,
+    timestamp_period_ns: f32
+}
+
+fn empty_adapter() -> Adapter {
+    Adapter(
+        backend_id: 2,
+        device_type: 0,
+        vendor_id: 0,
+        device_id: 0,
+        name: "",
+        timestamp_valid_bits: 0,
+        timestamp_period_ns: 0.0,
+    )
+}
+
+fn adapter_properties(properties: Bytes, valid: u32) -> Adapter {
+    let mut end = 20u64
+    while end < 276 && properties[end] != 0 {
+        end += 1
+    }
+    let name = match string.from_utf8(clone(list.slice(properties, 20, end))) {
+        Ok(s) => clone(s),
+        Error(_) => "",
+    }
+    Adapter(
+        backend_id: 2,
+        device_type: u32_at(properties, 16),
+        vendor_id: u32_at(properties, 8),
+        device_id: u32_at(properties, 12),
+        name: take name,
+        timestamp_valid_bits: valid,
+        timestamp_period_ns: real(properties, 720),
+    )
+}
+
+pub fn adapter(c: Context) -> View[Adapter] in c {
+    c.adapter
+}
+
+pub fn supports_timestamps(a: Adapter) -> bool {
+    a.timestamp_valid_bits > 0
+        && a.timestamp_valid_bits <= 64
+        && float.gt(a.timestamp_period_ns, 0.0)
+        && float.is_finite(a.timestamp_period_ns)
+}
+
+pub type Timestamps {
+    frame_id: u64,
+    requested: u64,
+    available: u64,
+    ticks: Inline[u64, 64]
+}
+
+pub type Duration = NoTimestamps | NotRequested | NotReady | Expired | Nanoseconds(f64)
+
+fn no_timestamps(id: u64, marks: u64) -> Timestamps {
+    Timestamps(frame_id: id, requested: marks, available: 0, ticks: [0; 64])
+}
+
+fn unpack_queries(id: u64, marks: u64, data: Bytes) -> Timestamps {
+    let mut times = no_timestamps(id, marks)
+    for i in 0u32 .. 64u32 {
+        let bit = 1u64 << int.widen(i)
+        let slot: u64 = int.widen(i)
+        if marks & bit != 0 && u64_at(data, 16 * slot + 8) != 0 {
+            times.available |= bit
+            times.ticks[slot] = u64_at(data, 16 * slot)
+        }
+    }
+    times
+}
+
+fn read_queries(os: Service, c: Context, slot: u64) -> Result[Timestamps, Failure] waits {
+    let f = c.frames[slot]
+    if c.queries == 0 || f.marks == 0 {
+        return Ok(no_timestamps(f.submitted, f.marks))
+    }
+    let mut data = block(1024)
+    let rc = call(
+        os,
+        "vkGetQueryPoolResults",
+        [c.device, c.queries, slot * 64, 64, 1024, 0, 16, 5],
+        32,
+        mut data,
+    )?
+    if rc != 1 {
+        check("vkGetQueryPoolResults", rc)?
+    }
+    Ok(unpack_queries(f.submitted, f.marks, data.data))
+}
+
+pub fn duration(a: Adapter, sample: Timestamps, frame_id: u64, first: u32, last: u32) -> Duration {
+    if !supports_timestamps(a) {
+        return NoTimestamps
+    }
+    if frame_id == 0 || sample.frame_id != frame_id {
+        return Expired
+    }
+    if first >= 64 || last >= 64 {
+        return NotRequested
+    }
+    let pair = (1u64 << int.widen(first)) | (1u64 << int.widen(last))
+    if sample.requested & pair != pair {
+        return NotRequested
+    }
+    if sample.available & pair != pair {
+        return NotReady
+    }
+    let mask = 0xffffffffffffffffu64 >> int.widen(64u32 - a.timestamp_valid_bits)
+    let diff = int.wrapping_sub(sample.ticks[int.widen(last)], sample.ticks[int.widen(first)])
+        & mask
+    let ticks: f64 = float.from_int(diff)
+    Nanoseconds(ticks * float.widen(a.timestamp_period_ns))
+}
+
+/// Never waits for a GPU fence. A just-submitted reset may still be queued
+/// behind old available results, so check the owning fence before reading.
+pub fn gpu_time(
+    os: Service,
+    c: Context,
+    frame_id: u64,
+    first: u32,
+    last: u32,
+) -> Result[Duration, Failure] waits {
+    if !supports_timestamps(c.adapter) {
+        return Ok(NoTimestamps)
+    }
+    if frame_id == 0 {
+        return Ok(Expired)
+    }
+    if frame_id > c.serial {
+        return Ok(NotReady)
+    }
+    let slot = (frame_id - 1) % 2
+    let f = c.frames[slot]
+    if f.submitted != frame_id {
+        return Ok(duration(c.adapter, f.retired, frame_id, first, last))
+    }
+    let mut p = block(0)
+    let status = call(os, "vkGetFenceStatus", [c.device, f.fence], 0, mut p)?
+    if status == 1 {
+        return Ok(NotReady)
+    }
+    check("vkGetFenceStatus", status)?
+    Ok(duration(c.adapter, read_queries(os, c, slot)?, frame_id, first, last))
+}

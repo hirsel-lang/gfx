@@ -1,0 +1,479 @@
+type Buffer {
+    handle: u64,
+    memory: u64,
+    mapped: u64,
+    size: u64,
+    usage: u32
+}
+
+type Texture {
+    image: u64,
+    view: u64,
+    memory: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+    usage: u32,
+    samples: u32,
+    layout: u32
+}
+
+fn empty_buffer() -> Buffer {
+    Buffer(handle: 0, memory: 0, mapped: 0, size: 0, usage: 0)
+}
+
+fn empty_texture() -> Texture {
+    Texture(
+        image: 0,
+        view: 0,
+        memory: 0,
+        width: 0,
+        height: 0,
+        format: 0,
+        usage: 0,
+        samples: 1,
+        layout: 0,
+    )
+}
+
+fn vk_format(id: u32) -> Result[u32, Failure] {
+    let formats: List[u32] = [0, 37, 43, 44, 50, 100, 126, 9, 97]
+    if id > 8 {
+        return Error(Invalid)
+    }
+    Ok(formats[int.widen(id)])
+}
+
+fn texel_size(format: u32) -> u64 {
+    if format == 9 {
+        1
+    } else if format == 97 {
+        8
+    } else {
+        4
+    }
+}
+
+fn memory_type(
+    properties: Bytes,
+    mask: u32,
+    required: u32,
+    preferred: u32,
+) -> Result[u32, Failure] {
+    let mut fallback: u32 = 32
+    for i in 0u32 .. u32_at(properties, 0) {
+        let flags = u32_at(properties, 4 + 8 * int.widen(i))
+        if mask & (1u32 << i) != 0 && flags & required == required {
+            if flags & preferred == preferred {
+                return Ok(i)
+            }
+            fallback = i
+        }
+    }
+    if fallback == 32 {
+        Error(Unsupported)
+    } else {
+        Ok(fallback)
+    }
+}
+
+fn allocate(
+    os: Service,
+    c: Context,
+    handle: u64,
+    image: bool,
+    cached: bool,
+) -> Result[u64, Failure] waits {
+    let mut req = block(24)
+    let query = if image {
+        "vkGetImageMemoryRequirements"
+    } else {
+        "vkGetBufferMemoryRequirements"
+    }
+    issue(os, query, [c.device, handle, 0], 4, mut req)?
+    let kind = memory_type(
+        c.memory,
+        u32_at(req.data, 16),
+        if image {
+            1
+        } else {
+            6
+        },
+        if cached {
+            8
+        } else {
+            1
+        },
+    )?
+    let mut info = block(32)
+    word(mut info, 0, 5)
+    wide(mut info, 16, u64_at(req.data, 0))
+    word(mut info, 24, kind)
+    let mem = create_handle(os, "vkAllocateMemory", c.device, mut info)?
+    let bind = if image {
+        "vkBindImageMemory"
+    } else {
+        "vkBindBufferMemory"
+    }
+    match simple(os, bind, [c.device, handle, mem, 0]) {
+        Ok(()) => Ok(mem),
+        Error(e) => {
+            dispose(os, "vkFreeMemory", c.device, mem)
+            Error(e)
+        },
+    }
+}
+
+fn free_buffer(os: Service, dev: u64, b: Buffer) waits {
+    if b.mapped != 0 {
+        let _ = simple(os, "vkUnmapMemory", [dev, b.memory])
+    }
+    dispose(os, "vkDestroyBuffer", dev, b.handle)
+    dispose(os, "vkFreeMemory", dev, b.memory)
+}
+
+fn free_texture(os: Service, dev: u64, t: Texture) waits {
+    dispose(os, "vkDestroyImageView", dev, t.view)
+    dispose(os, "vkDestroyImage", dev, t.image)
+    dispose(os, "vkFreeMemory", dev, t.memory)
+}
+
+fn init_buffer(os: Service, c: Context, mut b: Buffer, slot: u32) -> Result[(), Failure] waits {
+    let mut info = block(56)
+    word(mut info, 0, 12)
+    wide(mut info, 24, b.size)
+    let mut flags: u32 = 35
+    if b.usage & 2 != 0 {
+        flags |= 64
+    }
+    if b.usage & 4 != 0 {
+        flags |= 256
+    }
+    if b.usage & 32 != 0 {
+        flags |= 16
+    }
+    word(mut info, 32, flags)
+    b.handle = create_handle(os, "vkCreateBuffer", c.device, mut info)?
+    b.memory = allocate(os, c, b.handle, false, b.usage & 64 != 0)?
+    let mut mapped = block(8)
+    issue(os, "vkMapMemory", [c.device, b.memory, 0, b.size, 0, 0], 32, mut mapped)?
+    b.mapped = u64_at(mapped.data, 0)
+    if slot != 0 {
+        descriptor(os, c, 0, slot, b.handle, b.size)?
+    }
+    Ok(())
+}
+
+fn new_buffer(
+    os: Service,
+    c: Context,
+    size: u64,
+    usage: u32,
+    slot: u32,
+) -> Result[Buffer, Failure] waits {
+    if size == 0 || slot >= 4096 {
+        return Error(Invalid)
+    }
+    let mut b = empty_buffer()
+    b.size = size
+    b.usage = usage
+    match init_buffer(os, c, mut b, slot) {
+        Ok(()) => Ok(b),
+        Error(e) => {
+            free_buffer(os, c.device, b)
+            Error(e)
+        },
+    }
+}
+
+pub fn create_buffer(
+    os: Service,
+    mut c: Context,
+    size: u64,
+    usage: u32,
+) -> Result[u32, Failure] waits {
+    let mut slot = 1u64
+    while slot < list.len(c.buffers) && c.buffers[slot].handle != 0 {
+        slot += 1
+    }
+    let id: u32 = int.narrow(slot)
+    let b = new_buffer(os, c, size, usage, id)?
+    if slot == list.len(c.buffers) {
+        list.push(mut c.buffers, b)
+    } else {
+        c.buffers[slot] = b
+    }
+    Ok(id)
+}
+
+fn buffer(c: Context, id: u64, usage: u32, offset: u64, size: u64) -> Result[Buffer, Failure] {
+    if id >= list.len(c.buffers) {
+        return Error(Invalid)
+    }
+    let b = c.buffers[id]
+    if b.handle == 0 || b.usage & usage != usage || offset > b.size || size > b.size - offset {
+        return Error(Invalid)
+    }
+    Ok(b)
+}
+
+fn synchronize(os: Service, mut c: Context) -> Result[(), Failure] waits {
+    if !c.synced {
+        wait_idle(os, c)?
+        c.synced = true
+    }
+    Ok(())
+}
+
+pub fn destroy_buffer(os: Service, mut c: Context, id: u32) -> Result[(), Failure] waits {
+    if c.phase == 2 {
+        return Error(Invalid)
+    }
+    let b = buffer(c, int.widen(id), 0, 0, 0)?
+    synchronize(os, mut c)?
+    free_buffer(os, c.device, b)
+    c.buffers[int.widen(id)] = empty_buffer()
+    Ok(())
+}
+
+fn write_mapped(os: Service, address: u64, src: Bytes) -> Result[(), Failure] waits {
+    if !list.is_empty(src) {
+        let mut p = Packet(data: clone(src), pointers: [])
+        let _ = call(os, "memcpy", [address, 0, list.len(src)], 2, mut p)?
+    }
+    Ok(())
+}
+
+pub fn upload_u8(
+    os: Service,
+    mut c: Context,
+    id: u32,
+    offset: u64,
+    src: Bytes,
+) -> Result[(), Failure] waits {
+    let b = buffer(c, int.widen(id), 0, offset, list.len(src))?
+    synchronize(os, mut c)?
+    write_mapped(os, b.mapped + offset, src)
+}
+
+pub fn upload_u32(
+    os: Service,
+    mut c: Context,
+    id: u32,
+    offset: u64,
+    src: List[u32],
+) -> Result[(), Failure] waits {
+    let mut data: Bytes = list.with_capacity(4 * list.len(src))
+    for value in src {
+        list.put_word_le(mut data, value)
+    }
+    upload_u8(os, mut c, id, offset, data)
+}
+
+pub fn upload_f32(
+    os: Service,
+    mut c: Context,
+    id: u32,
+    offset: u64,
+    src: List[f32],
+) -> Result[(), Failure] waits {
+    let mut data: Bytes = list.with_capacity(4 * list.len(src))
+    for value in src {
+        list.put_word_le(mut data, float.to_bits32(value))
+    }
+    upload_u8(os, mut c, id, offset, data)
+}
+
+pub fn download_u8(
+    os: Service,
+    mut c: Context,
+    id: u32,
+    offset: u64,
+    mut dst: Bytes,
+) -> Result[(), Failure] waits {
+    let b = buffer(c, int.widen(id), 0, offset, list.len(dst))?
+    synchronize(os, mut c)?
+    if !list.is_empty(dst) {
+        let mut p = block(list.len(dst))
+        let _ = call(os, "memcpy", [0, b.mapped + offset, list.len(dst)], 1, mut p)?
+        list.copy_from_slice(mut dst, 0, p.data)
+    }
+    Ok(())
+}
+
+fn aspect(t: Texture) -> u32 {
+    if t.format == 126 {
+        2
+    } else {
+        1
+    }
+}
+
+fn image_view(os: Service, dev: u64, t: Texture) -> Result[u64, Failure] waits {
+    let mut p = block(80)
+    word(mut p, 0, 15)
+    wide(mut p, 24, t.image)
+    words(mut p, 32, [1, t.format])
+    words(mut p, 56, [aspect(t), 0, 1, 0, 1])
+    create_handle(os, "vkCreateImageView", dev, mut p)
+}
+
+fn texture_info(t: Texture) -> Packet {
+    let mut p = block(88)
+    word(mut p, 0, 14)
+    words(mut p, 20, [1, t.format, t.width, t.height, 1, 1, 1, t.samples])
+    let mut usage: u32 = 0
+    if t.usage & 1 != 0 {
+        usage |= 6
+    }
+    if t.usage & 2 != 0 {
+        usage |= 8
+    }
+    if t.usage & 4 != 0 {
+        usage |= 16
+    }
+    if t.usage & 8 != 0 {
+        usage |= 32
+    }
+    if t.usage & 32 != 0 {
+        usage |= 1
+    }
+    word(mut p, 56, usage)
+    p
+}
+
+fn init_texture(os: Service, c: Context, mut t: Texture, id: u32) -> Result[(), Failure] waits {
+    let mut info = texture_info(t)
+    t.image = create_handle(os, "vkCreateImage", c.device, mut info)?
+    t.memory = allocate(os, c, t.image, true, false)?
+    t.view = image_view(os, c.device, t)?
+    if t.usage & 1 != 0 {
+        descriptor(os, c, 1, id, t.view, 0)?
+    }
+    Ok(())
+}
+
+pub fn create_texture(os: Service, mut c: Context, desc: Bytes) -> Result[u32, Failure] waits {
+    if list.len(desc) != 28 {
+        return Error(Invalid)
+    }
+    if u32_at(desc, 8) != 1 || u32_at(desc, 12) != 1 {
+        return Error(Unsupported)
+    }
+    let mut t = empty_texture()
+    t.width = u32_at(desc, 0)
+    t.height = u32_at(desc, 4)
+    t.format = vk_format(u32_at(desc, 16))?
+    t.usage = u32_at(desc, 20)
+    t.samples = u32_at(desc, 24)
+    if t.width == 0
+        || t.height == 0
+        || t.format == 0
+        || (t.samples != 1 && t.samples != 4)
+        || t.usage & 47 == 0
+        || (t.format == 126) != (t.usage & 8 != 0) {
+        return Error(Invalid)
+    }
+    let mut slot = 1u64
+    while slot < list.len(c.textures) && c.textures[slot].image != 0 {
+        slot += 1
+    }
+    if slot >= 4096 {
+        return Error(Unsupported)
+    }
+    let id: u32 = int.narrow(slot)
+    match init_texture(os, c, mut t, id) {
+        Ok(()) => {
+            if slot == list.len(c.textures) {
+                list.push(mut c.textures, t)
+            } else {
+                c.textures[slot] = t
+            }
+            Ok(id)
+        },
+        Error(e) => {
+            free_texture(os, c.device, t)
+            Error(e)
+        },
+    }
+}
+
+pub fn destroy_texture(os: Service, mut c: Context, id: u32) -> Result[(), Failure] waits {
+    let slot: u64 = int.widen(id)
+    if c.phase == 2 || slot >= list.len(c.textures) || c.textures[slot].image == 0 {
+        return Error(Invalid)
+    }
+    synchronize(os, mut c)?
+    free_texture(os, c.device, c.textures[slot])
+    c.textures[slot] = empty_texture()
+    Ok(())
+}
+
+fn image_region(offset: u64, width: u32, height: u32) -> Packet {
+    let mut p = block(56)
+    wide(mut p, 0, offset)
+    words(mut p, 16, [1, 0, 0, 1])
+    words(mut p, 44, [width, height, 1])
+    p
+}
+
+fn stage_texture(
+    os: Service,
+    c: Context,
+    cmd: u64,
+    t: Texture,
+    staging: Buffer,
+    src: Bytes,
+) -> Result[(), Failure] waits {
+    write_mapped(os, staging.mapped, src)?
+    begin_command(os, cmd)?
+    image_barrier(os, cmd, t, 7)?
+    let mut copy_info = image_region(0, t.width, t.height)
+    issue(os, "vkCmdCopyBufferToImage", [cmd, staging.handle, t.image, 7, 1, 0], 32, mut copy_info)?
+    let mut dst = t
+    dst.layout = 7
+    image_barrier(os, cmd, dst, 5)?
+    simple(os, "vkEndCommandBuffer", [cmd])?
+    let mut submit = submit_info(cmd, 0, 0)
+    issue(os, "vkQueueSubmit", [c.queue, 1, 0, 0], 4, mut submit)?
+    wait_idle(os, c)
+}
+
+pub fn upload_texture_u8(
+    os: Service,
+    mut c: Context,
+    id: u32,
+    mip: u32,
+    layer: u32,
+    src: Bytes,
+) -> Result[(), Failure] waits {
+    let slot: u64 = int.widen(id)
+    if c.phase == 2 || slot >= list.len(c.textures) || mip != 0 || layer != 0 {
+        return Error(Invalid)
+    }
+    let t = c.textures[slot]
+    let width: u64 = int.widen(t.width)
+    let height: u64 = int.widen(t.height)
+    if t.image == 0
+        || t.usage & 1 == 0
+        || t.samples != 1
+        || aspect(t) != 1
+        || list.len(src) != width * height * texel_size(t.format) {
+        return Error(Invalid)
+    }
+    let staging = new_buffer(os, c, list.len(src), 0, 0)?
+    let result = match alloc_command(os, c) {
+        Error(e) => Error(e),
+        Ok(cmd) => {
+            let r = stage_texture(os, c, cmd, t, staging, src)
+            let mut handle = block(8)
+            wide(mut handle, 0, cmd)
+            let _ = issue(os, "vkFreeCommandBuffers", [c.device, c.pool, 1, 0], 8, mut handle)
+            r
+        },
+    }
+    free_buffer(os, c.device, staging)
+    result?
+    c.textures[slot].layout = 5
+    Ok(())
+}

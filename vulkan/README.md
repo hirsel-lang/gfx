@@ -1,0 +1,144 @@
+# Vulkan for Linux
+
+Use the `vulkan/` package root of `hirsel-lang/gfx`. Its identifier is
+`hirsel.ai/gfx/vulkan@0` and its module is `vulkan`. It only depends on
+`std@1`. The top-level gfx package is separate and still uses its existing
+native archive. No application switches backend by pinning this commit alone.
+
+## First use
+
+The rolling toolchain needs a Linux service binding to construct
+`vulkan.Service` and, for windows, `vulkan.Wayland`. No binding is included.
+Start with `vulkan.probe(os)`. It creates an offscreen Vulkan device, clears
+a 13 by 7 RGBA8 target, submits a copy, checks every pixel for opaque magenta,
+and returns adapter information and the elapsed GPU time between marks 0
+and 63. It requires a working Vulkan driver and no shaders or compositor.
+
+For a window, call `open_window(os, wl, width, height, title)` and
+`create_windowed(os, window)`. Keep both objects on the service thread.
+Use `create(os, width, height, 0, 0)` for offscreen use. Resource creation
+returns the u32 ids encoded directly into the gfx stream. Texture and
+graphics pipeline descriptors take the existing little-endian bytes from
+`encode_texture_desc` and `encode_graphics_pipeline_desc`. Shader inputs are
+SPIR-V. Bindless set zero has 4096 storage buffers, 4096 sampled images and
+32 samplers, with linear and nearest at indices 0 and 1. Push constants
+cover 128 bytes.
+
+1. Call `pump` and drain `poll_input` and `poll_pointer_samples`. Input
+   records are 16 bytes, pointer samples are 48 bytes and raw deltas use
+   16.16 fixed point. Pass resize events to `resize` between frames.
+2. Call `frame_begin(os, mut ctx, nonblocking)`. A successful frame id
+   starts at 1. Select resources with `(id - 1) % 2`. Retry Busy later
+   and handle Recreate with `resize` using the current window size and
+   preferred mode (0 low latency, 1 immediate, 2 FIFO).
+3. Upload the frame resources, call `frame_encode` with the gfx stream,
+   then `frame_latch_and_submit(os, mut ctx, camera_id, offset, floats)`.
+   An empty float list skips the latch. A rejected encode can be retried
+   on the acquired frame. Treat submit failure as terminal for the context.
+4. Insert gfx timestamp packets (opcode 16, size 8, u32 slot) on each side
+   of a pass. Each slot from 0 through 63 may be written once per frame.
+   `gpu_time(os, ctx, id, first, last)` checks the owning fence without
+   waiting. The fence prevents reading old available values before a queued
+   reset executes. The backend reads availability and 64-bit results with
+   flags 5 before reusing a slot. The retired snapshot lasts through the
+   next submission in that slot. Nanoseconds includes genuine zero durations.
+   NotReady, NotRequested, Expired and NoTimestamps are distinct outcomes.
+   Durations assume the interval is shorter than one counter wrap.
+5. Read `adapter(ctx)` for backend id 2, Vulkan device type (1 integrated,
+   2 discrete, 4 CPU), name, vendor and device ids, timestamp valid bits
+   from the selected queue family, and timestamp period in ns per tick.
+   `present_counts` returns queued and rejected presents. Destroy resources
+   between frames or let `destroy(os, take ctx)` release all resources.
+   Call `close_window(os, take window)` last.
+
+## Required OS service ABI
+
+Linux little-endian LP64, synchronous calls. Implement the function in
+`Service.invoke` with the named OS symbol's real signature. The argument
+list holds up to eight words. A set bit i in the mask changes argument i
+from an offset to a pointer into the same mutable 8-byte-aligned packet.
+Relocate each nested pointer field listed in `Packet.pointers` the same
+way, using byte offsets from the beginning of `Packet.data`. Offset zero
+points at the first byte. Unmarked zero is null. Keep the allocation
+stable for the call, copy output fields back and restore the offsets.
+All handles are opaque 64-bit values. Use the low 32 bits for 32-bit
+arguments. The last three arguments to vkCmdSetDepthBias are f32 bit
+patterns passed in floating-point registers. Return zero for void, the
+zero-extended low 32 bits for a 32-bit result (including VkResult), or
+the full pointer word. Report missing symbols as Unavailable. The binding
+must support copying bytes to and from mapped Vulkan memory.
+
+**libvulkan.so.1**
+
+```text
+vkAcquireNextImageKHR vkAllocateCommandBuffers vkAllocateDescriptorSets vkAllocateMemory
+vkBeginCommandBuffer vkBindBufferMemory vkBindImageMemory vkCmdBeginRendering
+vkCmdBindDescriptorSets vkCmdBindIndexBuffer vkCmdBindPipeline vkCmdCopyBuffer
+vkCmdCopyBufferToImage vkCmdCopyImageToBuffer vkCmdDispatch vkCmdDispatchIndirect
+vkCmdDrawIndexed vkCmdDrawIndexedIndirect vkCmdDrawIndexedIndirectCount vkCmdEndRendering
+vkCmdFillBuffer vkCmdPipelineBarrier2 vkCmdPushConstants vkCmdResetQueryPool
+vkCmdSetCullMode vkCmdSetDepthBias vkCmdSetFrontFace vkCmdSetScissor vkCmdSetViewport
+vkCmdWriteTimestamp2 vkCreateBuffer vkCreateCommandPool vkCreateComputePipelines
+vkCreateDescriptorPool vkCreateDescriptorSetLayout vkCreateDevice vkCreateFence
+vkCreateGraphicsPipelines vkCreateImage vkCreateImageView vkCreateInstance
+vkCreatePipelineLayout vkCreateQueryPool vkCreateSampler vkCreateSemaphore
+vkCreateShaderModule vkCreateSwapchainKHR vkCreateWaylandSurfaceKHR vkDestroyBuffer
+vkDestroyCommandPool vkDestroyDescriptorPool vkDestroyDescriptorSetLayout vkDestroyDevice
+vkDestroyFence vkDestroyImage vkDestroyImageView vkDestroyInstance vkDestroyPipeline
+vkDestroyPipelineLayout vkDestroyQueryPool vkDestroySampler vkDestroySemaphore
+vkDestroyShaderModule vkDestroySurfaceKHR vkDestroySwapchainKHR vkDeviceWaitIdle
+vkEndCommandBuffer vkEnumeratePhysicalDevices vkFreeCommandBuffers vkFreeMemory
+vkGetBufferMemoryRequirements vkGetDeviceQueue vkGetFenceStatus vkGetImageMemoryRequirements
+vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceProperties
+vkGetPhysicalDeviceQueueFamilyProperties vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+vkGetPhysicalDeviceSurfaceFormatsKHR vkGetPhysicalDeviceSurfacePresentModesKHR
+vkGetPhysicalDeviceSurfaceSupportKHR vkGetQueryPoolResults vkGetSwapchainImagesKHR
+vkMapMemory vkQueuePresentKHR vkQueueSubmit vkResetCommandBuffer vkResetFences vkUnmapMemory
+vkUpdateDescriptorSets vkWaitForFences
+```
+
+**libc.so.6**
+
+```text
+close free malloc memcpy mmap munmap poll
+```
+
+**libwayland-client.so.0 and libxkbcommon.so.0**
+
+```text
+wl_display_cancel_read wl_display_connect wl_display_disconnect wl_display_dispatch
+wl_display_dispatch_pending wl_display_flush wl_display_get_fd wl_display_prepare_read
+wl_display_read_events wl_display_roundtrip wl_proxy_add_dispatcher wl_proxy_destroy
+wl_proxy_marshal_array_flags xkb_context_new xkb_context_unref xkb_keymap_new_from_buffer
+xkb_keymap_unref xkb_state_key_get_utf32 xkb_state_new xkb_state_unref xkb_state_update_mask
+```
+
+`Wayland.symbol` resolves the data addresses of wl_registry_interface,
+wl_compositor_interface, wl_surface_interface, wl_seat_interface,
+wl_keyboard_interface and wl_pointer_interface. The package builds and
+retains its own xdg-shell, relative-pointer and pointer-constraints tables.
+The service supplies a wl_dispatcher_func_t trampoline and a queue token.
+The trampoline receives implementation (the queue token), target, opcode,
+wl_message and wl_argument array. Copy the target, opcode and arguments
+according to the signature before returning 0. Supply the registry global
+interface string as Event.text, low 32 bits for scalars, handles for objects
+and a monotonic receive timestamp in ns. Preserve argument positions for
+strings and arrays. Transfer keymap fd ownership to the queue. The consumer
+maps it, constructs the xkb state and closes it. `Wayland.next(queue)`
+drains events in order and returns None immediately when empty. Release
+undrained fds when disposing of the queue.
+
+## Scope of verification
+
+The focused law `hirsel.ai/gfx/vulkan@0/vulkan/native_frame` checks
+independent layout offsets and wire bytes, malformed streams, lowering to
+an observed indexed draw, rollback, event packing, clock wrap, present
+accounting and delayed timestamp availability across slot reuse. It does
+not exercise a driver. A real device result requires the service binding.
+
+The backend currently uses coherent host-visible buffers even for
+device-only requests, conservative idle waits for shared uploads, one mip
+and layer per texture and one sample or 4x MSAA. The window path uses
+version-one proxies at unit scale. Display enumeration, fractional scale,
+clipboard, restoring a visible cursor after capture, pipeline cache,
+validation callbacks and presentation pacing are still outside this package.

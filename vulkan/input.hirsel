@@ -1,0 +1,293 @@
+type Ring {
+    data: Bytes,
+    head: u64,
+    count: u64,
+    capacity: u64,
+    stride: u64,
+    dropped: u64
+}
+
+fn ring(capacity: u64, stride: u64) -> Ring {
+    let mut data: Bytes = list.new()
+    list.fill(mut data, capacity * stride, 0)
+    Ring(data: take data, head: 0, count: 0, capacity: capacity, stride: stride, dropped: 0)
+}
+
+fn reserve_record(mut r: Ring) -> u64 {
+    if r.count == r.capacity {
+        r.head = (r.head + 1) % r.capacity
+        r.count -= 1
+        r.dropped = int.saturating_add(r.dropped, 1)
+    }
+    let at = ((r.head + r.count) % r.capacity) * r.stride
+    r.count += 1
+    at
+}
+
+fn drain_ring(mut r: Ring, mut dst: Bytes) -> u64 {
+    let mut count = 0u64
+    while r.count != 0 && count < list.len(dst) / r.stride {
+        let start = r.head * r.stride
+        list.copy_from_slice(mut dst, count * r.stride, list.slice(r.data, start, start + r.stride))
+        r.head = (r.head + 1) % r.capacity
+        r.count -= 1
+        count += 1
+    }
+    count
+}
+
+type Input {
+    events: Ring,
+    samples: Ring,
+    focused: bool,
+    captured: bool,
+    enter_serial: u64,
+    buttons: u64,
+    last_ns: u64,
+    dx: i64,
+    dy: i64,
+    wheel_x: i64,
+    wheel_y: i64,
+    epoch: u64,
+    button_ms: u64
+}
+
+fn empty_input() -> Input {
+    Input(
+        events: ring(511, 16),
+        samples: ring(512, 48),
+        focused: false,
+        captured: false,
+        enter_serial: 0,
+        buttons: 0,
+        last_ns: 0,
+        dx: 0,
+        dy: 0,
+        wheel_x: 0,
+        wheel_y: 0,
+        epoch: 0,
+        button_ms: 0,
+    )
+}
+
+fn push_event(mut input: Input, kind: u16, code: u32, value: u32, time: u32) {
+    let at = reserve_record(mut input.events)
+    list.set_word_le(mut input.events.data, at, kind)
+    list.set_word_le(mut input.events.data, at + 4, code)
+    list.set_word_le(mut input.events.data, at + 8, value)
+    list.set_word_le(mut input.events.data, at + 12, time)
+}
+
+fn pointer_flags(input: Input) -> u32 {
+    if !input.focused {
+        0
+    } else if input.captured {
+        3
+    } else {
+        1
+    }
+}
+
+fn sample(
+    mut input: Input,
+    kind: u32,
+    flags: u32,
+    code: u32,
+    value: u32,
+    ns: u64,
+    dx: i64,
+    dy: i64,
+) {
+    let state = pointer_flags(input)
+    if state == 0 && kind != 3 {
+        return
+    }
+    let at = reserve_record(mut input.samples)
+    list.set_word_le(mut input.samples.data, at, kind)
+    list.set_word_le(mut input.samples.data, at + 4, flags | state)
+    list.set_word_le(mut input.samples.data, at + 8, code)
+    list.set_word_le(mut input.samples.data, at + 12, value)
+    list.set_word_le(mut input.samples.data, at + 16, input.epoch)
+    list.set_word_le(mut input.samples.data, at + 24, ns)
+    list.set_word_le(mut input.samples.data, at + 32, dx)
+    list.set_word_le(mut input.samples.data, at + 40, dy)
+}
+
+fn boundary(mut input: Input, focused: bool, captured: bool) {
+    let prior = pointer_flags(input)
+    input.focused = focused
+    input.captured = captured
+    if pointer_flags(input) != prior {
+        input.epoch += 1
+        sample(mut input, 3, 0, 0, 0, 0, 0, 0)
+    }
+}
+
+fn unroll(previous: u64, ms: u64) -> u64 {
+    let near = (previous & 0xffffffff00000000) | ms
+    if near + 0x80000000 < previous {
+        return near + 0x100000000
+    }
+    if near > previous + 0x80000000 && near >= 0x100000000 {
+        return near - 0x100000000
+    }
+    near
+}
+
+fn fixed(v: u64) -> i64 {
+    let signed: i32 = int.truncate(v)
+    int.widen(signed)
+}
+
+fn relative_motion(mut input: Input, e: Event) {
+    let dx = fixed(e.args[4]) * 256
+    let dy = fixed(e.args[5]) * 256
+    input.dx = int.saturating_add(input.dx, dx)
+    input.dy = int.saturating_add(input.dy, dy)
+    input.last_ns = e.now_ns
+    let micros = (e.args[0] << 32) | e.args[1]
+    sample(mut input, 1, 12, 0, 0, int.wrapping_mul(micros, 1000), dx, dy)
+}
+
+fn pointer_event(mut input: Input, e: Event) {
+    let a: View[List[u64]] = e.args
+    let captured = input.captured
+    match e.opcode {
+        0 => {
+            boundary(mut input, true, captured)
+            input.enter_serial = a[0]
+            push_event(
+                mut input,
+                7,
+                int.truncate(fixed(a[2]) / 256),
+                int.truncate(fixed(a[3]) / 256),
+                int.truncate(e.now_ns / 1000000),
+            )
+        },
+        1 => boundary(mut input, false, captured),
+        2 => push_event(
+            mut input,
+            7,
+            int.truncate(fixed(a[1]) / 256),
+            int.truncate(fixed(a[2]) / 256),
+            int.truncate(a[0]),
+        ),
+        3 => {
+            let code: u32 = int.truncate(a[2])
+            let state: u32 = int.truncate(a[3])
+            if code >= 0x110 && code < 0x118 {
+                let bit = 1u64 << int.widen(code - 0x110)
+                if state == 1 {
+                    input.buttons |= bit
+                } else {
+                    input.buttons &= bit ^ 0xffffffffffffffff
+                }
+            }
+            input.last_ns = e.now_ns
+            input.button_ms = unroll(input.button_ms, a[1])
+            let ns = int.wrapping_mul(input.button_ms, 1000000)
+            push_event(mut input, 6, code, state, int.truncate(a[1]))
+            sample(mut input, 2, 16, code, state, ns, 0, 0)
+        },
+        4 => {
+            let delta = fixed(a[2]) * 256
+            if a[1] == 0 {
+                input.wheel_y = int.saturating_add(input.wheel_y, delta)
+            } else if a[1] == 1 {
+                input.wheel_x = int.saturating_add(input.wheel_x, delta)
+            }
+        },
+        _ => (),
+    }
+}
+
+fn install_keymap(os: Service, mut w: Window, fd: u64, size: u64) -> Result[(), Failure] waits {
+    if size < 2 {
+        return Error(Invalid)
+    }
+    if w.xkb == 0 {
+        w.xkb = nonnull("xkb_context_new", raw(os, "xkb_context_new", [0])?)?
+    }
+    let address = raw(os, "mmap", [0, size, 1, 2, fd, 0])?
+    if address == 0xffffffffffffffff {
+        return Error(Unavailable("mmap"))
+    }
+    let map_result = raw(os, "xkb_keymap_new_from_buffer", [w.xkb, address, size - 1, 1, 0])
+    let _ = raw(os, "munmap", [address, size])
+    let keymap = nonnull("xkb_keymap_new_from_buffer", map_result?)?
+    let state = raw(os, "xkb_state_new", [keymap])
+    let _ = raw(os, "xkb_keymap_unref", [keymap])
+    let fresh = nonnull("xkb_state_new", state?)?
+    if w.state != 0 {
+        let _ = raw(os, "xkb_state_unref", [w.state])
+    }
+    w.state = fresh
+    Ok(())
+}
+
+fn keyboard_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+    let a: View[List[u64]] = e.args
+    if e.opcode == 0 {
+        let result = if a[0] == 1 {
+            install_keymap(os, mut w, a[1], a[2])
+        } else {
+            Ok(())
+        }
+        let _ = raw(os, "close", [a[1]])
+        result?
+    } else if e.opcode == 1 || e.opcode == 2 {
+        push_event(mut w.input, 8, 0, 2 - e.opcode, int.truncate(e.now_ns / 1000000))
+    } else if e.opcode == 3 {
+        let down = a[3] == 1
+        let key: u32 = int.truncate(a[2])
+        let ms: u32 = int.truncate(a[1])
+        push_event(
+            mut w.input,
+            if down {
+                3
+            } else {
+                4
+            },
+            key,
+            int.truncate(a[3]),
+            ms,
+        )
+        if down && w.state != 0 {
+            let cp: u32 = int.truncate(raw(os, "xkb_state_key_get_utf32", [w.state, a[2] + 8])?)
+            if cp >= 32 && cp != 127 {
+                push_event(mut w.input, 5, key, cp, ms)
+            }
+        }
+    } else if e.opcode == 4 && w.state != 0 {
+        let _ = raw(os, "xkb_state_update_mask", [w.state, a[1], a[2], a[3], 0, 0, a[4]])?
+    }
+    Ok(())
+}
+
+pub fn drain_raw_mouse(mut w: Window) -> List[i64] {
+    let result: List[
+        i64,
+    ] = [
+        w.input.dx,
+        w.input.dy,
+        w.input.wheel_x,
+        w.input.wheel_y,
+        int.truncate(w.input.buttons),
+        int.truncate(w.input.last_ns),
+    ]
+    w.input.dx = 0
+    w.input.dy = 0
+    w.input.wheel_x = 0
+    w.input.wheel_y = 0
+    result
+}
+
+pub fn poll_input(mut w: Window, mut dst: Bytes) -> (u64, List[i64]) {
+    let n = drain_ring(mut w.input.events, mut dst)
+    (n, drain_raw_mouse(mut w))
+}
+
+pub fn poll_pointer_samples(mut w: Window, mut dst: Bytes) -> (u64, u64, u64, u32) {
+    let n = drain_ring(mut w.input.samples, mut dst)
+    (n, w.input.samples.dropped, w.input.epoch, pointer_flags(w.input))
+}

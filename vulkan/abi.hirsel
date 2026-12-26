@@ -1,0 +1,124 @@
+//! Linux LP64 calls. Each set bit in the pointer mask identifies an argument
+//! containing a byte offset into data. Each entry in pointers identifies a
+//! nested pointer field holding such an offset. Zero is a valid offset.
+//! The service relocates these for one synchronous call and restores offsets
+//! before returning. All other words are literal, including null handles.
+
+pub type Packet {
+    data: Bytes,
+    pointers: List[u64]
+}
+
+pub type Failure =
+    Unavailable(String)
+    | Native(String, u32)
+    | Invalid
+    | Unsupported
+    | Busy
+    | Recreate
+
+pub type Service {
+    invoke: own fn(String, List[u64], u64, mut Packet) -> Result[u64, Failure] waits
+}
+
+fn block(size: u64) -> Packet {
+    let mut b: Bytes = list.with_capacity_aligned(size, 8)
+    list.fill(mut b, size, 0)
+    Packet(data: take b, pointers: [])
+}
+
+fn word(mut p: Packet, at: u64, value: u32) {
+    list.set_word_le(mut p.data, at, value)
+}
+
+fn wide(mut p: Packet, at: u64, value: u64) {
+    list.set_word_le(mut p.data, at, value)
+}
+
+fn u32_at(b: Bytes, at: u64) -> u32 {
+    list.word_le(b, at)
+}
+
+fn u64_at(b: Bytes, at: u64) -> u64 {
+    list.word_le(b, at)
+}
+
+fn arg(b: Bytes, at: u64) -> u64 {
+    int.widen(u32_at(b, at))
+}
+
+fn words(mut p: Packet, at: u64, values: List[u32]) {
+    for i in 0u64 .. list.len(values) {
+        word(mut p, at + 4 * i, values[i])
+    }
+}
+
+fn ptr(mut p: Packet, at: u64, target: u64) {
+    wide(mut p, at, target)
+    list.push(mut p.pointers, at)
+}
+
+fn cstring(mut p: Packet, at: u64, value: String) {
+    let offset = list.len(p.data)
+    ptr(mut p, at, offset)
+    list.append(mut p.data, string.as_bytes(value))
+    list.push(mut p.data, 0)
+}
+
+fn call(
+    os: Service,
+    name: String,
+    args: List[u64],
+    mask: u64,
+    mut p: Packet,
+) -> Result[u64, Failure] waits {
+    (os.invoke)(name, args, mask, mut p)
+}
+
+fn check(name: String, result: u64) -> Result[(), Failure] {
+    let code: u32 = int.truncate(result)
+    if code == 0 {
+        return Ok(())
+    }
+    if code == 1 || code == 2 {
+        return Error(Busy)
+    }
+    if code == 3294966292 {
+        return Error(Recreate)
+    }
+    Error(Native(clone(name), code))
+}
+
+fn issue(
+    os: Service,
+    name: String,
+    args: List[u64],
+    mask: u64,
+    mut p: Packet,
+) -> Result[(), Failure] waits {
+    check(name, call(os, name, args, mask, mut p)?)
+}
+
+fn simple(os: Service, name: String, args: List[u64]) -> Result[(), Failure] waits {
+    let mut p = block(0)
+    issue(os, name, args, 0, mut p)
+}
+
+fn create_handle(
+    os: Service,
+    name: String,
+    owner: u64,
+    mut p: Packet,
+) -> Result[u64, Failure] waits {
+    let out = (list.len(p.data) + 7) & 0xfffffffffffffff8
+    let extra = out + 8 - list.len(p.data)
+    list.fill(mut p.data, extra, 0)
+    issue(os, name, [owner, 0, 0, out], 10, mut p)?
+    Ok(u64_at(p.data, out))
+}
+
+fn dispose(os: Service, name: String, owner: u64, handle: u64) waits {
+    if handle != 0 {
+        let _ = simple(os, name, [owner, handle, 0])
+    }
+}

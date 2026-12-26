@@ -1,0 +1,245 @@
+type Pipeline {
+    handle: u64,
+    compute: bool,
+    cull: u64,
+    color: u32,
+    depth: u32,
+    samples: u32
+}
+
+fn empty_pipeline() -> Pipeline {
+    Pipeline(handle: 0, compute: false, cull: 0, color: 0, depth: 0, samples: 1)
+}
+
+fn pipeline_slot(mut c: Context, requested: u32) -> Result[u64, Failure] {
+    let mut slot: u64 = int.widen(requested)
+    if slot == 0 {
+        slot = 1
+        while slot < list.len(c.pipelines) && c.pipelines[slot].handle != 0 {
+            slot += 1
+        }
+    }
+    if slot >= 256 {
+        return Error(Invalid)
+    }
+    while list.len(c.pipelines) <= slot {
+        list.push(mut c.pipelines, empty_pipeline())
+    }
+    if c.pipelines[slot].handle != 0 {
+        return Error(Invalid)
+    }
+    Ok(slot)
+}
+
+fn entry(spv: Bytes, model: u32) -> Result[Bytes, Failure] {
+    let n = list.len(spv)
+    if n < 20 || n % 4 != 0 || u32_at(spv, 0) != 0x07230203 {
+        return Error(Invalid)
+    }
+    let mut at = 20u64
+    while at < n {
+        let header = u32_at(spv, at)
+        let count: u64 = int.widen(header >> 16)
+        let end = at + count * 4
+        if count == 0 || end > n {
+            return Error(Invalid)
+        }
+        if header & 65535 == 15 && count >= 4 && u32_at(spv, at + 4) == model {
+            let start = at + 12
+            for i in start .. end {
+                if spv[i] == 0 {
+                    if i == start {
+                        return Error(Invalid)
+                    }
+                    return Ok(clone(list.slice(spv, start, i + 1)))
+                }
+            }
+            return Error(Invalid)
+        }
+        at = end
+    }
+    Error(Invalid)
+}
+
+fn shader(os: Service, c: Context, spv: Bytes) -> Result[u64, Failure] waits {
+    let mut p = block(40)
+    word(mut p, 0, 16)
+    wide(mut p, 24, list.len(spv))
+    ptr(mut p, 32, 40)
+    list.append(mut p.data, spv)
+    create_handle(os, "vkCreateShaderModule", c.device, mut p)
+}
+
+fn stage(mut p: Packet, at: u64, flag: u32, handle: u64, name: Bytes) {
+    word(mut p, at, 18)
+    word(mut p, at + 20, flag)
+    wide(mut p, at + 24, handle)
+    let offset = list.len(p.data)
+    ptr(mut p, at + 32, offset)
+    list.append(mut p.data, name)
+}
+
+fn compile_pipeline(
+    os: Service,
+    c: Context,
+    name: String,
+    mut p: Packet,
+) -> Result[u64, Failure] waits {
+    let out = (list.len(p.data) + 7) & 0xfffffffffffffff8
+    let extra = out + 8 - list.len(p.data)
+    list.fill(mut p.data, extra, 0)
+    issue(os, name, [c.device, 0, 1, 0, 0, out], 40, mut p)?
+    Ok(u64_at(p.data, out))
+}
+
+pub fn create_compute_pipeline(
+    os: Service,
+    mut c: Context,
+    code: Bytes,
+    spec: List[u32],
+    push_bytes: u32,
+) -> Result[u32, Failure] waits {
+    if push_bytes > 128 {
+        return Error(Invalid)
+    }
+    let slot = pipeline_slot(
+        mut c,
+        if list.is_empty(spec) {
+            0
+        } else {
+            spec[0]
+        },
+    )?
+    let name = entry(code, 5)?
+    let handle = shader(os, c, code)?
+    let mut p = block(96)
+    word(mut p, 0, 29)
+    stage(mut p, 24, 32, handle, name)
+    wide(mut p, 72, c.layout)
+    let result = compile_pipeline(os, c, "vkCreateComputePipelines", mut p)
+    dispose(os, "vkDestroyShaderModule", c.device, handle)
+    let mut pipe = empty_pipeline()
+    pipe.compute = true
+    pipe.handle = result?
+    c.pipelines[slot] = pipe
+    Ok(int.narrow(slot))
+}
+
+fn graphics_info(layout: u64, pipe: Pipeline, flags: u32) -> Packet {
+    let mut p = block(792)
+    word(mut p, 0, 28)
+    ptr(mut p, 8, 144)
+    word(mut p, 20, 2)
+    ptr(mut p, 24, 184)
+    wide(mut p, 104, layout)
+    word(mut p, 144, 1000044002)
+    if pipe.color != 0 {
+        word(mut p, 164, 1)
+        ptr(mut p, 168, 732)
+        word(mut p, 732, pipe.color)
+    }
+    word(mut p, 176, pipe.depth)
+    ptr(mut p, 32, 280)
+    word(mut p, 280, 19)
+    ptr(mut p, 40, 328)
+    word(mut p, 328, 20)
+    word(mut p, 348, 3)
+    ptr(mut p, 56, 360)
+    word(mut p, 360, 22)
+    word(mut p, 380, 1)
+    word(mut p, 392, 1)
+    ptr(mut p, 64, 408)
+    word(mut p, 408, 23)
+    word(mut p, 440, int.narrow(pipe.cull))
+    word(mut p, 448, (flags >> 8) & 1)
+    word(mut p, 464, 0x3f800000)
+    ptr(mut p, 72, 472)
+    word(mut p, 472, 24)
+    word(mut p, 492, pipe.samples)
+    word(mut p, 512, (flags >> 3) & 1)
+    ptr(mut p, 80, 520)
+    word(mut p, 520, 25)
+    words(
+        mut p,
+        540,
+        [
+            (flags >> 1) & 1,
+            (flags >> 2) & 1,
+            if flags & 16 != 0 {
+                6
+            } else {
+                3
+            },
+        ],
+    )
+    ptr(mut p, 88, 624)
+    word(mut p, 624, 26)
+    if pipe.color != 0 {
+        word(mut p, 652, 1)
+        ptr(mut p, 656, 680)
+        words(mut p, 680, [flags & 1, 6, 7, 0, 1, 7, 0, 15])
+    }
+    ptr(mut p, 96, 736)
+    word(mut p, 736, 27)
+    word(mut p, 756, 5)
+    ptr(mut p, 760, 768)
+    words(mut p, 768, [0, 1, 1000267000, 1000267001, 3])
+    p
+}
+
+pub fn create_graphics_pipeline(
+    os: Service,
+    mut c: Context,
+    vertex: Bytes,
+    fragment: Bytes,
+    desc: Bytes,
+) -> Result[u32, Failure] waits {
+    if list.len(desc) < 24 || u32_at(desc, 20) > 128 {
+        return Error(Invalid)
+    }
+    let slot = pipeline_slot(mut c, u32_at(desc, 0))?
+    let flags = u32_at(desc, 16)
+    let mut pipe = empty_pipeline()
+    pipe.color = vk_format(u32_at(desc, 4))?
+    pipe.depth = vk_format(u32_at(desc, 8))?
+    pipe.samples = u32_at(desc, 12)
+    if pipe.samples != 1 && pipe.samples != 4 {
+        return Error(Invalid)
+    }
+    pipe.cull = if flags & 32 != 0 {
+        2
+    } else if flags & 64 != 0 {
+        1
+    } else {
+        0
+    }
+    let vs_name = entry(vertex, 0)?
+    let fs_name = entry(fragment, 4)?
+    let vs = shader(os, c, vertex)?
+    let result = match shader(os, c, fragment) {
+        Error(e) => Error(e),
+        Ok(fs) => {
+            let mut p = graphics_info(c.layout, pipe, flags)
+            stage(mut p, 184, 1, vs, vs_name)
+            stage(mut p, 232, 16, fs, fs_name)
+            let r = compile_pipeline(os, c, "vkCreateGraphicsPipelines", mut p)
+            dispose(os, "vkDestroyShaderModule", c.device, fs)
+            r
+        },
+    }
+    dispose(os, "vkDestroyShaderModule", c.device, vs)
+    pipe.handle = result?
+    c.pipelines[slot] = pipe
+    Ok(int.narrow(slot))
+}
+
+pub fn destroy_pipeline(os: Service, mut c: Context, id: u32) -> Result[(), Failure] waits {
+    let slot: u64 = int.widen(id)
+    if c.phase == 2 || slot >= list.len(c.pipelines) || c.pipelines[slot].handle == 0 {
+        return Error(Invalid)
+    }
+    synchronize(os, mut c)?
+    dispose(os, "vkDestroyPipeline", c.device, c.pipelines[slot].handle)
+    c.pipelines[slot] = empty_pipeline()
+    Ok(())
+}
