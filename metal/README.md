@@ -2,17 +2,22 @@
 
 `hirsel.ai/gfx/metal@1` is the standalone Apple Silicon backend. Bind the package
 from Git subdirectory `metal` under the alias `gfx`. It has no package dependencies
-or native archives. This version runs the command decoder and Darwin call
-projection with a virtual transport. The live transport still needs the
-toolchain's `System` provider and generated Darwin calls.
-It cannot open a Mac window or measure a physical GPU yet.
+or native archives. The toolchain's `System` provider binds AppKit, Metal,
+QuartzCore and the Objective-C runtime when the program is linked.
 
 ## Client
+
+Call `gfx.open_service(f)?` with a `Foreign[gfx.MetalService]` on the Initial
+thread and pass the result to `gfx.create`. Declare
+`Foreign("hirsel.ai/gfx/metal@1/metal/MetalService")` in the program's grants and
+launch it with `--grant Foreign=hirsel.ai/gfx/metal@1/metal/MetalService`. On
+other targets `open_service` returns `ERR_UNSUPPORTED`. The context owns the
+service.
 
 For a deterministic client use `gfx.virtual_service(take handler)`. The handler
 receives a checked `gfx.AppleCall`, input bytes, mutable output bytes and one
 initialized mutable result word. It returns an i32 transport status. It must
-never capture a grant, resource or foreign pointer. The context owns the service.
+never capture a grant, resource or foreign pointer.
 For example, inside a function returning `Result[(), gfx.GfxError] waits` with
 a service, shader library, frame command bytes and camera matrix in scope,
 
@@ -95,8 +100,9 @@ the preceding end and the second samples the following start. For render
 passes these are vertex start and fragment end. Compute and blit use encoder
 start and end. A marker inside a pass with work remaining has no stage
 boundary and yields `Unsupported`. Hardware without stage-boundary timestamp
-sampling reports zero valid bits. A counter error, an unsampled slot or invalid
-calibration also yields `Unsupported`.
+sampling, such as Apple's paravirtual device, reports zero valid bits. A
+counter error, an unsampled slot or invalid calibration also yields
+`Unsupported`.
 
 Poll `poll_timestamp(mut ctx, frame_id, slot)` on a later iteration. It checks
 command-buffer status without waiting. `NotReady` and `Expired` distinguish
@@ -116,11 +122,12 @@ at Hirsel revision `8624fade6620`. `projection.hirsel` checks the receiver, tags
 class and selector literals before flattening each scalar to one word. Loan
 operands consume no words. The virtual handler sees this same projection.
 
-The proposed live binding runs on `Initial` with
+The live binding runs on `Initial` with
 `Foreign=hirsel.ai/gfx/metal@1/metal/MetalService`. The top-level gfx grant
-cannot authorize it. One opaque session owns the grant and
+cannot authorize it. One `Session` resource owns the grant and
 `foreign.Ptr[SessionKind]` from `objc.session.open`, with one consuming
-`objc.session.release` after context shutdown. The remaining header is
+`objc.session.release` after context shutdown. The remaining header
+in `platform.hirsel` is
 
 ```hirsel
 pub fn apple_call(

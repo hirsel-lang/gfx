@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx/vulkan",
-    version: "0.1.0",
+    version: "0.2.0",
     min_hirsel: "0.5.0",
     description: Some("Vulkan 1.3 and Wayland backend for Hirsel graphics."),
     charge: ChargeV1,
@@ -18,7 +18,31 @@ pkg_v1.Package(
         ("commands.hirsel", "vulkan"),
         ("wayland.hirsel", "vulkan"),
         ("input.hirsel", "vulkan"),
+        ("platform.hirsel", "platform"),
     ],
+    foreign: Some([
+        (
+            "platform",
+            System(
+                symbols: "hgvk_",
+                thread: Some(Initial),
+                targets: [
+                    SystemTarget(
+                        target: "x86_64-unknown-linux-gnu",
+                        system: ["vulkan", "wayland-client", "xkbcommon"],
+                        bindings: [
+                            ("session_new", "vulkan.session.open"),
+                            ("session_release", "vulkan.session.release"),
+                            ("vk_call", "vulkan.packet"),
+                            ("wl_call", "wayland-client.packet"),
+                            ("key_call", "xkbcommon.packet"),
+                            ("wl_event", "wayland-client.next"),
+                        ],
+                    ),
+                ],
+            ),
+        ),
+    ]),
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
         sources: [("laws.hirsel", "vulkan")],

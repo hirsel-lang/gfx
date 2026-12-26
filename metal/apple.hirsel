@@ -36,7 +36,41 @@ pub type AppleCall {
     words: List[u64]
 }
 
-pub opaque type Gfx = Virtual(own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits)
+pub opaque resource type Session {
+    grant: Foreign[MetalService],
+    handle: foreign.Ptr[SessionKind]
+} drop(s) {
+    match target.os {
+        Macos => platform.session_release(s.grant, s.handle),
+        Linux => (),
+        Ios => (),
+        Freestanding => (),
+    }
+}
+
+pub opaque type Gfx =
+    Virtual(own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits)
+    | Live(Session)
+
+/// Opens the Objective-C session every call of one context goes through. The context owns the
+/// service and releases the session after its last object. Only the initial thread may open it.
+pub fn open_service(grant: Foreign[MetalService]) -> Result[Gfx, GfxError] waits {
+    match target.os {
+        Macos => match platform.session_new(grant) {
+            None => Error(error_for_code(ERR_UNSUPPORTED)),
+            Some(handle) => match Session(grant: grant, handle: handle) {
+                Ok(take session) => Ok(Live(take session)),
+                Error((_, (f, p))) => {
+                    platform.session_release(f, p)
+                    Error(error_for_code(ERR_OOM))
+                },
+            },
+        },
+        Linux => Error(error_for_code(ERR_UNSUPPORTED)),
+        Ios => Error(error_for_code(ERR_UNSUPPORTED)),
+        Freestanding => Error(error_for_code(ERR_UNSUPPORTED)),
+    }
+}
 
 pub fn virtual_service(
     take handler: own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits,
@@ -53,6 +87,21 @@ fn transport(
 ) -> i32 waits {
     match session {
         Virtual(handler) => handler(call, input, mut out, mut result),
+        Live(s) => match target.os {
+            Macos => platform.apple_call(
+                s.grant,
+                s.handle,
+                call.op,
+                call.receiver,
+                call.words,
+                input,
+                mut out,
+                mut result,
+            ),
+            Linux => -1,
+            Ios => -1,
+            Freestanding => -1,
+        },
     }
 }
 

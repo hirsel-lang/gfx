@@ -7,14 +7,30 @@ native archive. No application switches backend by pinning this commit alone.
 
 ## First use
 
-The current package exposes `vulkan.Virtual(invoke, optional_wayland)` for
-laws. The checked operation table follows the `gfx/vulkan@0` catalog in
-`tools/native-toolchain/system-abi.json` at `8624fade6620`. A live service
-still requires the toolchain's System provider and a session adapter.
-The grant marker is `hirsel.ai/gfx/vulkan@0/vulkan/VulkanService`.
-One session must own the GPU, window, event queue and all dependent
-tokens on the Initial thread. Release that session after closing the window.
-The virtual callbacks cannot capture a foreign grant or session resource.
+Open the live service once on the Initial thread. It needs no native archive:
+the toolchain's System provider binds libvulkan, libwayland-client and
+libxkbcommon when the program is linked.
+
+```hirsel
+pub fn main(f: Foreign[vulkan.VulkanService]) -> Result[(), Exit] waits {
+    let Ok(os) = vulkan.open_service(f) else { fail("no Vulkan service") }
+    let Ok((adapter, time)) = vulkan.probe(os) else { fail("no Vulkan 1.3 device") }
+    Ok(())
+}
+```
+
+Declare `Foreign("hirsel.ai/gfx/vulkan@0/vulkan/VulkanService")` in the program's
+grants and launch it with
+`--grant Foreign=hirsel.ai/gfx/vulkan@0/vulkan/VulkanService`. The launcher's
+`foreign:` line lists the system libraries, and an archive would show there.
+The service owns one session for the GPU, window, event queue and all dependent
+tokens. Destroy contexts and close the window before the service drops. On
+other targets `open_service` returns `Unsupported`. Laws inject
+`vulkan.Virtual(invoke, optional_wayland)` instead. Its callbacks cannot
+capture a foreign grant or session resource. The checked operation table
+follows the `gfx/vulkan@0` catalog in
+`tools/native-toolchain/system-abi.json`.
+
 Start with `vulkan.probe(os)`. It creates an offscreen Vulkan device, clears
 a 13 by 7 RGBA8 target, submits a copy, checks every pixel for opaque magenta,
 and returns adapter information and the elapsed GPU time between marks 0

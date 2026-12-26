@@ -8,11 +8,91 @@ pub type Wayland {
     next: own fn(u64, mut List[u64], mut List[u64], mut Bytes) -> i32 waits
 }
 
+pub opaque resource type Session {
+    grant: Foreign[VulkanService],
+    handle: foreign.Ptr[SessionKind]
+} drop(s) {
+    match target.os {
+        Linux => platform.session_release(s.grant, s.handle),
+        Macos => (),
+        Ios => (),
+        Freestanding => (),
+    }
+}
+
 pub type Service =
     Virtual(
         own fn(String, List[u64], u64, mut Packet) -> Result[u64, Failure] waits,
         Option[Wayland],
     )
+    | Live(Session)
+
+pub fn open_service(grant: Foreign[VulkanService]) -> Result[Service, Failure] waits {
+    match target.os {
+        Linux => match platform.session_new(grant) {
+            None => Error(Unavailable("vulkan.session.open")),
+            Some(handle) => match Session(grant: grant, handle: handle) {
+                Ok(take session) => Ok(Live(take session)),
+                Error((_, (f, p))) => {
+                    platform.session_release(f, p)
+                    Error(Unavailable("vulkan.session.open"))
+                },
+            },
+        },
+        Macos => Error(Unsupported),
+        Ios => Error(Unsupported),
+        Freestanding => Error(Unsupported),
+    }
+}
+
+fn live_call(
+    s: Session,
+    code: u32,
+    family: Family,
+    args: List[u64],
+    mask: u64,
+    mut p: Packet,
+    mut result: List[u64],
+) -> i32 waits {
+    match target.os {
+        Linux => match family {
+            Vulkan => platform.vk_call(
+                s.grant,
+                s.handle,
+                code,
+                args,
+                mask,
+                p.pointers,
+                mut p.data,
+                mut result,
+            ),
+            WaylandClient
+                | ProtocolUpload => platform.wl_call(
+                s.grant,
+                s.handle,
+                code,
+                args,
+                mask,
+                p.pointers,
+                mut p.data,
+                mut result,
+            ),
+            Xkb => platform.key_call(
+                s.grant,
+                s.handle,
+                code,
+                args,
+                mask,
+                p.pointers,
+                mut p.data,
+                mut result,
+            ),
+        },
+        Macos => -1,
+        Ios => -1,
+        Freestanding => -1,
+    }
+}
 
 fn dispatch(
     os: Service,
@@ -24,6 +104,11 @@ fn dispatch(
 ) -> Result[u64, Failure] waits {
     match os {
         Virtual(invoke, _) => invoke(name, args, mask, mut p),
+        Live(s) => {
+            let mut result: List[u64] = [0]
+            let status = live_call(s, plan.code, plan.family, args, mask, mut p, mut result)
+            transport(name, status, result)
+        },
     }
 }
 
@@ -37,6 +122,12 @@ fn wayland_token(os: Service, code: u32, name: String) -> Result[u64, Failure] w
             (wl.symbol)(name)
         },
         Virtual(_, None) => Error(Unavailable(clone(name))),
+        Live(s) => {
+            let mut p = block(0)
+            let mut result: List[u64] = [0]
+            let status = live_call(s, code, WaylandClient, [], 0, mut p, mut result)
+            transport(name, status, result)
+        },
     }
 }
 
@@ -50,5 +141,11 @@ fn read_event(
     match os {
         Virtual(_, Some(wl)) => Ok((wl.next)(queue, mut meta, mut args, mut text)),
         Virtual(_, None) => Error(Unavailable("wayland-client.next")),
+        Live(s) => match target.os {
+            Linux => Ok(platform.wl_event(s.grant, s.handle, queue, mut meta, mut args, mut text)),
+            Macos => Error(Unsupported),
+            Ios => Error(Unsupported),
+            Freestanding => Error(Unsupported),
+        },
     }
 }
