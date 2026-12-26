@@ -8,8 +8,10 @@ native archive. No application switches backend by pinning this commit alone.
 ## First use
 
 The current package exposes `vulkan.Virtual(invoke, optional_wayland)` for
-laws. A live service requires the toolchain's System provider and case
-catalog. The grant marker is `hirsel.ai/gfx/vulkan@0/vulkan/VulkanService`.
+laws. The checked operation table follows the `gfx/vulkan@0` catalog in
+`tools/native-toolchain/system-abi.json` at `8624fade6620`. A live service
+still requires the toolchain's System provider and a session adapter.
+The grant marker is `hirsel.ai/gfx/vulkan@0/vulkan/VulkanService`.
 One session must own the GPU, window, event queue and all dependent
 tokens on the Initial thread. Release that session after closing the window.
 The virtual callbacks cannot capture a foreign grant or session resource.
@@ -55,13 +57,41 @@ cover 128 bytes.
    between frames or let `destroy(os, take ctx)` release all resources.
    Call `close_window(os, take window)` last.
 
+## Input timing
+
+Use `poll_input_timed(mut window, mut dst)` and
+`poll_pointer_samples_timed(mut window, mut dst)` to measure
+input-to-submission latency. The return tuples match the untimed drains.
+Both variants consume the same FIFO for each record type, writing only
+whole records. A short buffer leaves the next record queued. Either input
+drain also collects raw mouse motion and wheel deltas.
+
+| Record | Original prefix | Timed stride | LE u64 recv_mono_ns |
+| --- | --- | --- | --- |
+| Input | `INPUT_EVENT_BYTES` (16) | `TIMED_INPUT_EVENT_BYTES` (24) | `INPUT_RECV_MONO_NS_OFFSET` (16) |
+| Pointer | `POINTER_SAMPLE_BYTES` (48) | `TIMED_POINTER_SAMPLE_BYTES` (56) | `POINTER_RECV_MONO_NS_OFFSET` (48) |
+
+The dispatcher records Linux CLOCK_MONOTONIC nanoseconds on receipt.
+Compare that value with submission time from the same clock. A key and
+its derived text share a timestamp. Pointer focus and capture boundaries
+use the triggering event's timestamp. Pass the caller's monotonic time
+to `set_cursor_locked(os, mut window, locked, now_ns)` for a local unlock
+boundary without a dispatcher event. Input time_ms at offset 12 and pointer
+source time at offset 24 retain their previous semantics, including the
+button millisecond wrap and relative-motion microsecond clock.
+
 ## Required OS service ABI
 
 The package checks Linux little-endian LP64 calls in `projection.hirsel`
 and `layout.hirsel` before dispatch. The literal names below describe the
 finite inventory for typed runtime cases. Only the toolchain assigns case
-numbers and resolves the matching Vulkan procedures. The argument
-list holds up to eight words. A set bit i in the mask changes argument i
+numbers and resolves the matching Vulkan procedures. The checked plan
+selects Vulkan cases 1–91, mapped reads (104) and writes (108), Wayland
+operations (201–213), the six interface tokens (214–219), dispatcher (220),
+queue (221) and xkbcommon (301–308). The remaining restricted libc cases
+101–103 and 105–107 and persistent protocol upload (109) use Wayland.
+
+The argument list holds up to eight words. A set bit i in the mask changes argument i
 from an offset to a pointer into the same mutable 8-byte-aligned packet.
 Relocate each nested pointer field listed in `Packet.pointers` the same
 way, using byte offsets from the beginning of `Packet.data`. Offset zero
@@ -143,8 +173,17 @@ strings and arrays. Transfer keymap fd ownership to the queue. The consumer
 maps it, constructs the xkb state and closes it. The event header contains
 five u64 values (proxy, opcode, receive time in ns, argument count, text
 length). Bounded loans supply the argument words and UTF-8 bytes. Status
-1 delivers an event, 0 indicates an empty queue and negative values signal
-failure. Keep the event on a short read and close undrained fds on teardown.
+1 delivers an event and 0 indicates an empty queue. Status −3 retains the
+head and only writes the header. The package supplies all six argument
+slots up front, grows the text loan to the reported length (at most
+65,535 bytes), retries once and requires all five header words to match.
+Status −2 signals invalid data. Status −1 means fatal queue loss and
+propagates as `EventOverflow`. The runtime closes rejected and undrained fds.
+
+A blocked flush returns 0xffffffff. The pump arms POLLOUT alongside POLLIN
+on its zero-timeout poll and retries the flush once on writable readiness.
+Further EAGAIN defers work to the next pump. Writable-only readiness,
+timeouts and failures cancel the prepared read. Only POLLIN allows a read.
 
 ## Scope of verification
 
@@ -153,7 +192,8 @@ independent layout offsets and wire bytes, malformed streams, lowering to
 an observed indexed draw, rollback, event packing, clock wrap, present
 accounting and delayed timestamp availability across slot reuse. It also
 checks malformed calls before dispatch, logical ranges, persistent protocol
-relocation, negative zero in depth bias, event loans and native error words.
+relocation, negative zero in depth bias, native error words, retained FIFO
+heads, timed and untimed drains across overflow and poll call ordering.
 Its virtual probe stops at the 364-byte mapped readback request. Only the
 live probe can verify the returned pixels.
 

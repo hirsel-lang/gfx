@@ -1,3 +1,15 @@
+pub const INPUT_EVENT_BYTES: u64 = 16
+
+pub const POINTER_SAMPLE_BYTES: u64 = 48
+
+pub const TIMED_INPUT_EVENT_BYTES: u64 = 24
+
+pub const TIMED_POINTER_SAMPLE_BYTES: u64 = 56
+
+pub const INPUT_RECV_MONO_NS_OFFSET: u64 = 16
+
+pub const POINTER_RECV_MONO_NS_OFFSET: u64 = 48
+
 type Ring {
     data: Bytes,
     head: u64,
@@ -24,11 +36,11 @@ fn reserve_record(mut r: Ring) -> u64 {
     at
 }
 
-fn drain_ring(mut r: Ring, mut dst: Bytes) -> u64 {
+fn drain_ring(mut r: Ring, mut dst: Bytes, stride: u64) -> u64 {
     let mut count = 0u64
-    while r.count != 0 && count < list.len(dst) / r.stride {
+    while r.count != 0 && count < list.len(dst) / stride {
         let start = r.head * r.stride
-        list.copy_from_slice(mut dst, count * r.stride, list.slice(r.data, start, start + r.stride))
+        list.copy_from_slice(mut dst, count * stride, list.slice(r.data, start, start + stride))
         r.head = (r.head + 1) % r.capacity
         r.count -= 1
         count += 1
@@ -54,8 +66,8 @@ type Input {
 
 fn empty_input() -> Input {
     Input(
-        events: ring(511, 16),
-        samples: ring(512, 48),
+        events: ring(511, TIMED_INPUT_EVENT_BYTES),
+        samples: ring(512, TIMED_POINTER_SAMPLE_BYTES),
         focused: false,
         captured: false,
         enter_serial: 0,
@@ -70,12 +82,13 @@ fn empty_input() -> Input {
     )
 }
 
-fn push_event(mut input: Input, kind: u16, code: u32, value: u32, time: u32) {
+fn push_event(mut input: Input, kind: u16, code: u32, value: u32, time: u32, recv_mono_ns: u64) {
     let at = reserve_record(mut input.events)
     list.set_word_le(mut input.events.data, at, kind)
     list.set_word_le(mut input.events.data, at + 4, code)
     list.set_word_le(mut input.events.data, at + 8, value)
     list.set_word_le(mut input.events.data, at + 12, time)
+    list.set_word_le(mut input.events.data, at + INPUT_RECV_MONO_NS_OFFSET, recv_mono_ns)
 }
 
 fn pointer_flags(input: Input) -> u32 {
@@ -97,6 +110,7 @@ fn sample(
     ns: u64,
     dx: i64,
     dy: i64,
+    recv_mono_ns: u64,
 ) {
     let state = pointer_flags(input)
     if state == 0 && kind != 3 {
@@ -111,15 +125,16 @@ fn sample(
     list.set_word_le(mut input.samples.data, at + 24, ns)
     list.set_word_le(mut input.samples.data, at + 32, dx)
     list.set_word_le(mut input.samples.data, at + 40, dy)
+    list.set_word_le(mut input.samples.data, at + POINTER_RECV_MONO_NS_OFFSET, recv_mono_ns)
 }
 
-fn boundary(mut input: Input, focused: bool, captured: bool) {
+fn boundary(mut input: Input, focused: bool, captured: bool, recv_mono_ns: u64) {
     let prior = pointer_flags(input)
     input.focused = focused
     input.captured = captured
     if pointer_flags(input) != prior {
         input.epoch += 1
-        sample(mut input, 3, 0, 0, 0, 0, 0, 0)
+        sample(mut input, 3, 0, 0, 0, 0, 0, 0, recv_mono_ns)
     }
 }
 
@@ -146,7 +161,7 @@ fn relative_motion(mut input: Input, e: Event) {
     input.dy = int.saturating_add(input.dy, dy)
     input.last_ns = e.now_ns
     let micros = (e.args[0] << 32) | e.args[1]
-    sample(mut input, 1, 12, 0, 0, int.wrapping_mul(micros, 1000), dx, dy)
+    sample(mut input, 1, 12, 0, 0, int.wrapping_mul(micros, 1000), dx, dy, e.now_ns)
 }
 
 fn pointer_event(mut input: Input, e: Event) {
@@ -154,7 +169,7 @@ fn pointer_event(mut input: Input, e: Event) {
     let captured = input.captured
     match e.opcode {
         0 => {
-            boundary(mut input, true, captured)
+            boundary(mut input, true, captured, e.now_ns)
             input.enter_serial = a[0]
             push_event(
                 mut input,
@@ -162,15 +177,17 @@ fn pointer_event(mut input: Input, e: Event) {
                 int.truncate(fixed(a[2]) / 256),
                 int.truncate(fixed(a[3]) / 256),
                 int.truncate(e.now_ns / 1000000),
+                e.now_ns,
             )
         },
-        1 => boundary(mut input, false, captured),
+        1 => boundary(mut input, false, captured, e.now_ns),
         2 => push_event(
             mut input,
             7,
             int.truncate(fixed(a[1]) / 256),
             int.truncate(fixed(a[2]) / 256),
             int.truncate(a[0]),
+            e.now_ns,
         ),
         3 => {
             let code: u32 = int.truncate(a[2])
@@ -186,8 +203,8 @@ fn pointer_event(mut input: Input, e: Event) {
             input.last_ns = e.now_ns
             input.button_ms = unroll(input.button_ms, a[1])
             let ns = int.wrapping_mul(input.button_ms, 1000000)
-            push_event(mut input, 6, code, state, int.truncate(a[1]))
-            sample(mut input, 2, 16, code, state, ns, 0, 0)
+            push_event(mut input, 6, code, state, int.truncate(a[1]), e.now_ns)
+            sample(mut input, 2, 16, code, state, ns, 0, 0, e.now_ns)
         },
         4 => {
             let delta = fixed(a[2]) * 256
@@ -236,7 +253,7 @@ fn keyboard_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] w
         let _ = raw(os, "close", [a[1]])
         result?
     } else if e.opcode == 1 || e.opcode == 2 {
-        push_event(mut w.input, 8, 0, 2 - e.opcode, int.truncate(e.now_ns / 1000000))
+        push_event(mut w.input, 8, 0, 2 - e.opcode, int.truncate(e.now_ns / 1000000), e.now_ns)
     } else if e.opcode == 3 {
         let down = a[3] == 1
         let key: u32 = int.truncate(a[2])
@@ -251,11 +268,12 @@ fn keyboard_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] w
             key,
             int.truncate(a[3]),
             ms,
+            e.now_ns,
         )
         if down && w.state != 0 {
             let cp: u32 = int.truncate(raw(os, "xkb_state_key_get_utf32", [w.state, a[2] + 8])?)
             if cp >= 32 && cp != 127 {
-                push_event(mut w.input, 5, key, cp, ms)
+                push_event(mut w.input, 5, key, cp, ms, e.now_ns)
             }
         }
     } else if e.opcode == 4 && w.state != 0 {
@@ -282,12 +300,28 @@ pub fn drain_raw_mouse(mut w: Window) -> List[i64] {
     result
 }
 
-pub fn poll_input(mut w: Window, mut dst: Bytes) -> (u64, List[i64]) {
-    let n = drain_ring(mut w.input.events, mut dst)
+fn input_records(mut w: Window, mut dst: Bytes, stride: u64) -> (u64, List[i64]) {
+    let n = drain_ring(mut w.input.events, mut dst, stride)
     (n, drain_raw_mouse(mut w))
 }
 
-pub fn poll_pointer_samples(mut w: Window, mut dst: Bytes) -> (u64, u64, u64, u32) {
-    let n = drain_ring(mut w.input.samples, mut dst)
+pub fn poll_input(mut w: Window, mut dst: Bytes) -> (u64, List[i64]) {
+    input_records(mut w, mut dst, INPUT_EVENT_BYTES)
+}
+
+pub fn poll_input_timed(mut w: Window, mut dst: Bytes) -> (u64, List[i64]) {
+    input_records(mut w, mut dst, TIMED_INPUT_EVENT_BYTES)
+}
+
+fn pointer_records(mut w: Window, mut dst: Bytes, stride: u64) -> (u64, u64, u64, u32) {
+    let n = drain_ring(mut w.input.samples, mut dst, stride)
     (n, w.input.samples.dropped, w.input.epoch, pointer_flags(w.input))
+}
+
+pub fn poll_pointer_samples(mut w: Window, mut dst: Bytes) -> (u64, u64, u64, u32) {
+    pointer_records(mut w, mut dst, POINTER_SAMPLE_BYTES)
+}
+
+pub fn poll_pointer_samples_timed(mut w: Window, mut dst: Bytes) -> (u64, u64, u64, u32) {
+    pointer_records(mut w, mut dst, TIMED_POINTER_SAMPLE_BYTES)
 }

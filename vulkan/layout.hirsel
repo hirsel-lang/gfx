@@ -377,7 +377,9 @@ fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
         "malloc" => plain_data(p, 0) && a[0] == list.len(protocol_tables().data),
         "mmap" | "munmap" => plain_data(p, 0) && a[1] >= 2 && a[1] <= 0xffffffff,
         "xkb_keymap_new_from_buffer" => plain_data(p, 0) && a[2] >= 1 && a[2] < 0xffffffff,
-        "poll" => plain_data(p, 8) && u32_at(b, 4) == 1,
+        "poll" => plain_data(p, 8)
+            && u32_at(b, 0) <= 0x7fffffff
+            && (u32_at(b, 4) == 1 || u32_at(b, 4) == 5),
         "wl_proxy_marshal_array_flags" => marshal_ok(a, p),
         _ => mask == 0 && plain_data(p, 0),
     }

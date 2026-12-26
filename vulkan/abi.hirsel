@@ -16,6 +16,7 @@ pub type Failure =
     | Unsupported
     | Busy
     | Recreate
+    | EventOverflow
 
 pub opaque type VulkanService {}
 

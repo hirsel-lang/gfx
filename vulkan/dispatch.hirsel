@@ -5,7 +5,7 @@ pub type Wayland {
     symbol: own fn(String) -> Result[u64, Failure] waits,
     dispatcher: u64,
     queue: u64,
-    next: own fn(u64) -> Result[Option[Event], Failure] waits
+    next: own fn(u64, mut List[u64], mut List[u64], mut Bytes) -> i32 waits
 }
 
 pub type Service =
@@ -27,26 +27,28 @@ fn dispatch(
     }
 }
 
-fn lookup_interface(os: Service, name: String) -> Result[u64, Failure] waits {
+fn wayland_token(os: Service, code: u32, name: String) -> Result[u64, Failure] waits {
     match os {
-        Virtual(_, Some(wl)) => (wl.symbol)(name),
+        Virtual(_, Some(wl)) => if code == dispatcher_case() {
+            Ok(wl.dispatcher)
+        } else if code == queue_case() {
+            Ok(wl.queue)
+        } else {
+            (wl.symbol)(name)
+        },
         Virtual(_, None) => Error(Unavailable(clone(name))),
     }
 }
 
-fn listener_tokens(os: Service) -> Result[(u64, u64), Failure] waits {
+fn read_event(
+    os: Service,
+    queue: u64,
+    mut meta: List[u64],
+    mut args: List[u64],
+    mut text: Bytes,
+) -> Result[i32, Failure] waits {
     match os {
-        Virtual(
-            _,
-            Some(wl),
-        ) => Ok((nonnull("dispatcher", wl.dispatcher)?, nonnull("queue", wl.queue)?)),
-        Virtual(_, None) => Error(Unavailable("wl_proxy_add_dispatcher")),
-    }
-}
-
-fn next_event(os: Service) -> Result[Option[Event], Failure] waits {
-    match os {
-        Virtual(_, Some(wl)) => (wl.next)(nonnull("queue", wl.queue)?),
+        Virtual(_, Some(wl)) => Ok((wl.next)(queue, mut meta, mut args, mut text)),
         Virtual(_, None) => Error(Unavailable("wayland-client.next")),
     }
 }
