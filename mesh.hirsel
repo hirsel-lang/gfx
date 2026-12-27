@@ -252,8 +252,10 @@ fn check_indices(
 }
 
 // Writes to `out`, for each checked index of a draw, the number of its vertex in first-use order.
-// `target` starts as UNUSED for each old vertex and ends as the new numbers. `source` gets the old
-// vertex of each new one from `kept` on. Returns the new end of `source`.
+// `target` has a number for each vertex of the mesh, at first UNUSED. `source` gets the old vertex of
+// each new one from `kept` on. Returns the new end of `source`. The index is moved with a subtraction:
+// after an addition, the test before the loop wants room in `target` for every 16-bit index, and a
+// smaller mesh takes the slow loop.
 fn number[I: integer](
     indices: Bytes,
     mut out: Bytes,
@@ -267,16 +269,16 @@ fn number[I: integer](
     let mut at = draw.first_index * bytes[I]
     let end = at + draw.index_count * bytes[I]
     let to_new = int.wrapping_sub(new_base, kept)
-    let to_row = int.wrapping_sub(draw.first_vertex, old_base)
+    let shift = int.wrapping_sub(old_base, draw.first_vertex)
     let mut next = kept
     while at < end {
         let index: u64 = int.narrow(list.word_le::[I](indices, at))
-        let old = int.wrapping_sub(index, old_base)
+        let old = int.wrapping_sub(index, shift)
         let mut new = target[old]
         if new == UNUSED {
             new = int.truncate(int.wrapping_add(next, to_new))
             target[old] = new
-            source[next] = int.truncate(int.wrapping_add(index, to_row))
+            source[next] = int.truncate(old)
             next += 1
         }
         list.set_word_le(mut out, at, (int.truncate((int.widen(new) : u64)) : I))
@@ -447,7 +449,6 @@ fn number_sorted[I: integer](
 fn number_draw[I: integer](
     rows: Bytes,
     stride: u64,
-    merge: bool,
     indices: Bytes,
     mut out: Bytes,
     draw: DrawRange,
@@ -457,9 +458,6 @@ fn number_draw[I: integer](
     mut source: List[u32],
     kept: u64,
 ) -> u64 {
-    if !merge {
-        return number::[I](indices, mut out, draw, old_base, new_base, mut target, mut source, kept)
-    }
     let hashed = number_hashed::[I](
         rows,
         stride,
@@ -489,11 +487,11 @@ fn number_draw[I: integer](
     )
 }
 
-// Numbers one draw. Returns the new numbers of its old vertices and the new end of `source`.
+// Numbers one draw and merges equal vertices. Returns the new numbers of its old vertices and the new
+// end of `source`.
 fn number_as(
     rows: Bytes,
     stride: u64,
-    merge: bool,
     indices: Bytes,
     format: IndexFormat,
     mut out: Bytes,
@@ -509,7 +507,6 @@ fn number_as(
         U16 => number_draw::[u16](
             rows,
             stride,
-            merge,
             indices,
             mut out,
             draw,
@@ -522,7 +519,6 @@ fn number_as(
         U32 => number_draw::[u32](
             rows,
             stride,
-            merge,
             indices,
             mut out,
             draw,
@@ -536,11 +532,62 @@ fn number_as(
     Ok((take target, end))
 }
 
+// Numbers one draw without merging. Returns the new end of `source`.
+fn order_as(
+    indices: Bytes,
+    format: IndexFormat,
+    mut out: Bytes,
+    draw: DrawRange,
+    old_base: u64,
+    new_base: u64,
+    mut target: List[u32],
+    mut source: List[u32],
+    kept: u64,
+) -> Result[u64, MeshError] {
+    check_indices(indices, format, draw, old_base)?
+    Ok(
+        match format {
+            U16 => number::[u16](
+                indices,
+                mut out,
+                draw,
+                old_base,
+                new_base,
+                mut target,
+                mut source,
+                kept,
+            ),
+            U32 => number::[u32](
+                indices,
+                mut out,
+                draw,
+                old_base,
+                new_base,
+                mut target,
+                mut source,
+                kept,
+            ),
+        },
+    )
+}
+
+// Appends the rows that `source` names. 32-byte rows are written over a block of zeros, which costs
+// less than growing `out` for each row.
 fn gather(mut out: Bytes, rows: Bytes, stride: u64, source: List[u32]) {
     if stride == 32 {
-        for old in source {
-            let row: Simd[u8, 32] = list.lanes(rows, int.widen(old) * 32)
-            list.put_lanes(mut out, row, 32)
+        let blank: Bytes = list.filled(4096, 0)
+        let count = list.len(source)
+        let mut next: u64 = 0
+        while next < count {
+            let end = order.min(next + 128, count)
+            let part = list.slice(source, next, end)
+            let at = list.len(out)
+            list.extend(mut out, list.slice(blank, 0, list.len(part) * 32))
+            for i in 0u64 .. list.len(part) {
+                let row: Simd[u8, 32] = list.lanes(rows, int.widen(part[i]) * 32)
+                list.set_lanes(mut out, at + i * 32, row)
+            }
+            next = end
         }
         return ()
     }
@@ -573,6 +620,14 @@ fn rewrite_draws(
         draws: list.with_capacity(list.len(draws)),
     )
     let mut source: List[u32] = list.filled(count, 0)
+    let mut target: List[u32] = list.filled(
+        if merge {
+            0
+        } else {
+            count
+        },
+        UNUSED,
+    )
     let mut kept: u64 = 0
     let mut vertex_end: u64 = 0
     let mut index_end: u64 = 0
@@ -594,23 +649,36 @@ fn rewrite_draws(
             Draw => (0, 0),
         }
         let rows = list.slice(vertices, draw.first_vertex * stride, vertex_end * stride)
-        let (
-            _,
-            end,
-        ) = number_as(
-            rows,
-            stride,
-            merge,
-            indices,
-            format,
-            mut mesh.indices,
-            draw,
-            old_base,
-            new_base,
-            mut source,
-            kept,
-        )?
-        kept = end
+        if merge {
+            let (
+                _,
+                end,
+            ) = number_as(
+                rows,
+                stride,
+                indices,
+                format,
+                mut mesh.indices,
+                draw,
+                old_base,
+                new_base,
+                mut source,
+                kept,
+            )?
+            kept = end
+        } else {
+            kept = order_as(
+                indices,
+                format,
+                mut mesh.indices,
+                draw,
+                old_base,
+                new_base,
+                mut target,
+                mut source,
+                kept,
+            )?
+        }
         list.push(
             mut mesh.draws,
             DrawRange(
@@ -671,7 +739,7 @@ pub fn dedup_remap(
     let (
         target,
         end,
-    ) = number_as(vertices, stride, true, indices, format, mut out, draw, 0, 0, mut source, 0)?
+    ) = number_as(vertices, stride, indices, format, mut out, draw, 0, 0, mut source, 0)?
     list.truncate(mut source, end)
     Ok(VertexRemap(target: take target, source: take source))
 }
@@ -688,10 +756,8 @@ pub fn order_remap(
     let draw = whole(index_count(indices, format)?, vertex_count)
     let mut out = copy_of(indices)
     let mut source: List[u32] = list.filled(draw.vertex_count, 0)
-    let (
-        target,
-        end,
-    ) = number_as([], 0, false, indices, format, mut out, draw, 0, 0, mut source, 0)?
+    let mut target: List[u32] = list.filled(vertex_count, UNUSED)
+    let end = order_as(indices, format, mut out, draw, 0, 0, mut target, mut source, 0)?
     list.truncate(mut source, end)
     Ok(VertexRemap(target: take target, source: take source))
 }
