@@ -171,8 +171,8 @@ fn first_equal(rows: Bytes, count: u64, stride: u64) -> List[u32] {
     first
 }
 
-// Skips whole vectors of 16-bit indices. Returns where they end if all of their indices are in
-// `base .. base + count`, otherwise `at`.
+// Skips whole blocks of 128 bytes of 16-bit indices. Returns where they end if all of their indices
+// are in `base .. base + count`, otherwise `at`.
 fn skip_good_16(indices: Bytes, at: u64, end: u64, base: u64, count: u64) -> u64 noalloc {
     if base >= 0x10000 || count == 0 {
         return at
@@ -180,12 +180,19 @@ fn skip_good_16(indices: Bytes, at: u64, end: u64, base: u64, count: u64) -> u64
     let low: Simd[u16, 16] = simd.splat(int.truncate(base))
     let last: Simd[u16, 16] = simd.splat(int.truncate(order.min(count, 0x10000 - base) - 1))
     let mut bad: Simd[u16, 16] = simd.splat(0)
+    let stop = at + (end - at) / 128 * 128
     let mut next = at
-    while end - next >= 32 {
-        let raw: Simd[u8, 32] = list.lanes(indices, next)
-        let block: Simd[u16, 16] = simd.cast(raw)
-        bad = bad | simd.lt(last, simd.wrapping_sub(block, low))
-        next += 32
+    while next < stop {
+        let part = list.slice(indices, next, next + 128)
+        let a: Simd[u8, 32] = list.lanes(part, 0)
+        let b: Simd[u8, 32] = list.lanes(part, 32)
+        let c: Simd[u8, 32] = list.lanes(part, 64)
+        let d: Simd[u8, 32] = list.lanes(part, 96)
+        bad = bad | simd.lt(last, simd.wrapping_sub((simd.cast(a) : Simd[u16, 16]), low))
+        bad = bad | simd.lt(last, simd.wrapping_sub((simd.cast(b) : Simd[u16, 16]), low))
+        bad = bad | simd.lt(last, simd.wrapping_sub((simd.cast(c) : Simd[u16, 16]), low))
+        bad = bad | simd.lt(last, simd.wrapping_sub((simd.cast(d) : Simd[u16, 16]), low))
+        next += 128
     }
     if simd.any(bad) {
         return at
@@ -201,12 +208,19 @@ fn skip_good_32(indices: Bytes, at: u64, end: u64, base: u64, count: u64) -> u64
     let low: Simd[u32, 8] = simd.splat(int.truncate(base))
     let last: Simd[u32, 8] = simd.splat(int.truncate(order.min(count, 0x100000000 - base) - 1))
     let mut bad: Simd[u32, 8] = simd.splat(0)
+    let stop = at + (end - at) / 128 * 128
     let mut next = at
-    while end - next >= 32 {
-        let raw: Simd[u8, 32] = list.lanes(indices, next)
-        let block: Simd[u32, 8] = simd.cast(raw)
-        bad = bad | simd.lt(last, simd.wrapping_sub(block, low))
-        next += 32
+    while next < stop {
+        let part = list.slice(indices, next, next + 128)
+        let a: Simd[u8, 32] = list.lanes(part, 0)
+        let b: Simd[u8, 32] = list.lanes(part, 32)
+        let c: Simd[u8, 32] = list.lanes(part, 64)
+        let d: Simd[u8, 32] = list.lanes(part, 96)
+        bad = bad | simd.lt(last, simd.wrapping_sub((simd.cast(a) : Simd[u32, 8]), low))
+        bad = bad | simd.lt(last, simd.wrapping_sub((simd.cast(b) : Simd[u32, 8]), low))
+        bad = bad | simd.lt(last, simd.wrapping_sub((simd.cast(c) : Simd[u32, 8]), low))
+        bad = bad | simd.lt(last, simd.wrapping_sub((simd.cast(d) : Simd[u32, 8]), low))
+        next += 128
     }
     if simd.any(bad) {
         return at
@@ -215,7 +229,7 @@ fn skip_good_32(indices: Bytes, at: u64, end: u64, base: u64, count: u64) -> u64
 }
 
 // Checks that a draw's indices are in `base .. base + count`. The loops that follow then have no
-// early exit, which would cost a step charge for each index.
+// early exit, so one step charge covers many indices.
 fn check_indices(
     indices: Bytes,
     format: IndexFormat,
@@ -237,11 +251,12 @@ fn check_indices(
     Ok(())
 }
 
-// Replaces each checked index of a draw, in `indices`, by the number of its vertex in first-use
-// order. `target` starts as UNUSED for each old vertex and ends as the new numbers. `source` gets
-// the old vertex of each new one from `kept` on. Returns the new end of `source`.
+// Writes to `out`, for each checked index of a draw, the number of its vertex in first-use order.
+// `target` starts as UNUSED for each old vertex and ends as the new numbers. `source` gets the old
+// vertex of each new one from `kept` on. Returns the new end of `source`.
 fn number[I: integer](
-    mut indices: Bytes,
+    indices: Bytes,
+    mut out: Bytes,
     draw: DrawRange,
     old_base: u64,
     new_base: u64,
@@ -264,7 +279,7 @@ fn number[I: integer](
             source[next] = int.truncate(int.wrapping_add(index, to_row))
             next += 1
         }
-        list.set_word_le(mut indices, at, (int.truncate((int.widen(new) : u64)) : I))
+        list.set_word_le(mut out, at, (int.truncate((int.widen(new) : u64)) : I))
         at += bytes[I]
     }
     next
@@ -443,7 +458,7 @@ fn number_draw[I: integer](
     kept: u64,
 ) -> u64 {
     if !merge {
-        return number::[I](mut out, draw, old_base, new_base, mut target, mut source, kept)
+        return number::[I](indices, mut out, draw, old_base, new_base, mut target, mut source, kept)
     }
     let hashed = number_hashed::[I](
         rows,

@@ -269,6 +269,28 @@ fn bad_input_is_refused_where_it_is_wrong() -> Result[(), mesh.MeshError] {
     )
     assert(refusal(vertices, 2, indices, [past]) == Some(InvalidDraw(0)))
 
+    let long = mesh.DrawRange(first_index: 3, index_count: 150, first_vertex: 1, vertex_count: 2)
+    let formats: List[mesh.IndexFormat] = [U16, U32]
+    for format in formats {
+        for bad in 3u64 .. 153 {
+            for value in [0u64, 3u64] {
+                let mut wrong: Bytes = []
+                for k in 0u64 .. 153 {
+                    let index = if k == bad {
+                        value
+                    } else {
+                        1 + k % 2
+                    }
+                    put_index(mut wrong, format, index)
+                }
+                let Error(e) = mesh.order_draws(vertices, 2, wrong, format, Buffer, [long]) else {
+                    fail("vertex {value} is outside the draw")
+                }
+                assert(e == IndexOutOfRange(bad))
+            }
+        }
+    }
+
     let mut down: Bytes = []
     for i in 0u32 .. 65537 {
         list.put_word_le(mut down, 65536 - i)
