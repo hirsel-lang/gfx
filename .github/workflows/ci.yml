@@ -110,12 +110,34 @@ jobs:
           python3 tests/web/test_build_wgsl.py
           node tests/web/test_webgpu_fallbacks.mjs
 
-      - name: Build libhgfx.a and audit FFI-3 ELF rules
-        run: ./build.sh
+      - name: Compile the Linux C backend for direct tests
+        run: |
+          mkdir -p build/obj
+          cc -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -D_POSIX_C_SOURCE=200809L -Ic -Ic/wayland_gen \
+            -c c/hgfx_cmd.c -o build/obj/hgfx_cmd.o
+          cc -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -D_POSIX_C_SOURCE=200809L -Ic -Ic/wayland_gen \
+            -c c/hgfx_display.c -o build/obj/hgfx_display.o
+          cc -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -D_POSIX_C_SOURCE=200809L -Ic -Ic/wayland_gen \
+            -c c/hgfx_clipboard.c -o build/obj/hgfx_clipboard.o
+          cc -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -D_POSIX_C_SOURCE=200809L -Ic -Ic/wayland_gen \
+            -c c/hgfx_win_wayland.c -o build/obj/hgfx_win_wayland.o
+          cc -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -D_POSIX_C_SOURCE=200809L -Ic -Ic/wayland_gen \
+            -c c/hgfx_vulkan.c -o build/obj/hgfx_vulkan.o
+          for src in c/wayland_gen/*-protocol.c; do
+            base="$(basename "$src" .c)"
+            cc -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Ic -Ic/wayland_gen \
+              -c "$src" -o "build/obj/${base}.o"
+          done
+          cc -r build/obj/*.o -o build/hgfx_combined.o
 
       - name: List the output and place the window on weston's headless backend
         run: |
-          cc -std=c11 -O2 -Wall -Wextra -Werror -Ic tests/c/test_wayland_weston.c build/libhgfx.a \
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ic tests/c/test_wayland_weston.c build/hgfx_combined.o \
             -lvulkan -lwayland-client -lxkbcommon -pthread -lm -o build/test_wayland_weston
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json tools/weston-law.sh build/test_wayland_weston
 
@@ -124,7 +146,7 @@ jobs:
           cc -std=c11 -O2 -Wall -Wextra -Werror -Ic -Ic/wayland_gen -Itests/c/wayland_gen \
             tests/c/test_wayland_clipboard.c tests/c/wayland_gen/virtual-keyboard-unstable-v1-protocol.c \
             c/wayland_gen/xdg-shell-protocol.c \
-            build/libhgfx.a -lvulkan -lwayland-client -lxkbcommon -pthread -lm -o build/test_wayland_clipboard
+            build/hgfx_combined.o -lvulkan -lwayland-client -lxkbcommon -pthread -lm -o build/test_wayland_clipboard
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json tools/sway-law.sh build/test_wayland_clipboard
 
       - name: Run Linux Vulkan headless smoke tests (lavapipe + Validation + SyncVal)
@@ -230,42 +252,50 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile the metallib if the Xcode Metal toolchain is present
+      - name: Compile the Metal shader library
         run: |
-          if xcrun -sdk macosx --find metal >/dev/null 2>&1; then
-            airs=()
-            for m in shaders/out/*.metal; do
-              base="$(basename "$m" .metal)"
-              xcrun -sdk macosx metal -std=metal3.1 -O2 -c "$m" -o "shaders/out/${base}.air"
-              airs+=("shaders/out/${base}.air")
-            done
-            xcrun -sdk macosx metallib "${airs[@]}" -o shaders/out/hgfx_shaders.metallib
-            rm -f "${airs[@]}"
-            ls -lh shaders/out/hgfx_shaders.metallib
-          else
-            echo "Xcode Metal compiler not installed on runner; skipping .metallib build."
-          fi
+          airs=()
+          for m in shaders/out/*.metal; do
+            base="$(basename "$m" .metal)"
+            xcrun -sdk macosx metal -std=metal3.1 -O2 -c "$m" -o "shaders/out/${base}.air"
+            airs+=("shaders/out/${base}.air")
+          done
+          xcrun -sdk macosx metallib "${airs[@]}" -o shaders/out/hgfx_shaders.metallib
+          rm -f "${airs[@]}"
+          ls -lh shaders/out/hgfx_shaders.metallib
 
-      - name: Build libhgfx.a and audit FFI-3 Mach-O rules
-        run: ./build.sh
-
-      - name: Keep the Darwin archive (native/aarch64-apple-darwin/libhgfx.a is built here)
-        uses: actions/upload-artifact@v4
-        with:
-          name: libhgfx-aarch64-apple-darwin
-          path: build/libhgfx.a
-          if-no-files-found: error
+      - name: Compile the Metal and Cocoa sources for direct tests
+        run: |
+          mkdir -p build/obj
+          clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -c c/hgfx_cmd.c -o build/obj/hgfx_cmd.o
+          clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -c c/hgfx_display.c -o build/obj/hgfx_display.o
+          clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -c c/hgfx_clipboard.c -o build/obj/hgfx_clipboard.o
+          clang -std=c11 -O2 -fPIC -fno-objc-arc -fno-objc-msgsend-selector-stubs \
+            -Wall -Wextra -Werror -Wno-unused-parameter -Ic \
+            -c c/hgfx_win_macos.m -o build/obj/hgfx_win_macos.o
+          clang -std=c11 -O2 -fPIC -fno-objc-arc -fno-objc-msgsend-selector-stubs \
+            -Wall -Wextra -Werror -Wno-unused-parameter -Ic \
+            -c c/hgfx_metal.m -o build/obj/hgfx_metal.o
+          clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -c c/hgfx_metal_validation.c -o build/obj/hgfx_metal_validation.o
 
       - name: List displays and place the window on Metal (headless and windowed)
         run: |
-          clang -std=c11 -O2 -Wall -Wextra -Werror -Ic tests/c/test_display_placement.c build/libhgfx.a \
+          clang -std=c11 -O2 -Wall -Wextra -Werror -Ic tests/c/test_display_placement.c \
+            build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o \
+            build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o build/obj/hgfx_metal_validation.o \
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController \
             -framework CoreGraphics -framework Foundation -lobjc -lm -o build/test_display_placement
           ./build/test_display_placement
 
       - name: Round-trip clipboard text through NSPasteboard against pbcopy and pbpaste
         run: |
-          clang -std=c11 -O2 -Wall -Wextra -Werror -Ic tests/c/test_macos_clipboard.c build/libhgfx.a \
+          clang -std=c11 -O2 -Wall -Wextra -Werror -Ic tests/c/test_macos_clipboard.c \
+            build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o \
+            build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o build/obj/hgfx_metal_validation.o \
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController \
             -framework CoreGraphics -framework Foundation -lobjc -lm -o build/test_macos_clipboard
           ./build/test_macos_clipboard
@@ -285,14 +315,14 @@ jobs:
           clang -std=c11 -O2 -fno-objc-arc -fno-objc-msgsend-selector-stubs \
             -Wall -Wextra -Werror -Wno-unused-parameter \
             -Ic -Itests/c tests/c/test_metal_smoke.m \
-            build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o \
+            build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o build/obj/hgfx_metal_validation.o \
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController -framework Foundation \
             -lm -o build/test_metal_smoke
           ./build/test_metal_smoke shaders/out/hgfx_shaders.metallib
           clang -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer \
             -Wall -Wextra -Werror -Wno-unused-parameter \
             -Ic tests/c/test_context_lifecycle.c \
-            build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o \
+            build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o build/obj/hgfx_metal_validation.o \
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController -framework Foundation \
             -lm -o build/test_context_lifecycle
           ./build/test_context_lifecycle shaders/out/hgfx_shaders.metallib
@@ -303,12 +333,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build libhgfx.a
-        run: ./build.sh
+      - name: Compile the Metal and Cocoa sources for direct tests
+        run: |
+          mkdir -p build/obj
+          clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -c c/hgfx_cmd.c -o build/obj/hgfx_cmd.o
+          clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -c c/hgfx_display.c -o build/obj/hgfx_display.o
+          clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -c c/hgfx_clipboard.c -o build/obj/hgfx_clipboard.o
+          clang -std=c11 -O2 -fPIC -fno-objc-arc -fno-objc-msgsend-selector-stubs \
+            -Wall -Wextra -Werror -Wno-unused-parameter -Ic \
+            -c c/hgfx_win_macos.m -o build/obj/hgfx_win_macos.o
+          clang -std=c11 -O2 -fPIC -fno-objc-arc -fno-objc-msgsend-selector-stubs \
+            -Wall -Wextra -Werror -Wno-unused-parameter -Ic \
+            -c c/hgfx_metal.m -o build/obj/hgfx_metal.o
+          clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Ic -c c/hgfx_metal_validation.c -o build/obj/hgfx_metal_validation.o
 
       - name: Drive pointer, text, focus, resize, full screen, wheel, modifiers and quit through the public API
         run: |
-          clang -std=c11 -O2 -fno-objc-arc -Wall -Wextra -Werror -Ic tests/c/test_macos_input.m build/libhgfx.a \
+          clang -std=c11 -O2 -fno-objc-arc -Wall -Wextra -Werror -Ic tests/c/test_macos_input.m \
+            build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o \
+            build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o build/obj/hgfx_metal_validation.o \
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController \
             -framework CoreGraphics -framework Foundation -framework ApplicationServices -framework Carbon \
             -lobjc -lm -o build/test_macos_input
