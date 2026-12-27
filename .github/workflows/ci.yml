@@ -143,9 +143,9 @@ jobs:
 
       - name: Round-trip clipboard text through a second client on sway's headless backend
         run: |
+          test "$(nm -g --defined-only build/hgfx_combined.o | awk '$3 ~ /^xdg_(toplevel|surface|popup|wm_base|positioner)_interface$/ { n++ } END { print n + 0 }')" -eq 5
           cc -std=c11 -O2 -Wall -Wextra -Werror -Ic -Ic/wayland_gen -Itests/c/wayland_gen \
             tests/c/test_wayland_clipboard.c tests/c/wayland_gen/virtual-keyboard-unstable-v1-protocol.c \
-            c/wayland_gen/xdg-shell-protocol.c \
             build/hgfx_combined.o -lvulkan -lwayland-client -lxkbcommon -pthread -lm -o build/test_wayland_clipboard
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json tools/sway-law.sh build/test_wayland_clipboard
 
