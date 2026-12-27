@@ -62,6 +62,9 @@ const FAR_SLOTS: u64 = 131072
 
 const EMPTY: u64 = 0xffffffffffffffff
 
+// Indices between two looks at the number of collisions, and hashed ahead for a large table.
+const BLOCK: u64 = 32
+
 fn index_width(format: IndexFormat) -> u64 noalloc {
     match format {
         U16 => 2,
@@ -167,9 +170,75 @@ fn first_equal(rows: Bytes, count: u64, stride: u64) -> List[u32] {
     first
 }
 
-// Replaces each index of a draw, in `indices`, by the number of its vertex in first-use order.
-// `target` starts as UNUSED for each old vertex and ends as the new numbers; `source` gets the old
-// vertex of each new one.
+// Skips whole vectors of 16-bit indices. Returns where they end if all of their indices are in
+// `base .. base + count`, otherwise `at`.
+fn skip_good_16(indices: Bytes, at: u64, end: u64, base: u64, count: u64) -> u64 noalloc {
+    if base >= 0x10000 || count == 0 {
+        return at
+    }
+    let low: Simd[u16, 16] = simd.splat(int.truncate(base))
+    let last: Simd[u16, 16] = simd.splat(int.truncate(order.min(count, 0x10000 - base) - 1))
+    let mut bad: Simd[u16, 16] = simd.splat(0)
+    let mut next = at
+    while end - next >= 32 {
+        let raw: Simd[u8, 32] = list.lanes(indices, next)
+        let block: Simd[u16, 16] = simd.cast(raw)
+        bad = bad | simd.lt(last, simd.wrapping_sub(block, low))
+        next += 32
+    }
+    if simd.any(bad) {
+        return at
+    }
+    next
+}
+
+// `skip_good_16` for 32-bit indices.
+fn skip_good_32(indices: Bytes, at: u64, end: u64, base: u64, count: u64) -> u64 noalloc {
+    if base >= 0x100000000 || count == 0 {
+        return at
+    }
+    let low: Simd[u32, 8] = simd.splat(int.truncate(base))
+    let last: Simd[u32, 8] = simd.splat(int.truncate(order.min(count, 0x100000000 - base) - 1))
+    let mut bad: Simd[u32, 8] = simd.splat(0)
+    let mut next = at
+    while end - next >= 32 {
+        let raw: Simd[u8, 32] = list.lanes(indices, next)
+        let block: Simd[u32, 8] = simd.cast(raw)
+        bad = bad | simd.lt(last, simd.wrapping_sub(block, low))
+        next += 32
+    }
+    if simd.any(bad) {
+        return at
+    }
+    next
+}
+
+// Checks that a draw's indices are in `base .. base + count`. The loops that follow then have no
+// early exit, which would cost a step charge for each index.
+fn check_indices(
+    indices: Bytes,
+    format: IndexFormat,
+    draw: DrawRange,
+    base: u64,
+) -> Result[(), MeshError] noalloc {
+    let width = index_width(format)
+    let start = draw.first_index * width
+    let end = start + draw.index_count * width
+    let good = match format {
+        U16 => skip_good_16(indices, start, end, base, draw.vertex_count),
+        U32 => skip_good_32(indices, start, end, base, draw.vertex_count),
+    }
+    for k in good / width .. end / width {
+        if int.wrapping_sub(read_index(indices, format, k), base) >= draw.vertex_count {
+            return Error(IndexOutOfRange(k))
+        }
+    }
+    Ok(())
+}
+
+// Replaces each checked index of a draw, in `indices`, by the number of its vertex in first-use
+// order. `target` starts as UNUSED for each old vertex and ends as the new numbers. `source` gets
+// the old vertex of each new one from `kept` on. Returns the new end of `source`.
 fn number[I: integer](
     mut indices: Bytes,
     draw: DrawRange,
@@ -177,31 +246,31 @@ fn number[I: integer](
     new_base: u64,
     mut target: List[u32],
     mut source: List[u32],
-) -> Result[(), MeshError] {
+    kept: u64,
+) -> u64 noalloc {
     let mut at = draw.first_index * bytes[I]
     let end = at + draw.index_count * bytes[I]
-    let mut next: u32 = int.narrow(new_base)
+    let to_new = int.wrapping_sub(new_base, kept)
+    let to_row = int.wrapping_sub(draw.first_vertex, old_base)
+    let mut next = kept
     while at < end {
-        let old = int.wrapping_sub(int.narrow(list.word_le::[I](indices, at)), old_base)
-        if old >= list.len(target) {
-            return Error(IndexOutOfRange(at / bytes[I]))
-        }
+        let index: u64 = int.narrow(list.word_le::[I](indices, at))
+        let old = int.wrapping_sub(index, old_base)
         let mut new = target[old]
         if new == UNUSED {
-            new = next
+            new = int.truncate(int.wrapping_add(next, to_new))
             target[old] = new
-            list.push(mut source, int.truncate(draw.first_vertex + old))
+            source[next] = int.truncate(int.wrapping_add(index, to_row))
             next += 1
         }
         list.set_word_le(mut indices, at, (int.truncate((int.widen(new) : u64)) : I))
         at += bytes[I]
     }
-    Ok(())
+    next
 }
 
-// Hashes the rows that a block of indices sees first and prefetches their slots. Returns the end of
-// the block. Indices out of range are left to the caller. The 32-byte hash is written out here and
-// in `number_hashed`, because a call for each row costs more than the hash.
+// Hashes the rows that a block of indices sees first and prefetches their slots. The 32-byte hash is
+// written out here and in `number_hashed`, because a call for each row costs more than the hash.
 fn hash_ahead[I: integer](
     rows: Bytes,
     stride: u64,
@@ -212,13 +281,13 @@ fn hash_ahead[I: integer](
     target: List[u32],
     table: List[u64],
     mut hashes: List[u64],
-) -> u64 noalloc {
+) noalloc {
     let mask = list.len(table) - 1
     let mut at = start
     let mut j: u64 = 0
-    while at < end && j < list.len(hashes) {
+    while at < end {
         let old = int.wrapping_sub(int.narrow(list.word_le::[I](indices, at)), old_base)
-        if old < list.len(target) && target[old] == UNUSED {
+        if target[old] == UNUSED {
             let row = old * stride
             let h = if stride == 32 {
                 let a: u64 = list.word_le(rows, row)
@@ -237,11 +306,10 @@ fn hash_ahead[I: integer](
         at += bytes[I]
         j += 1
     }
-    at
 }
 
-// `number`, with one number for all rows that have the same bytes. Returns false when it met too
-// many collisions.
+// `number`, with one number for all rows that have the same bytes. Works in blocks and returns None
+// after one that brought the draw above its number of collisions.
 fn number_hashed[I: integer](
     rows: Bytes,
     stride: u64,
@@ -251,91 +319,82 @@ fn number_hashed[I: integer](
     new_base: u64,
     mut target: List[u32],
     mut source: List[u32],
-) -> Result[bool, MeshError] {
+    kept: u64,
+) -> Option[u64] {
     let mut table: List[u64] = list.filled(table_size(draw.vertex_count), EMPTY)
     let mask = list.len(table) - 1
-    let mut budget = 64 + draw.vertex_count * 8
+    let budget = 64 + draw.vertex_count * 8
+    let mut collisions: u64 = 0
     let mut at = draw.first_index * bytes[I]
     let end = at + draw.index_count * bytes[I]
-    let mut next: u32 = int.narrow(new_base)
+    let to_new = int.wrapping_sub(new_base, kept)
+    let to_row = int.wrapping_sub(draw.first_vertex, old_base)
+    let mut next = kept
     let far = list.len(table) >= FAR_SLOTS
-    let mut hashes: List[u64] = list.filled(32, 0)
-    let mut stop = at
-    let mut j: u64 = 0
+    let mut hashes: List[u64] = list.filled(BLOCK, 0)
     while at < end {
+        let stop = order.min(at + BLOCK * bytes[I], end)
         if far {
-            if at == stop {
-                stop = hash_ahead::[I](
-                    rows,
-                    stride,
-                    indices,
-                    at,
-                    end,
-                    old_base,
-                    target,
-                    table,
-                    mut hashes,
-                )
-                j = 0
-            }
-            j += 1
+            hash_ahead::[I](rows, stride, indices, at, stop, old_base, target, table, mut hashes)
         }
-        let old = int.wrapping_sub(int.narrow(list.word_le::[I](indices, at)), old_base)
-        if old >= list.len(target) {
-            return Error(IndexOutOfRange(at / bytes[I]))
-        }
-        let mut new = target[old]
-        if new == UNUSED {
-            let row = old * stride
-            let h = if far {
-                hashes[j - 1]
-            } else if stride == 32 {
-                let a: u64 = list.word_le(rows, row)
-                let b: u64 = list.word_le(rows, row + 8)
-                let c: u64 = list.word_le(rows, row + 16)
-                let d: u64 = list.word_le(rows, row + 24)
-                let (ah, al) = int.mul_wide(a ^ K0, b ^ K1)
-                let (ch, cl) = int.mul_wide(c ^ K2, d ^ K3)
-                ah ^ al ^ ch ^ cl
-            } else {
-                hash_row(rows, row, stride)
-            }
-            let mut slot = h & mask
-            while true {
-                let entry = table[slot]
-                if entry == EMPTY {
-                    table[slot] = (h & 0xffffffff00000000) | old
-                    new = next
-                    list.push(mut source, int.truncate(draw.first_vertex + old))
-                    next += 1
-                    break
+        let mut j: u64 = 0
+        while at < stop {
+            let index: u64 = int.narrow(list.word_le::[I](indices, at))
+            let old = int.wrapping_sub(index, old_base)
+            let mut new = target[old]
+            if new == UNUSED {
+                let row = old * stride
+                let h = if far {
+                    hashes[j]
+                } else if stride == 32 {
+                    let a: u64 = list.word_le(rows, row)
+                    let b: u64 = list.word_le(rows, row + 8)
+                    let c: u64 = list.word_le(rows, row + 16)
+                    let d: u64 = list.word_le(rows, row + 24)
+                    let (ah, al) = int.mul_wide(a ^ K0, b ^ K1)
+                    let (ch, cl) = int.mul_wide(c ^ K2, d ^ K3)
+                    ah ^ al ^ ch ^ cl
+                } else {
+                    hash_row(rows, row, stride)
                 }
-                if (entry ^ h) >> 32 == 0 {
-                    let seen = entry & 0xffffffff
-                    let same = if stride == 32 {
-                        let x: Simd[u8, 32] = list.lanes(rows, row)
-                        let y: Simd[u8, 32] = list.lanes(rows, seen * 32)
-                        !simd.any(x ^ y)
-                    } else {
-                        same_row(rows, row, seen * stride, stride)
-                    }
-                    if same {
-                        new = target[seen]
+                let mut slot = h & mask
+                while true {
+                    let entry = table[slot]
+                    if entry == EMPTY {
+                        table[slot] = (h & 0xffffffff00000000) | old
+                        new = int.truncate(int.wrapping_add(next, to_new))
+                        source[next] = int.truncate(int.wrapping_add(index, to_row))
+                        next += 1
                         break
                     }
+                    if (entry ^ h) >> 32 == 0 {
+                        let seen = entry & 0xffffffff
+                        let same = if stride == 32 {
+                            let x: Simd[u8, 32] = list.lanes(rows, row)
+                            let y: Simd[u8, 32] = list.lanes(rows, seen * 32)
+                            !simd.any(x ^ y)
+                        } else {
+                            same_row(rows, row, seen * stride, stride)
+                        }
+                        if same {
+                            new = target[seen]
+                            break
+                        }
+                    }
+                    collisions += 1
+                    slot = (slot + 1) & mask
                 }
-                if budget == 0 {
-                    return Ok(false)
-                }
-                budget -= 1
-                slot = (slot + 1) & mask
+                target[old] = new
             }
-            target[old] = new
+            list.set_word_le(mut indices, at, (int.truncate((int.widen(new) : u64)) : I))
+            at += bytes[I]
+            j += 1
         }
-        list.set_word_le(mut indices, at, (int.truncate((int.widen(new) : u64)) : I))
-        at += bytes[I]
+        if collisions > budget {
+            return None
+        }
     }
-    Ok(true)
+    Some(next)
 }
 
 // `number_hashed` by sorting, for rows that collide. Reads `indices` and writes `out`.
@@ -349,26 +408,24 @@ fn number_sorted[I: integer](
     new_base: u64,
     mut target: List[u32],
     mut source: List[u32],
-) -> Result[(), MeshError] {
+    kept: u64,
+) -> u64 {
     let first = first_equal(rows, draw.vertex_count, stride)
     let mut numbers: List[u32] = list.filled(draw.vertex_count, UNUSED)
-    let mut next: u32 = int.narrow(new_base)
+    let mut next = kept
     for k in draw.first_index .. draw.first_index + draw.index_count {
         let old = int.wrapping_sub(int.narrow(list.word_le::[I](indices, k * bytes[I])), old_base)
-        if old >= list.len(target) {
-            return Error(IndexOutOfRange(k))
-        }
         let head: u64 = int.widen(first[old])
         if numbers[head] == UNUSED {
-            numbers[head] = next
-            list.push(mut source, int.truncate(draw.first_vertex + old))
+            numbers[head] = int.truncate(next - kept + new_base)
+            source[next] = int.truncate(draw.first_vertex + old)
             next += 1
         }
         let new = numbers[head]
         target[old] = new
         list.set_word_le(mut out, k * bytes[I], (int.truncate((int.widen(new) : u64)) : I))
     }
-    Ok(())
+    next
 }
 
 fn number_draw[I: integer](
@@ -382,12 +439,12 @@ fn number_draw[I: integer](
     new_base: u64,
     mut target: List[u32],
     mut source: List[u32],
-) -> Result[(), MeshError] {
-    let kept = list.len(source)
+    kept: u64,
+) -> u64 {
     if !merge {
-        return number::[I](mut out, draw, old_base, new_base, mut target, mut source)
+        return number::[I](mut out, draw, old_base, new_base, mut target, mut source, kept)
     }
-    if number_hashed::[I](
+    let hashed = number_hashed::[I](
         rows,
         stride,
         mut out,
@@ -396,11 +453,12 @@ fn number_draw[I: integer](
         new_base,
         mut target,
         mut source,
-    )? {
-        return Ok(())
+        kept,
+    )
+    if let Some(end) = hashed {
+        return end
     }
     target = list.filled(draw.vertex_count, UNUSED)
-    list.truncate(mut source, kept)
     number_sorted::[I](
         rows,
         stride,
@@ -411,9 +469,11 @@ fn number_draw[I: integer](
         new_base,
         mut target,
         mut source,
+        kept,
     )
 }
 
+// Numbers one draw. Returns the new numbers of its old vertices and the new end of `source`.
 fn number_as(
     rows: Bytes,
     stride: u64,
@@ -425,9 +485,11 @@ fn number_as(
     old_base: u64,
     new_base: u64,
     mut source: List[u32],
-) -> Result[List[u32], MeshError] {
+    kept: u64,
+) -> Result[(List[u32], u64), MeshError] {
+    check_indices(indices, format, draw, old_base)?
     let mut target: List[u32] = list.filled(draw.vertex_count, UNUSED)
-    match format {
+    let end = match format {
         U16 => number_draw::[u16](
             rows,
             stride,
@@ -439,7 +501,8 @@ fn number_as(
             new_base,
             mut target,
             mut source,
-        )?,
+            kept,
+        ),
         U32 => number_draw::[u32](
             rows,
             stride,
@@ -451,9 +514,10 @@ fn number_as(
             new_base,
             mut target,
             mut source,
-        )?,
+            kept,
+        ),
     }
-    Ok(target)
+    Ok((take target, end))
 }
 
 fn gather(mut out: Bytes, rows: Bytes, stride: u64, source: List[u32]) {
@@ -492,7 +556,8 @@ fn rewrite_draws(
         indices: copy_of(indices),
         draws: list.with_capacity(list.len(draws)),
     )
-    let mut source: List[u32] = []
+    let mut source: List[u32] = list.filled(count, 0)
+    let mut kept: u64 = 0
     let mut vertex_end: u64 = 0
     let mut index_end: u64 = 0
     for i in 0u64 .. list.len(draws) {
@@ -507,13 +572,16 @@ fn rewrite_draws(
         }
         vertex_end = draw.first_vertex + draw.vertex_count
         index_end = draw.first_index + draw.index_count
-        let first = list.len(source)
+        let first = kept
         let (old_base, new_base) = match base {
             Buffer => (draw.first_vertex, first),
             Draw => (0, 0),
         }
         let rows = list.slice(vertices, draw.first_vertex * stride, vertex_end * stride)
-        number_as(
+        let (
+            _,
+            end,
+        ) = number_as(
             rows,
             stride,
             merge,
@@ -524,17 +592,20 @@ fn rewrite_draws(
             old_base,
             new_base,
             mut source,
+            kept,
         )?
+        kept = end
         list.push(
             mut mesh.draws,
             DrawRange(
                 first_index: draw.first_index,
                 index_count: draw.index_count,
                 first_vertex: first,
-                vertex_count: list.len(source) - first,
+                vertex_count: kept - first,
             ),
         )
     }
+    list.truncate(mut source, kept)
     list.reserve(mut mesh.vertices, list.len(source) * stride)
     gather(mut mesh.vertices, vertices, stride, source)
     Ok(mesh)
@@ -580,19 +651,12 @@ pub fn dedup_remap(
 ) -> Result[VertexRemap, MeshError] {
     let draw = whole(index_count(indices, format)?, row_count(vertices, stride)?)
     let mut out = copy_of(indices)
-    let mut source: List[u32] = []
-    let target = number_as(
-        vertices,
-        stride,
-        true,
-        indices,
-        format,
-        mut out,
-        draw,
-        0,
-        0,
-        mut source,
-    )?
+    let mut source: List[u32] = list.filled(draw.vertex_count, 0)
+    let (
+        target,
+        end,
+    ) = number_as(vertices, stride, true, indices, format, mut out, draw, 0, 0, mut source, 0)?
+    list.truncate(mut source, end)
     Ok(VertexRemap(target: take target, source: take source))
 }
 
@@ -607,8 +671,12 @@ pub fn order_remap(
     }
     let draw = whole(index_count(indices, format)?, vertex_count)
     let mut out = copy_of(indices)
-    let mut source: List[u32] = []
-    let target = number_as([], 0, false, indices, format, mut out, draw, 0, 0, mut source)?
+    let mut source: List[u32] = list.filled(draw.vertex_count, 0)
+    let (
+        target,
+        end,
+    ) = number_as([], 0, false, indices, format, mut out, draw, 0, 0, mut source, 0)?
+    list.truncate(mut source, end)
     Ok(VertexRemap(target: take target, source: take source))
 }
 
