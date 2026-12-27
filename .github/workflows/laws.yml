@@ -18,8 +18,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-09acc7dd
-      seed-sha256: bbbbfdd0dbac58e3884334b5d1051c0c5d48664e60da7fcc210e50f3d764ec19
+      seed: bootstrap-e53f1099
+      seed-sha256: 923385bab5cdf76405d241393de6a2aa6586e42a5abf4c587daec54620f95083
       allow: '{".":"Foreign"}'
       tests: . --grant Fs --fixture package=.
       required: |
@@ -31,6 +31,18 @@ jobs:
         hirsel.ai/gfx@1/tests/law_sdf_decal_80_byte_pack
         hirsel.ai/gfx@1/tests/law_shaders_keep_the_metal_portability_rules
         hirsel.ai/gfx@1/tests/law_viewport_depth_packet_validation
+        hirsel.ai/gfx@1/gfx/resize_resource_reuse
+        hirsel.ai/gfx@1/gfx/wayland_failure_codes
+        hirsel.ai/gfx@1/mesh_laws/bad_input_is_refused_where_it_is_wrong
+        hirsel.ai/gfx@1/mesh_laws/colliding_rows_stay_fast_and_apart
+        hirsel.ai/gfx@1/mesh_laws/draws_keep_their_corners
+        hirsel.ai/gfx@1/mesh_laws/model_catalog_keeps_its_draws
+        hirsel.ai/gfx@1/mesh_laws/remap_moves_every_stream_alike
+        hirsel.ai/gfx@1/tests/law_command_payload_boundaries
+        hirsel.ai/gfx@1/tests/law_decal_offsets_cover_exact_end_and_wrap
+        hirsel.ai/gfx@1/tests/law_pacer_extreme_times
+        hirsel.ai/gfx@1/tests/law_pointer_timed_matches_untimed_after_wrap
+        hirsel.ai/gfx@1/vulkan/native_frame
       setup: sudo apt-get update && sudo apt-get install -y libvulkan-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
       # The frame loop recovers after Vulkan and Wayland pressure.
       checks: |
