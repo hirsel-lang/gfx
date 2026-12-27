@@ -17,6 +17,8 @@ fn wayland_failure_codes() -> Result[(), GfxError] waits {
         let e = map_failure(vulkan.Native("vkAllocateMemory", rc))
         assert(e.code == ERR_OOM && e.message == "gfx: out of memory")
     }
+    assert(map_failure(vulkan.InvalidCommand).code == ERR_INVALID_CMD)
+    assert(map_failure(vulkan.InvalidCommand).message == "gfx: invalid command stream")
     assert(map_failure(vulkan.Native("vkQueueSubmit", 0xfffffffcu32)).code == ERR_DEVICE_LOST)
     assert(map_failure(vulkan.Native("vkCreateInstance", 0xfffffff7u32)).code == ERR_UNSUPPORTED)
     assert(map_failure(vulkan.Native("poll", 0xffffffffu32)).code != ERR_OOM)

@@ -12,6 +12,7 @@ pub type Packet {
 pub type Failure =
     Unavailable(String)
     | Native(String, u32)
+    | InvalidCommand
     | Invalid
     | Unsupported
     | Busy

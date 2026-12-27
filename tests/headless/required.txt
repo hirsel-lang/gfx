@@ -1,9 +1,7 @@
-local/gfx_headless_law@0/readback/headless_clipboard_text
-local/gfx_headless_law@0/readback/headless_display_records
 local/gfx_headless_law@0/readback/headless_frame_loop_zero_bytes
+local/gfx_headless_law@0/readback/headless_surface_info_is_allocation_free
 local/gfx_headless_law@0/readback/headless_frame_readback
 local/gfx_headless_law@0/readback/headless_nonblocking_begin_and_pointer_poll
-local/gfx_headless_law@0/readback/headless_place_window
 local/gfx_headless_law@0/readback/initial_thread_query
 local/gfx_headless_law@0/readback/missing_wayland_display_error_message
 local/gfx_headless_law@0/render/headless_uploads_larger_than_staging

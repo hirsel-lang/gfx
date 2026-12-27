@@ -223,7 +223,7 @@ pub fn resize(
     Ok(())
 }
 
-pub fn surface_info(c: Context, scale_x120: u32, refresh_mhz: u32) -> List[u32] {
+pub fn surface_info(c: Context, scale_x120: u32, refresh_mhz: u32) -> Inline[u32, 6] noalloc {
     [
         c.width,
         c.height,

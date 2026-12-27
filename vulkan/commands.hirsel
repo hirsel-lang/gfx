@@ -27,12 +27,12 @@ pub fn validate(stream: Bytes) -> Result[(), Failure] {
     let n = list.len(stream)
     while at < n {
         if n - at < 8 {
-            return Error(Invalid)
+            return Error(InvalidCommand)
         }
         let op = short(stream, at)
         let size = short(stream, at + 2)
         if op == 0 || op > 18 || size > n - at || size < 8 || size % 8 != 0 {
-            return Error(Invalid)
+            return Error(InvalidCommand)
         }
         if op == 5 {
             let start: u64 = int.widen(stream[at + 6])
@@ -41,7 +41,7 @@ pub fn validate(stream: Bytes) -> Result[(), Failure] {
                 || size != 8 + ((len + 7) / 8) * 8
                 || start % 4 != 0
                 || len % 4 != 0 {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
         } else if op == 9 && size == 56 {
             let lo = real(stream, at + 48)
@@ -50,56 +50,56 @@ pub fn validate(stream: Bytes) -> Result[(), Failure] {
                 || !float.le(0.0, lo)
                 || !float.le(lo, hi)
                 || !float.le(hi, 1.0) {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
         } else if size != int.widen(SIZES[op]) {
-            return Error(Invalid)
+            return Error(InvalidCommand)
         }
         if op == 8 {
             if rendering {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
             rendering = true
             graphics = false
         } else if op == 15 {
             if !rendering {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
             rendering = false
         } else if op == 4 {
             if rendering {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
             compute = true
         } else if op == 10 {
             if !rendering {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
             graphics = true
         } else if op == 11 {
             if u32_at(stream, at + 16) > 1 {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
             index = true
         } else if op >= 12 && op <= 14 {
             if !rendering || !graphics || !index {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
         } else if op == 6 || op == 7 {
             if rendering || !compute {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
         } else if op == 18 {
             if !rendering {
-                return Error(Invalid)
+                return Error(InvalidCommand)
             }
         } else if rendering && (op <= 3 || op == 17) {
-            return Error(Invalid)
+            return Error(InvalidCommand)
         }
         at += size
     }
     if rendering {
-        Error(Invalid)
+        Error(InvalidCommand)
     } else {
         Ok(())
     }
