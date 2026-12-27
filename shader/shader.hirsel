@@ -207,7 +207,25 @@ pub fn unary(op: Unary, x: Value, mut p: Program) -> Value {
     let ty = match op {
         Length => F,
         Any | All => B,
-        _ => x.ty
+        shader.Neg
+            | shader.Not
+            | shader.Complement
+            | shader.Abs
+            | shader.Sign
+            | shader.Floor
+            | shader.Ceil
+            | shader.RoundEven
+            | shader.Fract
+            | shader.Sin
+            | shader.Cos
+            | shader.Exp
+            | shader.Sqrt
+            | shader.Rsqrt
+            | shader.Normalize
+            | shader.Ddx
+            | shader.Ddy
+            | shader.Fwidth
+            | shader.FirstBitLow => x.ty
     }
     emit(One(op), ty, x, NONE, NONE, NONE, mut p)
 }
@@ -216,7 +234,25 @@ pub fn binary(op: Binary, x: Value, y: Value, mut p: Program) -> Value {
     let ty = match op {
         Dot => F,
         Eq | Ne | Lt | Le | Gt | Ge => Ty(kind: Truth, lanes: x.ty.lanes),
-        _ => x.ty,
+        shader.Add
+            | shader.Sub
+            | shader.Mul
+            | shader.Div
+            | shader.Rem
+            | shader.Min
+            | shader.Max
+            | shader.Pow
+            | shader.Atan2
+            | shader.Step
+            | shader.Cross
+            | shader.Reflect
+            | shader.BitAnd
+            | shader.BitOr
+            | shader.Xor
+            | shader.Shl
+            | shader.Shr
+            | shader.And
+            | shader.Or => x.ty,
     }
     emit(Two(op), ty, x, y, NONE, NONE, mut p)
 }

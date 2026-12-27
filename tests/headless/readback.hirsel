@@ -19,7 +19,7 @@ fn headless_frame_readback(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] wait
     gpu.upload_u8(mut ctx, dst, 0, readback)?
     match gpu.frame_begin(mut ctx)? {
         Ready(timing) => assert(timing.flags & int.widen(gpu.CAP_HEADLESS) != 0),
-        _ => fail("headless frame did not begin"),
+        gpu.Occluded | gpu.Resized => fail("headless frame did not begin"),
     }
     let mut enc = gpu.cmd.new_encoder(40)
     gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 4, 16)
@@ -150,7 +150,7 @@ fn run_headless_frames(
                 assert(timing.frame_id == frame)
                 assert(timing.flags & int.widen(gpu.CAP_HEADLESS) != 0)
             },
-            _ => fail("headless frame did not begin"),
+            gpu.Occluded | gpu.Resized => fail("headless frame did not begin"),
         }
         gpu.frame_encode(mut ctx, commands)?
         gpu.frame_latch_and_submit(mut ctx, src, 0, camera)?
@@ -179,7 +179,9 @@ fn headless_nonblocking_begin_and_pointer_poll(
     let camera = gpu.create_buffer(mut ctx, 16, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
     match gpu.try_frame_begin(mut ctx)? {
         Started(Ready(timing)) => assert(timing.frame_id == 1u64),
-        _ => fail("idle headless frame did not start"),
+        gpu.Started(gpu.Ready(..) | gpu.Occluded | gpu.Resized)
+            | gpu.Busy
+            | gpu.NeedsRecreate => fail("idle headless frame did not start"),
     }
     gpu.frame_encode(mut ctx, empty)?
     gpu.frame_latch_and_submit(mut ctx, camera, 0, list.new())?

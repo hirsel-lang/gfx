@@ -361,7 +361,7 @@ fn frame_law() -> Result[(), GfxError] waits {
                         marker |= 32
                     }
                 },
-                _ => {},
+                metal.Compute | metal.Blit | metal.Finish | metal.Stamp(..) => {},
             }
             Ok(())
         },

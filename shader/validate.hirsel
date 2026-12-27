@@ -62,7 +62,24 @@ fn valid_port(stage: Stage, port: Port, ty: Ty, writing: bool) -> bool {
 fn same_port(a: Port, b: Port) -> bool {
     match (a, b) {
         (Smooth(i), Flat(j)) | (Flat(i), Smooth(j)) => i == j,
-        _ => a == b,
+        (
+            shader.Position
+                | shader.VertexId
+                | shader.InstanceId
+                | shader.GridId
+                | shader.LocalIndex
+                | shader.Color
+                | shader.Smooth(..)
+                | shader.Flat(..),
+            shader.Position
+                | shader.VertexId
+                | shader.InstanceId
+                | shader.GridId
+                | shader.LocalIndex
+                | shader.Color
+                | shader.Smooth(..)
+                | shader.Flat(..)
+        ) => a == b,
     }
 }
 
@@ -81,7 +98,18 @@ fn valid_math(n: Node) -> bool {
             Complement => integer,
             FirstBitLow => a == U,
             Normalize | Length => fp && a.lanes > 1,
-            _ => fp,
+            shader.Floor
+                | shader.Ceil
+                | shader.RoundEven
+                | shader.Fract
+                | shader.Sin
+                | shader.Cos
+                | shader.Exp
+                | shader.Sqrt
+                | shader.Rsqrt
+                | shader.Ddx
+                | shader.Ddy
+                | shader.Fwidth => fp,
         },
         Two(op) => a == b
             && match op {
@@ -91,7 +119,16 @@ fn valid_math(n: Node) -> bool {
                 Pow | Atan2 | Step => fp,
                 Dot | Reflect => fp && a.lanes > 1,
                 Cross => a == F3,
-                _ => integer || fp,
+                shader.Add
+                    | shader.Sub
+                    | shader.Mul
+                    | shader.Div
+                    | shader.Min
+                    | shader.Max
+                    | shader.Lt
+                    | shader.Le
+                    | shader.Gt
+                    | shader.Ge => integer || fp,
             },
         Three(Choose) => a.kind == Truth && (a.lanes == 1 || a.lanes == b.lanes) && b == c,
         Three(op) => a == b && b == c && (fp || (op == Clamp && integer)),
@@ -105,7 +142,38 @@ fn valid_math(n: Node) -> bool {
             }
             true
         },
-        _ => true,
+        shader.Literal(..)
+            | shader.Invalid
+            | shader.Input(..)
+            | shader.Output(..)
+            | shader.Push(..)
+            | shader.One(..)
+            | shader.Two(..)
+            | shader.Three(shader.Clamp | shader.Mix | shader.Smoothstep | shader.Choose)
+            | shader.Cast
+            | shader.Reinterpret
+            | shader.Pack
+            | shader.Lane(..)
+            | shader.Load
+            | shader.Store
+            | shader.Sample
+            | shader.SampleLod
+            | shader.Fetch
+            | shader.BeginIf
+            | shader.Otherwise
+            | shader.BeginLoop
+            | shader.BreakIf
+            | shader.ContinueIf
+            | shader.LocalVar
+            | shader.LocalGet
+            | shader.LocalSet
+            | shader.SharedVar
+            | shader.SharedLoad
+            | shader.SharedStore
+            | shader.SharedAdd
+            | shader.AtomicAdd
+            | shader.Barrier
+            | shader.End => true,
     }
 }
 
@@ -121,7 +189,33 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
         match use_code {
             LocalGet | LocalSet => return definition == LocalVar,
             SharedStore | SharedAdd | SharedLoad => return definition == SharedVar,
-            _ => (),
+            shader.Literal(..)
+                | shader.Invalid
+                | shader.Input(..)
+                | shader.Output(..)
+                | shader.Push(..)
+                | shader.One(..)
+                | shader.Two(..)
+                | shader.Three(..)
+                | shader.Cast
+                | shader.Reinterpret
+                | shader.Pack
+                | shader.Lane(..)
+                | shader.Load
+                | shader.Store
+                | shader.Sample
+                | shader.SampleLod
+                | shader.Fetch
+                | shader.BeginIf
+                | shader.Otherwise
+                | shader.BeginLoop
+                | shader.BreakIf
+                | shader.ContinueIf
+                | shader.LocalVar
+                | shader.SharedVar
+                | shader.AtomicAdd
+                | shader.Barrier
+                | shader.End => (),
         }
     }
     match definition {
@@ -138,7 +232,25 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
             | SharedVar
             | SharedStore
             | Barrier => false,
-        _ => true,
+        shader.Literal(..)
+            | shader.Invalid
+            | shader.Input(..)
+            | shader.Push(..)
+            | shader.One(..)
+            | shader.Two(..)
+            | shader.Three(..)
+            | shader.Cast
+            | shader.Reinterpret
+            | shader.Pack
+            | shader.Lane(..)
+            | shader.Load
+            | shader.Sample
+            | shader.SampleLod
+            | shader.Fetch
+            | shader.LocalGet
+            | shader.SharedLoad
+            | shader.SharedAdd
+            | shader.AtomicAdd => true,
     }
 }
 
@@ -316,7 +428,61 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                     return Error(bad)
                 }
             },
-            _ => if !valid_math(n) {
+            shader.Literal(..)
+                | shader.Invalid
+                | shader.Input(..)
+                | shader.Output(..)
+                | shader.Push(..)
+                | shader.One(
+                    shader.Neg
+                        | shader.Not
+                        | shader.Complement
+                        | shader.Abs
+                        | shader.Sign
+                        | shader.Floor
+                        | shader.Ceil
+                        | shader.RoundEven
+                        | shader.Fract
+                        | shader.Sin
+                        | shader.Cos
+                        | shader.Exp
+                        | shader.Sqrt
+                        | shader.Rsqrt
+                        | shader.Length
+                        | shader.Normalize
+                        | shader.Ddx
+                        | shader.Ddy
+                        | shader.Fwidth
+                        | shader.FirstBitLow
+                        | shader.Any
+                        | shader.All,
+                )
+                | shader.Two(..)
+                | shader.Three(..)
+                | shader.Cast
+                | shader.Reinterpret
+                | shader.Pack
+                | shader.Lane(..)
+                | shader.Load
+                | shader.Store
+                | shader.Sample
+                | shader.SampleLod
+                | shader.Fetch
+                | shader.BeginIf
+                | shader.Otherwise
+                | shader.BeginLoop
+                | shader.BreakIf
+                | shader.ContinueIf
+                | shader.LocalVar
+                | shader.LocalGet
+                | shader.LocalSet
+                | shader.SharedVar
+                | shader.SharedLoad
+                | shader.SharedStore
+                | shader.SharedAdd
+                | shader.AtomicAdd
+                | shader.Barrier
+                | shader.End => if !valid_math(n) {
                 return Error(bad)
             },
         }

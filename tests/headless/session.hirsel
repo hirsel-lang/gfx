@@ -28,15 +28,15 @@ fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.Gfx
             Linux => {
                 match gpu.displays(mut ctx) {
                     Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED),
-                    _ => fail("headless context has no Wayland outputs"),
+                    Ok(..) => fail("headless context has no Wayland outputs"),
                 }
                 let mut out: Bytes = [99]
                 match gpu.get_clipboard_text(mut ctx, mut out) {
                     Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED && list.is_empty(out)),
-                    _ => fail("headless context has no Wayland selection"),
+                    Ok(..) => fail("headless context has no Wayland selection"),
                 }
             },
-            _ => (),
+            Macos | Ios | Freestanding => (),
         }
         return Ok(gpu.NotReady)
     }
@@ -119,7 +119,7 @@ fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.Gfx
     match timing {
         gpu.Nanoseconds(ns) => assert(float.ge(ns, 0.0)),
         gpu.Unsupported => (),
-        _ => fail("missing retired timestamps"),
+        gpu.Expired | gpu.NotReady => fail("missing retired timestamps"),
     }
     Ok(timing)
 }

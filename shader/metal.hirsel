@@ -50,7 +50,36 @@ fn metal_signature(p: Program, r: Resources, mut out: String) {
                 let attr = metal_attribute(port, true)
                 string.push(mut outputs, "    \(metal_type(n.ty)) a\(id) [[\(attr)]];\n")
             },
-            _ => (),
+            shader.Literal(..)
+                | shader.Invalid
+                | shader.Push(..)
+                | shader.One(..)
+                | shader.Two(..)
+                | shader.Three(..)
+                | shader.Cast
+                | shader.Reinterpret
+                | shader.Pack
+                | shader.Lane(..)
+                | shader.Load
+                | shader.Store
+                | shader.Sample
+                | shader.SampleLod
+                | shader.Fetch
+                | shader.BeginIf
+                | shader.Otherwise
+                | shader.BeginLoop
+                | shader.BreakIf
+                | shader.ContinueIf
+                | shader.LocalVar
+                | shader.LocalGet
+                | shader.LocalSet
+                | shader.SharedVar
+                | shader.SharedLoad
+                | shader.SharedStore
+                | shader.SharedAdd
+                | shader.AtomicAdd
+                | shader.Barrier
+                | shader.End => (),
         }
     }
     let name = view p.name
@@ -152,7 +181,61 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
         Sample => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c))",
         SampleLod => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c), level(v\(d)))",
         Fetch => "heap.textures[v\(a)].read(uint2(v\(b)), v\(c))",
-        _ => fail("expected expression"),
+        shader.Literal(..)
+            | shader.Invalid
+            | shader.Input(..)
+            | shader.Output(..)
+            | shader.Push(..)
+            | shader.One(
+                shader.Neg
+                    | shader.Not
+                    | shader.Complement
+                    | shader.Abs
+                    | shader.Sign
+                    | shader.Floor
+                    | shader.Ceil
+                    | shader.RoundEven
+                    | shader.Fract
+                    | shader.Sin
+                    | shader.Cos
+                    | shader.Exp
+                    | shader.Sqrt
+                    | shader.Rsqrt
+                    | shader.Length
+                    | shader.Normalize
+                    | shader.Ddx
+                    | shader.Ddy
+                    | shader.Fwidth
+                    | shader.FirstBitLow
+                    | shader.Any
+                    | shader.All,
+            )
+            | shader.Two(..)
+            | shader.Three(shader.Clamp | shader.Mix | shader.Smoothstep | shader.Choose)
+            | shader.Cast
+            | shader.Reinterpret
+            | shader.Pack
+            | shader.Lane(..)
+            | shader.Load
+            | shader.Store
+            | shader.Sample
+            | shader.SampleLod
+            | shader.Fetch
+            | shader.BeginIf
+            | shader.Otherwise
+            | shader.BeginLoop
+            | shader.BreakIf
+            | shader.ContinueIf
+            | shader.LocalVar
+            | shader.LocalGet
+            | shader.LocalSet
+            | shader.SharedVar
+            | shader.SharedLoad
+            | shader.SharedStore
+            | shader.SharedAdd
+            | shader.AtomicAdd
+            | shader.Barrier
+            | shader.End => fail("expected expression"),
     }
 }
 
@@ -194,7 +277,26 @@ fn metal_source(p: Program, r: Resources) -> String {
                 depth += 1
             },
             End => string.push(mut out, "}\n"),
-            _ => {
+            shader.Literal(..)
+                | shader.Invalid
+                | shader.Input(..)
+                | shader.Push(..)
+                | shader.One(..)
+                | shader.Two(..)
+                | shader.Three(..)
+                | shader.Cast
+                | shader.Reinterpret
+                | shader.Pack
+                | shader.Lane(..)
+                | shader.Load
+                | shader.Sample
+                | shader.SampleLod
+                | shader.Fetch
+                | shader.LocalVar
+                | shader.LocalGet
+                | shader.SharedLoad
+                | shader.SharedAdd
+                | shader.AtomicAdd => {
                 let expr = expression(n, id, p.stage)
                 string.push(mut out, "\(metal_type(n.ty)) v\(id) = \(expr);\n")
             },

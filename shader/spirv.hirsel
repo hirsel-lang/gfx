@@ -293,7 +293,23 @@ fn resources(p: Program) -> Resources noalloc {
             BreakIf | ContinueIf => {
                 r.body_words += 9
             },
-            _ => {
+            shader.Invalid
+                | shader.One(..)
+                | shader.Two(..)
+                | shader.Three(..)
+                | shader.Cast
+                | shader.Reinterpret
+                | shader.Pack
+                | shader.Lane(..)
+                | shader.Otherwise
+                | shader.LocalVar
+                | shader.LocalGet
+                | shader.LocalSet
+                | shader.SharedLoad
+                | shader.SharedStore
+                | shader.SharedAdd
+                | shader.Barrier
+                | shader.End => {
                 r.body_words += 8
             },
         }
@@ -372,7 +388,11 @@ fn port_variable(port: Port, ty: Ty, writing: bool, mut m: Module) -> u32 noallo
                 inst2(mut m.annotations, 71, id, 14)
             }
         },
-        _ => {
+        shader.Position
+            | shader.VertexId
+            | shader.InstanceId
+            | shader.GridId
+            | shader.LocalIndex => {
             let builtin: u32 = match port {
                 Position => if writing {
                     0
@@ -383,7 +403,7 @@ fn port_variable(port: Port, ty: Ty, writing: bool, mut m: Module) -> u32 noallo
                 InstanceId => 43,
                 GridId => 28,
                 LocalIndex => 29,
-                _ => fail("expected builtin"),
+                shader.Color | shader.Smooth(..) | shader.Flat(..) => fail("expected builtin"),
             }
             inst3(mut m.annotations, 71, id, 11, builtin)
         },
@@ -469,7 +489,10 @@ fn lower(n: Node, id: u32, mut m: Module) noalloc {
                     (Float, Sint) => 110,
                     (Sint, Float) => 111,
                     (Uint, Float) => 112,
-                    _ => 124,
+                    (
+                        shader.Float | shader.Uint | shader.Sint | shader.Truth,
+                        shader.Float | shader.Uint | shader.Sint | shader.Truth
+                    ) => 124,
                 }
             }
             inst3(mut m.body, op, ty, id, a)

@@ -5,7 +5,7 @@ fn read_word(raw: Bytes, at: u64) -> u32 {
 fn begin(mut ctx: gpu.Context) -> Result[(), gpu.GfxError] waits {
     match gpu.frame_begin(mut ctx)? {
         Ready(_) => Ok(()),
-        _ => fail("headless frame did not begin"),
+        gpu.Occluded | gpu.Resized => fail("headless frame did not begin"),
     }
 }
 
@@ -184,7 +184,9 @@ fn batch_boundaries(
     refused(gpu.begin_uploads(ctx, mut batch), gpu.ERR_INVALID_ARG)
     match gpu.try_frame_begin(mut ctx)? {
         Started(Ready(_)) => {},
-        _ => fail("idle frame did not begin"),
+        gpu.Started(gpu.Ready(..) | gpu.Occluded | gpu.Resized)
+            | gpu.Busy
+            | gpu.NeedsRecreate => fail("idle frame did not begin"),
     }
     gpu.begin_uploads(ctx, mut pending)?
     gpu.batch_u8(mut pending, dst, 0, data)?
@@ -432,7 +434,9 @@ fn scatter_boundaries(f: Foreign[gpu.Gfx], mut ctx: gpu.Context) -> Result[(), g
     begin(mut other)?
     match gpu.try_frame_begin(mut ctx)? {
         Started(Ready(t)) => assert(t.frame_id == 1),
-        _ => fail("idle frame did not begin"),
+        gpu.Started(gpu.Ready(..) | gpu.Occluded | gpu.Resized)
+            | gpu.Busy
+            | gpu.NeedsRecreate => fail("idle frame did not begin"),
     }
     for bad in 0u64 .. 11 {
         gpu.begin_scatter(ctx, mut writes)?
@@ -653,7 +657,7 @@ fn reuse_packets(
             match gpu.gpu_time(mut ctx, t.frame_id - 2, 0, 63)? {
                 gpu.Nanoseconds(ns) => assert(float.ge(ns, 0.0)),
                 gpu.Unsupported => (),
-                _ => fail("missing retired timestamps"),
+                gpu.Expired | gpu.NotReady => fail("missing retired timestamps"),
             }
         }
     }
