@@ -810,7 +810,14 @@ fn prototype(name: String, kind: Returns) -> Result[Prototype, GfxError] {
         "contents" => match kind {
             CopyIn => signature(232, MTLBuffer, CopyIn, inline.as_list([Offset])),
             CopyOut => signature(233, MTLBuffer, CopyOut, inline.as_list([Offset])),
-            _ => return Error(error_for_code(ERR_INVALID_ARG)),
+            metal.Nothing
+                | metal.Integer
+                | metal.Boolean
+                | metal.Short
+                | metal.Real
+                | metal.Point
+                | metal.Rect
+                | metal.ExportedObject => return Error(error_for_code(ERR_INVALID_ARG)),
         },
         _ => return Error(GfxError(code: ERR_UNSUPPORTED, message: clone(name))),
     }

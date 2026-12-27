@@ -32,7 +32,28 @@ fn literal_slot(p: Prototype, data: Bytes) -> Option[u64] {
         } else {
             None
         },
-        _ => None,
+        metal.UInt32
+            | metal.Source
+            | metal.Length
+            | metal.NullArg
+            | metal.Handle
+            | metal.TimebaseOut
+            | metal.Scalar
+            | metal.Hfa2
+            | metal.Truth
+            | metal.Offset
+            | metal.Hfa4
+            | metal.Float64
+            | metal.CpuOut
+            | metal.GpuOut
+            | metal.RangeStart
+            | metal.RangeSize
+            | metal.Size3
+            | metal.Viewport6
+            | metal.Scissor4
+            | metal.Float32
+            | metal.ByteValue
+            | metal.Origin3 => None,
     }
 }
 
@@ -48,7 +69,20 @@ fn word_fits(tag: Operand, value: u64, words: List[u64], size: u64) -> bool {
         Offset => size != 0 && value <= 0xffffffffffffffff - size,
         RangeSize => list.len(words) > 0
             && value <= 0xffffffffffffffff - words[list.len(words) - 1],
-        _ => false,
+        metal.LiteralClass
+            | metal.LiteralSelector
+            | metal.Source
+            | metal.TimebaseOut
+            | metal.Hfa2
+            | metal.Hfa4
+            | metal.Float64
+            | metal.CpuOut
+            | metal.GpuOut
+            | metal.Size3
+            | metal.Viewport6
+            | metal.Scissor4
+            | metal.Float32
+            | metal.Origin3 => false,
     }
 }
 
@@ -143,7 +177,25 @@ fn valid_loans(p: Prototype, data: Bytes, out: u64, literal: Option[u64]) -> boo
             LiteralClass | LiteralSelector => return out == 0 && literal != None,
             TimebaseOut => return n == 0 && out == 8,
             CpuOut => return n == 0 && out == 16,
-            _ => {},
+            metal.UInt32
+                | metal.Length
+                | metal.NullArg
+                | metal.Handle
+                | metal.Scalar
+                | metal.Hfa2
+                | metal.Truth
+                | metal.Offset
+                | metal.Hfa4
+                | metal.Float64
+                | metal.GpuOut
+                | metal.RangeStart
+                | metal.RangeSize
+                | metal.Size3
+                | metal.Viewport6
+                | metal.Scissor4
+                | metal.Float32
+                | metal.ByteValue
+                | metal.Origin3 => {},
         }
     }
     n == 0
@@ -151,7 +203,14 @@ fn valid_loans(p: Prototype, data: Bytes, out: u64, literal: Option[u64]) -> boo
             == match p.kind {
                 Point => 16,
                 Rect => 32,
-                _ => 0,
+                metal.Nothing
+                    | metal.Integer
+                    | metal.Boolean
+                    | metal.Short
+                    | metal.Real
+                    | metal.ExportedObject
+                    | metal.CopyIn
+                    | metal.CopyOut => 0,
             }
 }
 

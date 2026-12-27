@@ -631,7 +631,7 @@ pub fn is_initial_thread(f: Foreign[Gfx]) -> bool waits {
             Ok(_) => true,
             Error(_) => false,
         },
-        _ => false,
+        Ios | Freestanding => false,
     }
 }
 
@@ -690,7 +690,7 @@ pub fn create(
             )
                 ?=> apple_error,
         ),
-        _ => return Error(unsupported()),
+        Ios | Freestanding => return Error(unsupported()),
     }
     wrap_context(take backend)
 }
@@ -1879,7 +1879,16 @@ fn acquire(mut ctx: Context, attempt: bool) -> Result[TryFrameBegin, GfxError] w
                 } else {
                     Started(Occluded)
                 },
-                Error(take e) => return Error(map_failure(take e)),
+                Error(vulkan.Unavailable(name)) => {
+                    return Error(map_failure(vulkan.Unavailable(take name)))
+                },
+                Error(vulkan.Native(name, code)) => {
+                    return Error(map_failure(vulkan.Native(take name, code)))
+                },
+                Error(vulkan.InvalidCommand) => return Error(map_failure(vulkan.InvalidCommand)),
+                Error(vulkan.Invalid) => return Error(map_failure(vulkan.Invalid)),
+                Error(vulkan.Unsupported) => return Error(map_failure(vulkan.Unsupported)),
+                Error(vulkan.EventOverflow) => return Error(map_failure(vulkan.EventOverflow)),
             }
         },
         Closed => return Error(invalid()),
@@ -1975,7 +1984,14 @@ pub fn gpu_time(
             let a = metal.poll_timestamp(mut m, frame, first) ?=> apple_error
             let b = metal.poll_timestamp(mut m, frame, last) ?=> apple_error
             match (a, b) {
-                (metal.Unsupported, _) | (_, metal.Unsupported) => Ok(Unsupported),
+                (
+                    metal.Unsupported,
+                    metal.NotReady | metal.Unsupported | metal.Expired | metal.Available(..),
+                )
+                    | (
+                        metal.NotReady | metal.Expired | metal.Available(..),
+                        metal.Unsupported,
+                    ) => Ok(Unsupported),
                 (metal.Expired, _) | (_, metal.Expired) => Ok(Expired),
                 (metal.Available(x), metal.Available(y)) => match metal.elapsed_ns(x, y) {
                     Some(ns) => Ok(Nanoseconds(ns)),

@@ -5,7 +5,7 @@ pub opaque resource type Gfx {
 } drop(s) {
     match target.os {
         Macos => native.vk_close(s.grant, s.handle),
-        _ => (),
+        Linux | Ios | Freestanding => (),
     }
 }
 
@@ -22,7 +22,7 @@ pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Gfx, GfxError] waits {
                 },
             },
         },
-        _ => Error(error_for_code(ERR_UNSUPPORTED)),
+        Linux | Ios | Freestanding => Error(error_for_code(ERR_UNSUPPORTED)),
     }
 }
 
@@ -47,6 +47,6 @@ fn transport(
             mut out,
             mut result,
         ),
-        _ => -1,
+        Linux | Ios | Freestanding => -1,
     }
 }

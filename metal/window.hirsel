@@ -380,7 +380,7 @@ pub fn place_window(
                 [Quad(r[0] + (r[2] - w) * 0.5, r[1] + (r[3] - h) * 0.5, w, h)],
             )?
         },
-        _ => {
+        metal.Borderless | metal.Exclusive(..) => {
             set(
                 ctx.d.os,
                 ctx.d.window.app,

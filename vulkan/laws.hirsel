@@ -48,7 +48,10 @@ fn timing_law() {
     let no_gpu = adapter_properties(props.data, 0)
     match duration(no_gpu, complete, 9, 0, 63) {
         NoTimestamps => (),
-        _ => fail("missing timestamp support reported as a measurement"),
+        vulkan.NotRequested
+            | vulkan.NotReady
+            | vulkan.Expired
+            | vulkan.Nanoseconds(..) => fail("missing timestamp support reported as a measurement"),
     }
     for bits in 32u32 .. 65u32 {
         let a = adapter_properties(props.data, bits)
@@ -60,23 +63,40 @@ fn timing_law() {
         )
         match duration(a, delayed, 9, 0, 63) {
             NotReady => (),
-            _ => fail("read an unavailable timestamp"),
+            vulkan.NoTimestamps
+                | vulkan.NotRequested
+                | vulkan.Expired
+                | vulkan.Nanoseconds(..) => fail("read an unavailable timestamp"),
         }
         match duration(a, complete, 11, 0, 63) {
             Expired => (),
-            _ => fail("reused an earlier frame in this slot"),
+            vulkan.NoTimestamps
+                | vulkan.NotRequested
+                | vulkan.NotReady
+                | vulkan.Nanoseconds(..) => fail("reused an earlier frame in this slot"),
         }
         match duration(a, complete, 9, 0, 1) {
             NotRequested => (),
-            _ => fail("accepted stale available data for an unwritten query"),
+            vulkan.NoTimestamps
+                | vulkan.NotReady
+                | vulkan.Expired
+                | vulkan.Nanoseconds(
+                    ..,
+                ) => fail("accepted stale available data for an unwritten query"),
         }
         match duration(a, complete, 9, 0, 63) {
             Nanoseconds(ns) => assert(float.eq(ns, 2.5)),
-            _ => fail("missing wrapped duration"),
+            vulkan.NoTimestamps
+                | vulkan.NotRequested
+                | vulkan.NotReady
+                | vulkan.Expired => fail("missing wrapped duration"),
         }
         match duration(a, complete, 9, 63, 63) {
             Nanoseconds(ns) => assert(float.eq(ns, 0.0)),
-            _ => fail("lost a zero-duration sample"),
+            vulkan.NoTimestamps
+                | vulkan.NotRequested
+                | vulkan.NotReady
+                | vulkan.Expired => fail("lost a zero-duration sample"),
         }
     }
 }
@@ -588,7 +608,17 @@ fn clipboard_law() -> Result[(), Failure] waits {
             Ok(0) => assert((mode == 0 || mode == 4) && out == b"abc" && len[0] == 3),
             Error(Unavailable(name)) => assert(mode == 1 && name == "clipboard.read"),
             Error(Invalid) => assert(mode == 2 || mode == 3),
-            _ => fail("incorrect clipboard read result"),
+            Ok(..)
+                | Error(
+                    vulkan.Unavailable(..)
+                        | vulkan.Native(..)
+                        | vulkan.InvalidCommand
+                        | vulkan.Invalid
+                        | vulkan.Unsupported
+                        | vulkan.Busy
+                        | vulkan.Recreate
+                        | vulkan.EventOverflow,
+                ) => fail("incorrect clipboard read result"),
         }
         if mode >= 1 && mode <= 3 {
             assert(list.is_empty(out) && len[0] == 0)
@@ -600,7 +630,17 @@ fn clipboard_law() -> Result[(), Failure] waits {
         pump(os, mut w)?
         match event(os, mut w, text_event(30, 1, [0, 303], "text/plain")) {
             Error(Unavailable(name)) => assert(name == "clipboard.write"),
-            _ => fail("failed source write was accepted"),
+            Ok(..)
+                | Error(
+                    vulkan.Unavailable(..)
+                        | vulkan.Native(..)
+                        | vulkan.InvalidCommand
+                        | vulkan.Invalid
+                        | vulkan.Unsupported
+                        | vulkan.Busy
+                        | vulkan.Recreate
+                        | vulkan.EventOverflow,
+                ) => fail("failed source write was accepted"),
         }
         if mode != 4 {
             event(os, mut w, received(30, 2, [], 12))?
@@ -614,7 +654,17 @@ fn clipboard_law() -> Result[(), Failure] waits {
         event(os, mut w, received(9, 2, [101, 6], 14))?
         match set_clipboard_text(os, mut w, b"no") {
             Error(Unavailable(name)) => assert(name == "clipboard.focus"),
-            _ => fail("clipboard publication without keyboard focus"),
+            Ok(..)
+                | Error(
+                    vulkan.Unavailable(..)
+                        | vulkan.Native(..)
+                        | vulkan.InvalidCommand
+                        | vulkan.Invalid
+                        | vulkan.Unsupported
+                        | vulkan.Busy
+                        | vulkan.Recreate
+                        | vulkan.EventOverflow,
+                ) => fail("clipboard publication without keyboard focus"),
         }
         close_window(os, take w)
     }
@@ -731,7 +781,17 @@ fn repeated_state_law(mut c: Context, draw: Bytes) -> Result[(), Failure] waits 
     let os = Virtual(take invoke, None)
     match frame_encode(os, mut c, stream) {
         Error(Unavailable(s)) => assert(s == "observed draw"),
-        _ => fail("missing draw after dynamic state changes"),
+        Ok(..)
+            | Error(
+                vulkan.Unavailable(..)
+                    | vulkan.Native(..)
+                    | vulkan.InvalidCommand
+                    | vulkan.Invalid
+                    | vulkan.Unsupported
+                    | vulkan.Busy
+                    | vulkan.Recreate
+                    | vulkan.EventOverflow,
+            ) => fail("missing draw after dynamic state changes"),
     }
     Ok(())
 }
@@ -928,7 +988,17 @@ fn command_law() -> Result[(), Failure] waits {
     )
     match frame_encode(os, mut c, stream) {
         Error(Unavailable(s)) => assert(s == "observed draw"),
-        _ => fail("wire draw did not reach Vulkan"),
+        Ok(..)
+            | Error(
+                vulkan.Unavailable(..)
+                    | vulkan.Native(..)
+                    | vulkan.InvalidCommand
+                    | vulkan.Invalid
+                    | vulkan.Unsupported
+                    | vulkan.Busy
+                    | vulkan.Recreate
+                    | vulkan.EventOverflow,
+            ) => fail("wire draw did not reach Vulkan"),
     }
     assert(c.phase == 1 && c.textures[1].layout == 0)
     repeated_state_law(mut c, stream)?
@@ -941,16 +1011,25 @@ fn command_law() -> Result[(), Failure] waits {
     c.frames[1].marks = 0x8000000000000001
     match gpu_time(os, c, 2, 0, 63)? {
         NotReady => (),
-        _ => fail("reported old results before queued reset completed"),
+        vulkan.NoTimestamps
+            | vulkan.NotRequested
+            | vulkan.Expired
+            | vulkan.Nanoseconds(..) => fail("reported old results before queued reset completed"),
     }
     assert(frame_begin(os, mut c, true)? == 4)
     match gpu_time(os, c, 2, 0, 63)? {
         Nanoseconds(ns) => assert(float.eq(ns, 3.0)),
-        _ => fail("retired query unavailable after slot acquisition"),
+        vulkan.NoTimestamps
+            | vulkan.NotRequested
+            | vulkan.NotReady
+            | vulkan.Expired => fail("retired query unavailable after slot acquisition"),
     }
     match gpu_time(os, c, 4, 0, 63)? {
         NotReady => (),
-        _ => fail("read retired results as current frame"),
+        vulkan.NoTimestamps
+            | vulkan.NotRequested
+            | vulkan.Expired
+            | vulkan.Nanoseconds(..) => fail("read retired results as current frame"),
     }
     Ok(())
 }
@@ -990,7 +1069,17 @@ fn validation_law() -> Result[(), Failure] {
     let plain = empty_context(8, 8)
     match validation_counts(plain) {
         Error(Unsupported) => (),
-        _ => fail("disabled context exposed validation counters"),
+        Ok(..)
+            | Error(
+                vulkan.Unavailable(..)
+                    | vulkan.Native(..)
+                    | vulkan.InvalidCommand
+                    | vulkan.Invalid
+                    | vulkan.Unsupported
+                    | vulkan.Busy
+                    | vulkan.Recreate
+                    | vulkan.EventOverflow,
+            ) => fail("disabled context exposed validation counters"),
     }
     let mut reopened = empty_context(8, 8)
     reopened.validation = Some(Validation(errors: 0, warnings: 0, info: 0, info_enabled: true))
@@ -1201,7 +1290,17 @@ fn loan_law() -> Result[(), Failure] waits {
         match next_event(os) {
             Error(Invalid) => assert(queue != 73 && queue != 78),
             Error(EventOverflow) => assert(queue == 73 || queue == 78),
-            _ => fail("event retry accepted a lost or malformed FIFO head"),
+            Ok(..)
+                | Error(
+                    vulkan.Unavailable(..)
+                        | vulkan.Native(..)
+                        | vulkan.InvalidCommand
+                        | vulkan.Invalid
+                        | vulkan.Unsupported
+                        | vulkan.Busy
+                        | vulkan.Recreate
+                        | vulkan.EventOverflow,
+                ) => fail("event retry accepted a lost or malformed FIFO head"),
         }
     }
     Ok(())
@@ -1225,7 +1324,17 @@ fn wide_loan_law() -> Result[(), Failure] waits {
                     assert(list.len(e.args) == 8 && e.text == "wl_seat")
                 }
             },
-            _ => fail("short-loan retry did not preserve the event"),
+            Ok(None | Some(..))
+                | Error(
+                    vulkan.Unavailable(..)
+                        | vulkan.Native(..)
+                        | vulkan.InvalidCommand
+                        | vulkan.Invalid
+                        | vulkan.Unsupported
+                        | vulkan.Busy
+                        | vulkan.Recreate
+                        | vulkan.EventOverflow,
+                ) => fail("short-loan retry did not preserve the event"),
         }
     }
     Ok(())
@@ -1322,7 +1431,12 @@ fn poll_law() -> Result[(), Failure] waits {
                 (mode == 4 && name == "poll.revents" && rc == 16)
                     || (mode == 7 && name == "poll" && rc == 0xffffffff),
             ),
-            Error(e) => return Error(e),
+            Error(InvalidCommand) => return Error(InvalidCommand),
+            Error(Invalid) => return Error(Invalid),
+            Error(Unsupported) => return Error(Unsupported),
+            Error(Busy) => return Error(Busy),
+            Error(Recreate) => return Error(Recreate),
+            Error(EventOverflow) => return Error(EventOverflow),
             Ok(()) => assert(mode < 4 || mode == 9),
         }
         simple(os, "wl_display_disconnect", [10])?
@@ -1339,7 +1453,17 @@ fn reject_projection(
     let os = Virtual(refuse_call, None)
     match call(os, name, args, mask, mut p) {
         Error(Invalid) => Ok(()),
-        _ => fail("projection was not rejected"),
+        Ok(..)
+            | Error(
+                vulkan.Unavailable(..)
+                    | vulkan.Native(..)
+                    | vulkan.InvalidCommand
+                    | vulkan.Invalid
+                    | vulkan.Unsupported
+                    | vulkan.Busy
+                    | vulkan.Recreate
+                    | vulkan.EventOverflow,
+            ) => fail("projection was not rejected"),
     }
 }
 
@@ -1369,7 +1493,9 @@ fn catalog_law() -> Result[(), Failure] {
     assert(project("close", [0x100000003], 0, block(0))?.code == 101)
     match upload.family {
         ProtocolUpload => (),
-        _ => fail("expected Wayland protocol upload"),
+        vulkan.Vulkan
+            | vulkan.WaylandClient
+            | vulkan.Xkb => fail("expected Wayland protocol upload"),
     }
     assert(project("wl_proxy_add_dispatcher", [70, 71, 72, 0], 0, block(0))?.code == 211)
     assert(interface_case("wl_compositor_interface")? == 214)
@@ -1440,7 +1566,17 @@ fn projection_law() -> Result[(), Failure] waits {
         } else {
             match result {
                 Error(Unavailable(_)) => (),
-                _ => fail("missing transport failure"),
+                Ok(..)
+                    | Error(
+                        vulkan.Unavailable(..)
+                            | vulkan.Native(..)
+                            | vulkan.InvalidCommand
+                            | vulkan.Invalid
+                            | vulkan.Unsupported
+                            | vulkan.Busy
+                            | vulkan.Recreate
+                            | vulkan.EventOverflow,
+                    ) => fail("missing transport failure"),
             }
         }
         let mut info = device_info(2, windowed)
@@ -1480,7 +1616,17 @@ fn projection_law() -> Result[(), Failure] waits {
     reject_projection("memcpy", [0, 0, 8], 3, block(8))?
     match raw(os, "unlisted", []) {
         Error(Unavailable(_)) => (),
-        _ => fail("open symbol selection")
+        Ok(..)
+            | Error(
+                vulkan.Unavailable(..)
+                    | vulkan.Native(..)
+                    | vulkan.InvalidCommand
+                    | vulkan.Invalid
+                    | vulkan.Unsupported
+                    | vulkan.Busy
+                    | vulkan.Recreate
+                    | vulkan.EventOverflow,
+            ) => fail("open symbol selection")
     }
     assert(raw(os, "vkCmdSetDepthBias", [7, 0x80000000, 0, 0xbf800000])? == 0)
     assert(raw(os, "mmap", [0, 1024, 1, 2, 3, 0])? == 0xffffffffffffffff)
@@ -1495,11 +1641,31 @@ fn projection_law() -> Result[(), Failure] waits {
     assert(transport("vkCreateInstance", 0, [0xfffffffc])? == 0xfffffffc)
     match transport("vkCreateInstance", -1, [0]) {
         Error(Unavailable(_)) => (),
-        _ => fail("lost missing operation")
+        Ok(..)
+            | Error(
+                vulkan.Unavailable(..)
+                    | vulkan.Native(..)
+                    | vulkan.InvalidCommand
+                    | vulkan.Invalid
+                    | vulkan.Unsupported
+                    | vulkan.Busy
+                    | vulkan.Recreate
+                    | vulkan.EventOverflow,
+            ) => fail("lost missing operation")
     }
     match transport("vkCreateInstance", -2, [0]) {
         Error(Invalid) => (),
-        _ => fail("lost bad projection")
+        Ok(..)
+            | Error(
+                vulkan.Unavailable(..)
+                    | vulkan.Native(..)
+                    | vulkan.InvalidCommand
+                    | vulkan.Invalid
+                    | vulkan.Unsupported
+                    | vulkan.Busy
+                    | vulkan.Recreate
+                    | vulkan.EventOverflow,
+            ) => fail("lost bad projection")
     }
     let mut swapped = protocol_header()
     wide(mut swapped, 16, 406)
@@ -1535,7 +1701,13 @@ fn projection_law() -> Result[(), Failure] waits {
     let probe_os = Virtual(observe_probe, None)
     match probe(probe_os) {
         Error(Unavailable(message)) => assert(message == "observed readback"),
-        Error(e) => return Error(e),
+        Error(Native(name, code)) => return Error(Native(take name, code)),
+        Error(InvalidCommand) => return Error(InvalidCommand),
+        Error(Invalid) => return Error(Invalid),
+        Error(Unsupported) => return Error(Unsupported),
+        Error(Busy) => return Error(Busy),
+        Error(Recreate) => return Error(Recreate),
+        Error(EventOverflow) => return Error(EventOverflow),
         Ok(_) => fail("a real readback is required"),
     }
     Ok(())

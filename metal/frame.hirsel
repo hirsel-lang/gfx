@@ -48,13 +48,17 @@ fn execute_step(
                 state.mark += 1
             }
         },
-        _ => {},
+        metal.Issue(..) | metal.Finish | metal.Stamp(..) => {},
     }
     match step {
         Compute | Blit => {
             let compute = match step {
                 Compute => true,
-                _ => false
+                metal.Blit
+                    | metal.Render(..)
+                    | metal.Issue(..)
+                    | metal.Finish
+                    | metal.Stamp(..) => false
             }
             let s = samples
             if counter != 0 && (s.start != SKIP || s.stop != SKIP) {

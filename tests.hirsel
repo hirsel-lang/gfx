@@ -120,7 +120,24 @@ fn law_command_payload_boundaries() -> Result[(), gfx.GfxError] {
                     assert(byte == 0xab)
                 }
             },
-            _ => fail("wrong command for push constant"),
+            cmd.Barrier(..)
+                | cmd.CopyBuffer(..)
+                | cmd.FillZero(..)
+                | cmd.BindCompute(..)
+                | cmd.Dispatch(..)
+                | cmd.DispatchIndirect(..)
+                | cmd.BeginRender(..)
+                | cmd.SetDynamicState(..)
+                | cmd.SetDynamicStateWithDepthRange(..)
+                | cmd.BindGraphics(..)
+                | cmd.BindIndex(..)
+                | cmd.DrawIndexed(..)
+                | cmd.DrawIndexedIndirect(..)
+                | cmd.DrawIndexedIndirectCount(..)
+                | cmd.EndRender
+                | cmd.Timestamp(..)
+                | cmd.CopyTextureToBuffer(..)
+                | cmd.DrawSdfDecals(..) => fail("wrong command for push constant"),
         }
         wire[6] = offset + 1
         if let Ok(_) = cmd.decode_all(wire) {
@@ -143,7 +160,24 @@ fn law_command_payload_boundaries() -> Result[(), gfx.GfxError] {
                     assert(kind <= cmd.INDEX_U32 && index == kind)
                     assert(id == 17 && off == 0xffffffffffffffff)
                 },
-                _ => fail("wrong command for index binding"),
+                cmd.Barrier(..)
+                    | cmd.CopyBuffer(..)
+                    | cmd.FillZero(..)
+                    | cmd.BindCompute(..)
+                    | cmd.PushConst(..)
+                    | cmd.Dispatch(..)
+                    | cmd.DispatchIndirect(..)
+                    | cmd.BeginRender(..)
+                    | cmd.SetDynamicState(..)
+                    | cmd.SetDynamicStateWithDepthRange(..)
+                    | cmd.BindGraphics(..)
+                    | cmd.DrawIndexed(..)
+                    | cmd.DrawIndexedIndirect(..)
+                    | cmd.DrawIndexedIndirectCount(..)
+                    | cmd.EndRender
+                    | cmd.Timestamp(..)
+                    | cmd.CopyTextureToBuffer(..)
+                    | cmd.DrawSdfDecals(..) => fail("wrong command for index binding"),
             },
         }
     }
@@ -331,7 +365,23 @@ fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
                         || float.to_bits32(high) != max_bits {
                         fail("wrong explicit viewport depth range")
                     },
-                    _ => fail("wrong viewport opcode"),
+                    cmd.Barrier(..)
+                        | cmd.CopyBuffer(..)
+                        | cmd.FillZero(..)
+                        | cmd.BindCompute(..)
+                        | cmd.PushConst(..)
+                        | cmd.Dispatch(..)
+                        | cmd.DispatchIndirect(..)
+                        | cmd.BeginRender(..)
+                        | cmd.BindGraphics(..)
+                        | cmd.BindIndex(..)
+                        | cmd.DrawIndexed(..)
+                        | cmd.DrawIndexedIndirect(..)
+                        | cmd.DrawIndexedIndirectCount(..)
+                        | cmd.EndRender
+                        | cmd.Timestamp(..)
+                        | cmd.CopyTextureToBuffer(..)
+                        | cmd.DrawSdfDecals(..) => fail("wrong viewport opcode"),
                 }
             },
         }

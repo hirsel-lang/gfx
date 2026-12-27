@@ -154,7 +154,8 @@ fn first_equal(rows: Bytes, count: u64, stride: u64) -> List[u32] {
                 list.slice(rows, y * stride, (y + 1) * stride),
             ) {
                 Equal => order.compare(a, b),
-                other => other,
+                Less => Less,
+                Greater => Greater,
             }
         },
     )

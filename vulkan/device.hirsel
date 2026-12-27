@@ -254,7 +254,14 @@ fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] waits {
             let mut info = device_info(int.narrow(j), c.surface != 0)
             match create_handle(os, "vkCreateDevice", gpu, mut info) {
                 Error(Native(_, _)) => continue,
-                Error(e) => return Error(e),
+                Error(vulkan.Unavailable(name)) => return Error(vulkan.Unavailable(take name)),
+                Error(vulkan.Native(name, code)) => return Error(vulkan.Native(take name, code)),
+                Error(vulkan.InvalidCommand) => return Error(vulkan.InvalidCommand),
+                Error(vulkan.Invalid) => return Error(vulkan.Invalid),
+                Error(vulkan.Unsupported) => return Error(vulkan.Unsupported),
+                Error(vulkan.Busy) => return Error(vulkan.Busy),
+                Error(vulkan.Recreate) => return Error(vulkan.Recreate),
+                Error(vulkan.EventOverflow) => return Error(vulkan.EventOverflow),
                 Ok(dev) => {
                     c.device = dev
                     c.max_draws = arg(props.data, 560)
@@ -364,7 +371,13 @@ fn layer_absent(e: Failure) -> bool {
             name,
             code,
         ) => name == "vkCreateInstance" && (code == 0xfffffffau32 || code == 0xfffffff9u32),
-        _ => false,
+        vulkan.Unavailable(..)
+            | vulkan.InvalidCommand
+            | vulkan.Invalid
+            | vulkan.Unsupported
+            | vulkan.Busy
+            | vulkan.Recreate
+            | vulkan.EventOverflow => false,
     }
 }
 
