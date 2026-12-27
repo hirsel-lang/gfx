@@ -141,7 +141,10 @@ fn instance_info_with_validation(windowed: bool) -> Packet {
     list.append(mut p.data, b"VK_LAYER_KHRONOS_validation")
     list.push(mut p.data, 0)
 
-    let extensions = list.len(p.data)
+    // The table holds pointers, so it starts on an 8-byte boundary.
+    let extensions = (list.len(p.data) + 7) / 8 * 8
+    let padding = extensions - list.len(p.data)
+    list.fill(mut p.data, padding, 0)
     ptr(mut p, 56, extensions)
     let count = if windowed {
         3u64
