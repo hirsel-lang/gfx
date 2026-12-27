@@ -11,6 +11,7 @@ pkg_v1.Package(
         ("cmd.hirsel", "cmd"),
         ("pacer.hirsel", "pacer"),
         ("voxel.hirsel", "voxel"),
+        ("mesh.hirsel", "mesh"),
         ("native.hirsel", "native"),
         ("metal/gfx.hirsel", "metal"),
         ("metal/apple.hirsel", "metal"),
@@ -44,6 +45,7 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [
             ("tests.hirsel", "tests"),
+            ("mesh_laws.hirsel", "mesh_laws"),
             ("error_laws.hirsel", "gfx"),
             ("resource_laws.hirsel", "gfx"),
             ("vulkan/laws.hirsel", "vulkan"),

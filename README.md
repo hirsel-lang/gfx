@@ -13,6 +13,7 @@ archives or a package build script.
 | `vulkan/` | Vulkan packet projection, device, frame, pipeline, Wayland, and input implementation |
 | `metal/` | Metal commands, counters, resources, AppKit windowing, and input |
 | `native.hirsel` | Target-specific System bindings |
+| `mesh.hirsel` | Vertex deduplication and vertex-fetch order on the CPU |
 | `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel` | Command stream, pacing, and packed geometry helpers |
 | `tests.hirsel`, `vulkan/laws.hirsel` | Pure package laws and packet-level checks |
 
@@ -101,6 +102,28 @@ and currently return `ERR_UNSUPPORTED`.
 Window creation requires a System runtime that accepts the extended Wayland
 protocol table and geometry events. Runtimes that only accept the original
 seven interfaces reject setup before output discovery.
+
+## Mesh vertex order
+
+`gfx.mesh` merges equal vertices and puts them in the order the indices use
+them. It works on bytes and needs no window, device or runtime grant. The
+dependency still declares `authority: [Foreign]` for gfx's native bindings.
+
+```hirsel
+let out = gfx.mesh.dedup_draws(vertices, 32, indices, U16, Buffer, draws)?
+```
+
+`draws` lists the index range and vertex range of each model, in buffer order
+and without overlap. Pass `Buffer` when indices count from the start of the
+vertex buffer and `Draw` when they count from the draw's first vertex. The
+result has new vertex and index bytes and the new vertex range of each draw.
+Index ranges, triangle order and index width do not change, and vertices never
+move from one draw to another. `order_draws` reorders without merging.
+
+Vertices are compared as bytes, so `-0.0` and `0.0` stay apart. Vertices no
+index uses are left out. An index or count that does not fit is a `MeshError`.
+For vertices in several streams, build a `VertexRemap` with `dedup_remap` or
+`order_remap` and apply it with `remap_indices` and `remap_vertices`.
 
 ## Deterministic UI fixture
 
