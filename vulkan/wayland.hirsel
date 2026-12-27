@@ -551,22 +551,31 @@ fn geometry_strings(e: Event) -> bool {
     let n = list.len(raw_text)
     let make = e.args[5]
     let model = e.args[6]
-    if make == 0 || model == 0 {
-        if make == 0 && model == 0 {
-            return n == 0
-        }
-        for octet in raw_text {
-            if octet == 0 {
-                return false
-            }
-        }
-        return (make | model) == n + 1
-    }
-    if make > n || model != ((make << 32) | (n - make + 1)) {
+    let make_size = make & 0xffffffff
+    let model_offset = model >> 32
+    let model_size = model & 0xffffffff
+    if make >> 32 != 0 {
         return false
     }
-    for i in 0u64 .. n {
-        if (raw_text[i] == 0) != (i == make - 1) {
+    if make_size == 0 {
+        return false
+    }
+    if model_size == 0 {
+        return false
+    }
+    let make_length = make_size - 1
+    let model_length = model_size - 1
+    if model_offset != make_length {
+        return false
+    }
+    if model_offset > n {
+        return false
+    }
+    if model_length != n - model_offset {
+        return false
+    }
+    for octet in raw_text {
+        if octet == 0 {
             return false
         }
     }

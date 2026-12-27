@@ -216,7 +216,7 @@ length). Bounded loans supply the argument words and UTF-8 bytes. Status
 head and only writes the header. The package starts with six argument
 slots, grows to eight for geometry and loans up to 65,535 text bytes. It
 retries once and requires all five header words to match. Geometry carries
-NUL-separated make and model strings with byte offsets and lengths.
+concatenated make and model strings with byte offsets and lengths.
 Status −2 signals invalid data. Status −1 means fatal queue loss and
 propagates as `EventOverflow`, exposed by gfx as `ERR_EVENT_OVERFLOW`. The runtime closes rejected and undrained fds.
 

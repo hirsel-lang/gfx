@@ -375,14 +375,14 @@ fn output_law() -> Result[(), Failure] waits {
     }
     let wl = queued_input([
         text_event(9, 0, [41, 0, 4], "wl_output"),
-        text_event(51, 0, [11, 22, 400, 300, 0, 1, 0x100000001, 0], "\0"),
+        text_event(51, 0, [11, 22, 400, 300, 0, 1, 1, 0], ""),
         received(51, 1, [1, 1280, 720, 60000], 2),
         received(51, 1, [2, 1024, 768, 60000], 2),
         received(51, 3, [2], 3),
         received(51, 2, [], 4),
         received(8, 0, [51], 5),
         text_event(9, 0, [42, 0, 1], "wl_output"),
-        text_event(52, 0, [0xfffffff0, 0, 400, 300, 0, 3, 0x300000004, 0], "AB\0XYZ"),
+        text_event(52, 0, [0xfffffff0, 0, 400, 300, 0, 3, 0x200000004, 0], "ABXYZ"),
         received(52, 1, [1, 800, 600, 50000], 6),
         received(8, 0, [52], 7),
         received(8, 1, [52], 8),
@@ -400,7 +400,7 @@ fn output_law() -> Result[(), Failure] waits {
     assert(get_displays(mut w, mut displays) == 2 && displays[7] == 240)
     event(os, mut w, received(51, 2, [], 9))?
     assert(get_displays(mut w, mut displays) == 2 && displays[7] == 360)
-    if let Ok(()) = event(os, mut w, text_event(51, 0, [0, 0, 0, 0, 0, 1, 1, 0], "\0")) {
+    if let Ok(()) = event(os, mut w, text_event(51, 0, [0, 0, 0, 0, 0, 1, 0x100000001, 0], "")) {
         fail("overlapping geometry strings")
     }
     let mut modes: List[u32] = list.with_capacity(3)
