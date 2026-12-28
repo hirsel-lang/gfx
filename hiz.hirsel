@@ -1,0 +1,219 @@
+/// Whether smaller depths are nearer, or larger ones as with `PSO_REVERSE_Z`.
+pub type DepthOrder: key + cross = LessIsNearer | GreaterIsNearer
+
+/// A depth image and its halvings, each texel the farthest depth of the pixels it covers. Level
+/// sizes round down as those of a texture do, and the last texel of an odd row or column also covers
+/// the pixel left over.
+pub opaque type DepthPyramid {
+    texels: List[f32],
+    levels: List[DepthLevel],
+    order: DepthOrder,
+}
+
+type DepthLevel: cross {
+    first: u64,
+    width: u64,
+    height: u64,
+}
+
+/// Pixels `left .. right` and `top .. bottom` with row 0 on top, and the nearest depth in them.
+pub type ScreenRect: cross {
+    left: u64,
+    top: u64,
+    right: u64,
+    bottom: u64,
+    nearest: f32,
+}
+
+/// `Unknown`: a part is beside or behind the camera, so draw it.
+pub type ScreenBounds: cross = OffScreen | OnScreen(ScreenRect) | Unknown
+
+/// Takes the depth rows from top to bottom. `None` when their number is not `width * height`, when
+/// there are none, or when one is NaN.
+pub fn depth_pyramid(
+    width: u64,
+    height: u64,
+    take depth: List[f32],
+    order: DepthOrder,
+) -> Option[DepthPyramid] {
+    let count = list.len(depth)
+    if count == 0 || width == 0 || count % width != 0 || count / width != height {
+        return None
+    }
+    for z in depth {
+        if !float.eq(z, z) {
+            return None
+        }
+    }
+    let mut p = DepthPyramid(
+        texels: take depth,
+        levels: [DepthLevel(first: 0, width: width, height: height)],
+        order: order,
+    )
+    let mut above = p.levels[0]
+    while above.width > 1 || above.height > 1 {
+        let level = DepthLevel(
+            first: list.len(p.texels),
+            width: half(above.width),
+            height: half(above.height),
+        )
+        for y in 0u64 .. level.height {
+            for x in 0u64 .. level.width {
+                let z = farthest(
+                    p,
+                    above,
+                    (x * 2, y * 2),
+                    (covered_end(x, above.width), covered_end(y, above.height)),
+                )
+                list.push(mut p.texels, z)
+            }
+        }
+        list.push(mut p.levels, level)
+        above = level
+    }
+    Some(p)
+}
+
+fn half(size: u64) -> u64 noalloc {
+    if size == 1 {
+        1
+    } else {
+        size / 2
+    }
+}
+
+// The end of the texels that texel x of the next level covers.
+fn covered_end(x: u64, size: u64) -> u64 noalloc {
+    if x + 1 == half(size) {
+        size
+    } else {
+        x * 2 + 2
+    }
+}
+
+fn farthest(p: DepthPyramid, level: DepthLevel, from: (u64, u64), to: (u64, u64)) -> f32 noalloc {
+    let (left, top) = from
+    let (right, bottom) = to
+    let mut out = p.texels[level.first + top * level.width + left]
+    for y in top .. bottom {
+        for x in left .. right {
+            let z = p.texels[level.first + y * level.width + x]
+            if nearer(p.order, out, z) {
+                out = z
+            }
+        }
+    }
+    out
+}
+
+fn nearer(order: DepthOrder, a: f32, b: f32) -> bool noalloc {
+    match order {
+        LessIsNearer => float.lt(a, b),
+        GreaterIsNearer => float.gt(a, b),
+    }
+}
+
+/// Whether every pixel of the rectangle holds something nearer than `rect.nearest`. Reads at most four
+/// texels, so it also returns false for some hidden rectangles, and for one that is empty or leaves
+/// the image.
+pub fn occluded(p: DepthPyramid, rect: ScreenRect) -> bool noalloc {
+    let base = p.levels[0]
+    if rect.left >= rect.right
+        || rect.top >= rect.bottom
+        || rect.right > base.width
+        || rect.bottom > base.height {
+        return false
+    }
+    let mut k = 0u64
+    while ((rect.right - 1) >> k) - (rect.left >> k) > 1
+        || ((rect.bottom - 1) >> k) - (rect.top >> k) > 1 {
+        k += 1
+    }
+    let level = p.levels[k]
+    let far = farthest(
+        p,
+        level,
+        (order.min(rect.left >> k, level.width - 1), order.min(rect.top >> k, level.height - 1)),
+        (
+            order.min((rect.right - 1) >> k, level.width - 1) + 1,
+            order.min((rect.bottom - 1) >> k, level.height - 1) + 1,
+        ),
+    )
+    nearer(p.order, far, rect.nearest)
+}
+
+/// Where a box lands on the screen, with a sixteenth of a pixel and a millionth of the depth to
+/// spare for 32-bit rounding. `view_proj` is stored by column, clip depth runs from 0 to w, and y
+/// points up as in a gfx camera.
+pub fn project_box(
+    view_proj: Inline[f32, 16],
+    lo: Inline[f32, 3],
+    hi: Inline[f32, 3],
+    width: u64,
+    height: u64,
+    order: DepthOrder,
+) -> ScreenBounds noalloc {
+    let mut low = Vec3(x: 0.0, y: 0.0, z: 0.0)
+    let mut high = low
+    for corner in 0u64 .. 8 {
+        let mut clip: Inline[f64, 4] = [0.0; 4]
+        for row in 0u64 .. 4 {
+            clip[row] = float.widen(view_proj[12 + row])
+            for axis in 0u64 .. 3 {
+                let at = if (corner >> axis) & 1 == 0 {
+                    lo[axis]
+                } else {
+                    hi[axis]
+                }
+                clip[row] += float.widen(view_proj[axis * 4 + row]) * float.widen(at)
+            }
+        }
+        if !float.gt(clip[3], 0.0) {
+            return Unknown
+        }
+        let p = Vec3(x: clip[0] / clip[3], y: clip[1] / clip[3], z: clip[2] / clip[3])
+        if corner == 0 {
+            low = p
+            high = p
+        }
+        low = vec_min(low, p)
+        high = vec_max(high, p)
+    }
+    if !finite(low) || !finite(high) {
+        return Unknown
+    }
+    let across: f64 = float.from_int(width)
+    let down: f64 = float.from_int(height)
+    let left = pixel(float.floor((low.x + 1.0) / 2.0 * across - 0.0625), width)
+    let right = pixel(float.ceil((high.x + 1.0) / 2.0 * across + 0.0625), width)
+    let top = pixel(float.floor((1.0 - high.y) / 2.0 * down - 0.0625), height)
+    let bottom = pixel(float.ceil((1.0 - low.y) / 2.0 * down + 0.0625), height)
+    if left >= right || top >= bottom || float.gt(low.z, 1.00001) || float.lt(high.z, -0.00001) {
+        return OffScreen
+    }
+    let nearest = match order {
+        LessIsNearer => low.z - float.abs(low.z) * 0.000001,
+        GreaterIsNearer => high.z + float.abs(high.z) * 0.000001,
+    }
+    OnScreen(ScreenRect(
+        left: left,
+        top: top,
+        right: right,
+        bottom: bottom,
+        nearest: float.narrow(nearest),
+    ))
+}
+
+fn finite(a: Vec3) -> bool noalloc {
+    float.lt(float.abs(a.x) + float.abs(a.y) + float.abs(a.z), 1.0e300)
+}
+
+fn pixel(x: f64, size: u64) -> u64 noalloc {
+    if !float.gt(x, 0.0) {
+        return 0
+    }
+    match float.to_int::[f64, u64](x) {
+        Ok(n) => order.min(n, size),
+        Error(_) => size,
+    }
+}

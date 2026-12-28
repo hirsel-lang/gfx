@@ -1,0 +1,439 @@
+/// The most vertices and triangles one meshlet may hold: 3 to 256 vertices, 1 to 512 triangles.
+pub type MeshletLimits: key + cross {
+    vertices: u64,
+    triangles: u64,
+}
+
+/// A part of `Meshlets.vertices` and one of `Meshlets.triangles`.
+pub type Meshlet: key + cross {
+    first_vertex: u32,
+    vertex_count: u32,
+    first_triangle: u32,
+    triangle_count: u32,
+}
+
+/// `vertices` holds numbers of mesh vertices. Each triangle is one word with its corners in bits 0,
+/// 8 and 16, counted from the meshlet's `first_vertex`.
+pub type Meshlets {
+    meshlets: List[Meshlet],
+    vertices: List[u32],
+    triangles: List[u32],
+}
+
+/// A sphere around a meshlet and a cone around the normals of its counterclockwise triangles.
+/// A camera sees only back faces when
+/// `dot(center - camera, cone_axis) >= cone_cutoff * length(center - camera) + radius`, in the space
+/// of the vertices. `cone_cutoff` leaves room for 32-bit rounding, and is 2 when the normals spread
+/// too far for any camera to pass.
+pub type MeshletBounds: cross {
+    center: Inline[f32, 3],
+    radius: f32,
+    cone_axis: Inline[f32, 3],
+    cone_cutoff: f32,
+}
+
+// How many triangles around one vertex are looked at for each choice, so that a vertex shared by
+// most of the mesh does not make the search quadratic.
+const FAN: u64 = 32
+
+type Around {
+    corners: List[u32],
+    // The triangles at vertex v are `triangles[first[v] .. first[v + 1]]`.
+    first: List[u32],
+    triangles: List[u32],
+    // Where the unused triangles of each vertex may start.
+    next: List[u32],
+    left: List[u32],
+    used: List[bool],
+}
+
+fn read_triangles(
+    vertex_count: u64,
+    indices: Bytes,
+    format: IndexFormat,
+) -> Result[List[u32], MeshError] {
+    if vertex_count >= int.widen(UNUSED) {
+        return Error(TooManyVertices)
+    }
+    let count = index_count(indices, format)?
+    if count % 3 != 0 {
+        return Error(PartialTriangle)
+    }
+    check_indices(indices, format, whole(count, vertex_count), 0)?
+    let mut corners: List[u32] = list.with_capacity(count)
+    for k in 0u64 .. count {
+        list.push(mut corners, int.narrow(read_index(indices, format, k)))
+    }
+    Ok(corners)
+}
+
+fn around(vertex_count: u64, take corners: List[u32]) -> Around {
+    let mut first: List[u32] = list.filled(vertex_count + 1, 0)
+    for v in corners {
+        first[int.widen(v) + 1] += 1
+    }
+    let mut left: List[u32] = list.with_capacity(vertex_count)
+    for v in 0u64 .. vertex_count {
+        list.push(mut left, first[v + 1])
+        first[v + 1] += first[v]
+    }
+    let mut next: List[u32] = list.with_capacity(vertex_count)
+    list.append(mut next, list.slice(first, 0, vertex_count))
+    let mut triangles: List[u32] = list.filled(list.len(corners), 0)
+    for k in 0u64 .. list.len(corners) {
+        let v: u64 = int.widen(corners[k])
+        triangles[int.widen(next[v])] = int.narrow(k / 3)
+        next[v] += 1
+    }
+    for v in 0u64 .. vertex_count {
+        next[v] = first[v]
+    }
+    let used: List[bool] = list.filled(list.len(corners) / 3, false)
+    Around(
+        corners: take corners,
+        first: take first,
+        triangles: take triangles,
+        next: take next,
+        left: take left,
+        used: take used,
+    )
+}
+
+// How many vertices triangle t would add to the meshlet that `local` numbers.
+fn added(a: Around, local: List[u32], t: u64) -> u64 noalloc {
+    let x = a.corners[t * 3]
+    let y = a.corners[t * 3 + 1]
+    let z = a.corners[t * 3 + 2]
+    let mut n = 0u64
+    if local[int.widen(x)] == UNUSED {
+        n += 1
+    }
+    if y != x && local[int.widen(y)] == UNUSED {
+        n += 1
+    }
+    if z != x && z != y && local[int.widen(z)] == UNUSED {
+        n += 1
+    }
+    n
+}
+
+// Of the unused triangles at these vertices, one that adds the fewest vertices. Among equals it takes
+// one whose corners have the fewest triangles left, so that none stays behind alone.
+fn best_neighbour(
+    mut a: Around,
+    local: List[u32],
+    vertices: List[u32],
+) -> Option[(u64, u64, u64)] noalloc {
+    let mut best: Option[(u64, u64, u64)] = None
+    for vertex in vertices {
+        let v: u64 = int.widen(vertex)
+        let end: u64 = int.widen(a.first[v + 1])
+        let mut at: u64 = int.widen(a.next[v])
+        while at < end && a.used[int.widen(a.triangles[at])] {
+            at += 1
+        }
+        a.next[v] = int.narrow(at)
+        for k in at .. order.min(end, at + FAN) {
+            let t: u64 = int.widen(a.triangles[k])
+            if !a.used[t] {
+                let mut left = 0u64
+                for c in 0u64 .. 3 {
+                    left += int.widen(a.left[int.widen(a.corners[t * 3 + c])])
+                }
+                let found = (added(a, local, t), left, t)
+                best = match best {
+                    None => Some(found),
+                    Some(old) => {
+                        if found < old {
+                            Some(found)
+                        } else {
+                            Some(old)
+                        }
+                    },
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Splits a triangle list into meshlets of neighbouring triangles. Every triangle lands in exactly one
+/// and keeps the order of its corners. Unconnected triangles are taken in index order.
+pub fn build_meshlets(
+    vertex_count: u64,
+    indices: Bytes,
+    format: IndexFormat,
+    limits: MeshletLimits,
+) -> Result[Meshlets, MeshError] {
+    if limits.vertices < 3
+        || limits.vertices > 256
+        || limits.triangles == 0
+        || limits.triangles > 512 {
+        return Error(InvalidLimits)
+    }
+    let mut a = around(vertex_count, read_triangles(vertex_count, indices, format)?)
+    let count = list.len(a.used)
+    let mut out = Meshlets(meshlets: [], vertices: [], triangles: list.with_capacity(count))
+    let mut local: List[u32] = list.filled(vertex_count, UNUSED)
+    let mut first_vertex = 0u64
+    let mut first_triangle = 0u64
+    let mut last: Option[u64] = None
+    let mut unseen = 0u64
+    for _ in 0u64 .. count {
+        let room = limits.vertices - (list.len(out.vertices) - first_vertex)
+        // The triangles at the last one are nearly always enough. Look around the whole meshlet when
+        // they run out or no longer fit.
+        let mut near: Option[(u64, u64, u64)] = None
+        if let Some(t) = last {
+            let corners = [a.corners[t * 3], a.corners[t * 3 + 1], a.corners[t * 3 + 2]]
+            near = best_neighbour(mut a, local, inline.as_list(corners))
+            let fits = match near {
+                Some((n, _, _)) => n <= room,
+                None => false,
+            }
+            if !fits {
+                near = best_neighbour(
+                    mut a,
+                    local,
+                    list.slice(out.vertices, first_vertex, list.len(out.vertices)),
+                )
+            }
+        }
+        let t = match near {
+            Some((_, _, t)) => t,
+            None => {
+                while a.used[unseen] {
+                    unseen += 1
+                }
+                unseen
+            },
+        }
+        if added(a, local, t) > room
+            || list.len(out.triangles) - first_triangle == limits.triangles {
+            close_meshlet(mut out, mut local, first_vertex, first_triangle)
+            first_vertex = list.len(out.vertices)
+            first_triangle = list.len(out.triangles)
+        }
+        let mut word = 0u32
+        for c in 0u64 .. 3 {
+            let v: u64 = int.widen(a.corners[t * 3 + c])
+            if local[v] == UNUSED {
+                local[v] = int.narrow(list.len(out.vertices) - first_vertex)
+                list.push(mut out.vertices, int.narrow(v))
+            }
+            word = word | (local[v] << (int.narrow(c * 8) : u32))
+            a.left[v] -= 1
+        }
+        list.push(mut out.triangles, word)
+        a.used[t] = true
+        last = Some(t)
+    }
+    if count > 0 {
+        close_meshlet(mut out, mut local, first_vertex, first_triangle)
+    }
+    Ok(out)
+}
+
+fn close_meshlet(mut out: Meshlets, mut local: List[u32], first_vertex: u64, first_triangle: u64) {
+    for i in first_vertex .. list.len(out.vertices) {
+        local[int.widen(out.vertices[i])] = UNUSED
+    }
+    list.push(
+        mut out.meshlets,
+        Meshlet(
+            first_vertex: int.narrow(first_vertex),
+            vertex_count: int.narrow(list.len(out.vertices) - first_vertex),
+            first_triangle: int.narrow(first_triangle),
+            triangle_count: int.narrow(list.len(out.triangles) - first_triangle),
+        ),
+    )
+}
+
+type Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+fn vec_sub(a: Vec3, b: Vec3) -> Vec3 noalloc {
+    Vec3(x: a.x - b.x, y: a.y - b.y, z: a.z - b.z)
+}
+
+fn vec_dot(a: Vec3, b: Vec3) -> f64 noalloc {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn vec_cross(a: Vec3, b: Vec3) -> Vec3 noalloc {
+    Vec3(x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x)
+}
+
+fn vec_scale(a: Vec3, s: f64) -> Vec3 noalloc {
+    Vec3(x: a.x * s, y: a.y * s, z: a.z * s)
+}
+
+// Twice the area long, and towards the side that sees a, b and c counterclockwise.
+fn normal_of(a: Vec3, b: Vec3, c: Vec3) -> Vec3 noalloc {
+    vec_cross(vec_sub(b, a), vec_sub(c, a))
+}
+
+fn vec_middle(a: Vec3, b: Vec3) -> Vec3 noalloc {
+    Vec3(x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, z: (a.z + b.z) / 2.0)
+}
+
+fn vec_min(a: Vec3, b: Vec3) -> Vec3 noalloc {
+    Vec3(x: float_min(a.x, b.x), y: float_min(a.y, b.y), z: float_min(a.z, b.z))
+}
+
+fn vec_max(a: Vec3, b: Vec3) -> Vec3 noalloc {
+    Vec3(x: float_max(a.x, b.x), y: float_max(a.y, b.y), z: float_max(a.z, b.z))
+}
+
+// The least box around at least one point.
+fn box_of(points: List[Vec3]) -> (Vec3, Vec3) noalloc {
+    let mut lo = points[0]
+    let mut hi = lo
+    for p in points {
+        lo = vec_min(lo, p)
+        hi = vec_max(hi, p)
+    }
+    (lo, hi)
+}
+
+fn vec_length(a: Vec3) -> f64 noalloc {
+    float.sqrt(vec_dot(a, a))
+}
+
+fn vec_of(a: Inline[f32, 3]) -> Vec3 noalloc {
+    Vec3(x: float.widen(a[0]), y: float.widen(a[1]), z: float.widen(a[2]))
+}
+
+fn vec_narrow(a: Vec3) -> Inline[f32, 3] noalloc {
+    [float.narrow(a.x), float.narrow(a.y), float.narrow(a.z)]
+}
+
+// The first three floats of every row.
+fn read_positions(vertices: Bytes, stride: u64) -> Result[List[Vec3], MeshError] {
+    if stride < 12 {
+        return Error(InvalidStride)
+    }
+    let count = row_count(vertices, stride)?
+    let mut out: List[Vec3] = list.with_capacity(count)
+    for v in 0u64 .. count {
+        let mut p: Inline[f32, 3] = [0.0; 3]
+        for k in 0u64 .. 3 {
+            p[k] = float.from_bits32(list.word_le(vertices, v * stride + k * 4))
+            // False for a NaN as well.
+            if !float.le(float.abs(p[k]), 3.4028234663852886e38) {
+                return Error(NotFinite(v))
+            }
+        }
+        list.push(mut out, vec_of(p))
+    }
+    Ok(out)
+}
+
+/// Bounds of every meshlet. A vertex position is three 32-bit floats at the start of its row.
+pub fn meshlet_bounds(
+    m: Meshlets,
+    vertices: Bytes,
+    stride: u64,
+) -> Result[List[MeshletBounds], MeshError] {
+    let positions = read_positions(vertices, stride)?
+    for i in 0u64 .. list.len(m.vertices) {
+        if int.widen(m.vertices[i]) >= list.len(positions) {
+            return Error(IndexOutOfRange(i))
+        }
+    }
+    let mut out: List[MeshletBounds] = list.with_capacity(list.len(m.meshlets))
+    for part in m.meshlets {
+        list.push(mut out, bounds_of(m, part, positions))
+    }
+    Ok(out)
+}
+
+fn bounds_of(m: Meshlets, part: Meshlet, positions: List[Vec3]) -> MeshletBounds {
+    let first: u64 = int.widen(part.first_vertex)
+    let names = list.slice(m.vertices, first, first + int.widen(part.vertex_count))
+    let mut at: List[Vec3] = list.with_capacity(list.len(names))
+    for v in names {
+        list.push(mut at, positions[int.widen(v)])
+    }
+    let (lo, hi) = box_of(at)
+    let center = vec_narrow(vec_middle(lo, hi))
+    let mut radius = 0.0f64
+    for p in at {
+        radius = float_max(radius, vec_length(vec_sub(p, vec_of(center))))
+    }
+
+    let mut normals: List[Vec3] = []
+    let mut sum = Vec3(x: 0.0, y: 0.0, z: 0.0)
+    let start: u64 = int.widen(part.first_triangle)
+    for t in start .. start + int.widen(part.triangle_count) {
+        let word = m.triangles[t]
+        let a = at[int.widen(word & 255)]
+        let b = at[int.widen((word >> 8) & 255)]
+        let c = at[int.widen(word >> 16)]
+        let n = normal_of(a, b, c)
+        let length = vec_length(n)
+        if float.gt(length, 0.0) {
+            let unit = vec_scale(n, 1.0 / length)
+            list.push(mut normals, unit)
+            sum = Vec3(x: sum.x + unit.x, y: sum.y + unit.y, z: sum.z + unit.z)
+        }
+    }
+    let mut axis: Inline[f32, 3] = [0.0; 3]
+    let mut cutoff = 2.0f64
+    let length = vec_length(sum)
+    if float.gt(length, 0.0) {
+        axis = vec_narrow(vec_scale(sum, 1.0 / length))
+        // The largest sine between a normal and the axis. A cosine near 1 would lose its digits.
+        let mut sine = 0.0f64
+        let mut narrow = true
+        for n in normals {
+            narrow = narrow && float.gt(vec_dot(n, vec_of(axis)), 0.1)
+            sine = float_max(sine, vec_length(vec_cross(n, vec_of(axis))))
+        }
+        if narrow {
+            cutoff = sine + 0.00001
+        }
+    }
+    MeshletBounds(
+        center: center,
+        // The factor covers the rounding of the distances.
+        radius: narrow_up(radius * 1.0000001),
+        cone_axis: axis,
+        cone_cutoff: narrow_up(cutoff),
+    )
+}
+
+/// Whether a camera at this position sees only back faces of the meshlet, or nothing.
+pub fn cone_culled(b: MeshletBounds, camera: Inline[f32, 3]) -> bool noalloc {
+    let to_center = vec_sub(vec_of(b.center), vec_of(camera))
+    let limit = float.widen(b.cone_cutoff) * vec_length(to_center) + float.widen(b.radius)
+    float.ge(vec_dot(to_center, vec_of(b.cone_axis)), limit)
+}
+
+fn float_min(a: f64, b: f64) -> f64 noalloc {
+    if float.lt(b, a) {
+        b
+    } else {
+        a
+    }
+}
+
+fn float_max(a: f64, b: f64) -> f64 noalloc {
+    if float.gt(b, a) {
+        b
+    } else {
+        a
+    }
+}
+
+// The least 32-bit float that is not below a nonnegative x.
+fn narrow_up(x: f64) -> f32 noalloc {
+    let near: f32 = float.narrow(x)
+    if float.lt(float.widen(near), x) {
+        return float.from_bits32(float.to_bits32(near) + 1)
+    }
+    near
+}

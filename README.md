@@ -14,6 +14,7 @@ archives or a package build script.
 | `metal/` | Metal commands, counters, resources, AppKit windowing, and input |
 | `native.hirsel` | Target-specific System bindings |
 | `mesh.hirsel` | Vertex deduplication and vertex-fetch order on the CPU |
+| `meshlet.hirsel`, `simplify.hirsel`, `hiz.hirsel` | The rest of `gfx.mesh`: meshlets, simplification and occlusion tests |
 | `frame_alloc.hirsel` | Aligned GPU memory ranges, reused once their last frame completes |
 | `graph.hirsel` | Render-graph planning: pass culling, batches and transient memory |
 | `range_alloc.hirsel` | Interim private copy of `std.range_alloc`, until the CI seed has it |
@@ -170,6 +171,32 @@ Vertices are compared as bytes, so `-0.0` and `0.0` stay apart. Vertices no
 index uses are left out. An index or count that does not fit is a `MeshError`.
 For vertices in several streams, build a `VertexRemap` with `dedup_remap` or
 `order_remap` and apply it with `remap_indices` and `remap_vertices`.
+
+## Meshlets, simplification and occlusion
+
+These parts of `gfx.mesh` also run on the CPU alone. A vertex position is three
+32-bit floats at the start of its row.
+
+```hirsel
+let less = gfx.mesh.simplify(vertices, 32, indices, U32, target, max_error)?
+let limits = gfx.mesh.MeshletLimits(vertices: 64, triangles: 124)
+let parts = gfx.mesh.build_meshlets(vertex_count, less.indices, U32, limits)?
+let bounds = gfx.mesh.meshlet_bounds(parts, vertices, 32)?
+```
+
+`simplify` merges vertices into their neighbours and never moves or adds one, so
+levels of detail can share a vertex buffer. Borders, seams between vertices with
+equal positions, and the topology of the surface stay. `error` estimates the
+change in units of the positions.
+
+`build_meshlets` groups neighbouring triangles, each in exactly one meshlet.
+`meshlet_bounds` gives each a sphere and a normal cone. `cone_culled` tells
+whether a camera sees only back faces.
+
+`depth_pyramid` keeps the farthest depth of ever larger squares of a depth image.
+`project_box` finds the pixels and the nearest depth of a box, and `occluded`
+whether all those pixels hold something nearer. Pass `GreaterIsNearer` for depth
+drawn with `PSO_REVERSE_Z`. Both answer "draw it" when unsure.
 
 ## Deterministic UI fixture
 

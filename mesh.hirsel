@@ -30,7 +30,9 @@ pub type DrawRange: key + cross {
 /// `IndexOutOfRange(i)`: index i names no vertex of its draw. `IndexOverflow(i)`: the new value of
 /// index i does not fit the index format. `InvalidDraw(d)`: draw d leaves the buffers, or starts
 /// before the vertices or indices of the draw before it end. `VertexCountMismatch`: the stream and
-/// the remap disagree on the number of vertices.
+/// the remap disagree on the number of vertices. `PartialTriangle`: the number of indices is no
+/// multiple of three. `InvalidLimits`: a limit given is out of range. `NotFinite(v)`: the position of
+/// vertex v is infinite or NaN.
 pub type MeshError: key + cross =
     InvalidStride
     | PartialElement
@@ -39,6 +41,9 @@ pub type MeshError: key + cross =
     | IndexOverflow(u64)
     | InvalidDraw(u64)
     | VertexCountMismatch
+    | PartialTriangle
+    | InvalidLimits
+    | NotFinite(u64)
 
 /// New vertex numbers for old ones, to apply to index buffers and vertex streams.
 pub opaque type VertexRemap {
