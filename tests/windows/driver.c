@@ -130,18 +130,18 @@ int main(int argc, char **argv) {
     if (!CreateProcessA(NULL, argv[1], NULL, NULL, TRUE, 0, NULL, NULL, &start, &child))
         stop(112, "CreateProcess");
     CloseHandle(out_write);
-    char line[64];
+    char line[4096];
     DWORD used = 0, got;
-    while (used < sizeof line && ReadFile(out_read, line + used, 1, &got, NULL) && got == 1) {
-        if (line[used] == '\n') {
-            line[used] = 0;
-            printf("%s\n", line);
-            fflush(stdout);
-            answer(line);
-            used = 0;
-        } else if (line[used] != '\r') {
-            used++;
+    while (ReadFile(out_read, line + used, 1, &got, NULL) && got == 1) {
+        if (line[used] != '\n' && used < sizeof line - 1) {
+            if (line[used] != '\r') used++;
+            continue;
         }
+        line[used] = 0;
+        printf("%s\n", line);
+        fflush(stdout);
+        answer(line);
+        used = 0;
     }
     DWORD status;
     if (WaitForSingleObject(child.hProcess, 30000) != WAIT_OBJECT_0 ||

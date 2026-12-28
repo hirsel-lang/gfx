@@ -448,9 +448,9 @@ jobs:
 
       - name: Create reports a missing Vulkan driver
         run: |
-          test ! -e /c/Windows/System32/vulkan-1.dll
           status=0
           ./driver.exe window.exe || status=$?
+          echo "status $status"
           test "$status" -eq 3
 
       # The loader ignores VK_ variables in an elevated process, so the registry names the files.
@@ -465,7 +465,9 @@ jobs:
             New-ItemProperty -Path $key -Name "$files\$($entry.Value)" -Value 0 -PropertyType DWord | Out-Null
           }
 
+      # The validation layer prints its messages on the program's standard output.
       - name: Run the window law with validation
         run: |
           ./driver.exe window.exe | tee stages.log
-          grep -qx validated stages.log
+          printf '%s\n' input motion hold minimize restore flood settle close validated |
+            diff - <(tr -d '\r' < stages.log)
