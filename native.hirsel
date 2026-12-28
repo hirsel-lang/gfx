@@ -46,6 +46,26 @@ pub fn wl_event(
     mut text: Bytes,
 ) -> i32 waits
 
+pub fn win_call(
+    f: Foreign[gfx.Gfx],
+    s: foreign.Ptr[vulkan.SessionKind],
+    op: u32,
+    args: List[u64],
+    mask: u64,
+    offsets: List[u64],
+    mut data: Bytes,
+    mut result: List[u64],
+) -> i32 waits
+
+pub fn win_event(
+    f: Foreign[gfx.Gfx],
+    s: foreign.Ptr[vulkan.SessionKind],
+    window: u64,
+    mut meta: List[u64],
+    mut args: List[u64],
+    mut text: Bytes,
+) -> i32 waits
+
 pub fn apple_call(
     f: Foreign[gfx.Gfx],
     s: foreign.Ptr[vulkan.SessionKind],

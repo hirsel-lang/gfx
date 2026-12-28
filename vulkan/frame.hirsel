@@ -223,6 +223,16 @@ pub fn resize(
     Ok(())
 }
 
+pub fn resize_offscreen(
+    os: Service,
+    mut c: Context,
+    width: u32,
+    height: u32,
+) -> Result[(), Failure] waits {
+    let mode = c.present_mode
+    resize(os, mut c, width, height, mode)
+}
+
 pub fn surface_info(c: Context, scale_x120: u32, refresh_mhz: u32) -> Inline[u32, 6] noalloc {
     [
         c.width,

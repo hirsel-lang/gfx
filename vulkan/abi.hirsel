@@ -1,4 +1,4 @@
-//! Linux LP64 calls. Each set bit in the pointer mask identifies an argument
+//! System calls of 64-bit words. Each set bit in the pointer mask identifies an argument
 //! containing a byte offset into data. Each entry in pointers identifies a
 //! nested pointer field holding such an offset. Zero is a valid offset.
 //! The service relocates these for one synchronous call and restores offsets

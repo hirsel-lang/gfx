@@ -1,4 +1,4 @@
-//! All Vulkan and Wayland operations borrow a single service. Virtual
+//! All Vulkan, Wayland and Win32 operations borrow a single service. Virtual
 //! callbacks never need to capture a foreign grant or an owned session.
 
 pub type Wayland {
@@ -12,7 +12,7 @@ pub opaque resource type Session {
     grant: Foreign[gfx.Gfx],
     handle: foreign.Ptr[SessionKind]
 } drop(s) {
-    if target.os == (Linux : target.Os) {
+    if target.os != (Macos : target.Os) {
         native.vk_close(s.grant, s.handle)
     }
 }
@@ -25,7 +25,9 @@ pub type Service =
     | Live(Session)
 
 pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Service, Failure] waits {
-    if target.os == (Linux : target.Os) {
+    if target.os == (Macos : target.Os) {
+        Error(Unsupported)
+    } else {
         match native.vk_open(grant) {
             None => Error(Unavailable("vulkan.session.open")),
             Some(handle) => match Session(grant: grant, handle: handle) {
@@ -36,8 +38,6 @@ pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Service, Failure] waits {
                 },
             },
         }
-    } else {
-        Error(Unsupported)
     }
 }
 
@@ -83,9 +83,34 @@ fn live_call(
                 mut p.data,
                 mut result,
             ),
+            User32 => -1,
         }
-    } else {
+    } else if target.os == (Macos : target.Os) {
         -1
+    } else {
+        match family {
+            Vulkan => native.vk_call(
+                s.grant,
+                s.handle,
+                code,
+                args,
+                mask,
+                p.pointers,
+                mut p.data,
+                mut result,
+            ),
+            User32 => native.win_call(
+                s.grant,
+                s.handle,
+                code,
+                args,
+                mask,
+                p.pointers,
+                mut p.data,
+                mut result,
+            ),
+            WaylandClient | ProtocolUpload | Xkb => -1,
+        }
     }
 }
 
@@ -136,11 +161,13 @@ fn read_event(
 ) -> Result[i32, Failure] waits {
     match os {
         Virtual(_, Some(wl)) => Ok((wl.next)(queue, mut meta, mut args, mut text)),
-        Virtual(_, None) => Error(Unavailable("wayland-client.next")),
+        Virtual(_, None) => Error(Unavailable("event queue")),
         Live(s) => if target.os == (Linux : target.Os) {
             Ok(native.wl_event(s.grant, s.handle, queue, mut meta, mut args, mut text))
-        } else {
+        } else if target.os == (Macos : target.Os) {
             Error(Unsupported)
+        } else {
+            Ok(native.win_event(s.grant, s.handle, queue, mut meta, mut args, mut text))
         },
     }
 }

@@ -1,0 +1,510 @@
+//! Drives gfx in a real Windows session. `driver.c` starts this program, reads the stage names it
+//! prints and answers each one with input from outside the process.
+
+const NO_DRIVER: u8 = 3
+
+const SECOND: u64 = 1000000000
+
+type Io {
+    out: Stdout,
+    files: Dir,
+    clock: Clock
+}
+
+// `events` holds kind, code and value of every event but sizes and positions, in order.
+type Seen {
+    events: List[Inline[u32, 3]],
+    size: (u32, u32),
+    position: (u32, u32),
+    last_ns: u64,
+    motion: (i64, i64),
+    wheel: (i64, i64),
+    buttons: i64,
+    overflows: u64,
+    samples: List[gpu.PointerSample],
+    raw: Bytes,
+    pointer: Bytes
+}
+
+fn filled(len: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(len)
+    list.fill(mut out, len, 0)
+    out
+}
+
+fn show(events: List[Inline[u32, 3]]) -> String {
+    let mut out: Bytes = []
+    for e in events {
+        list.append(mut out, string.as_bytes(" \(e[0]):\(e[1]):\(e[2])"))
+    }
+    let Ok(text) = string.from_utf8(take out) else {
+        fail("digits are UTF-8")
+    }
+    text
+}
+
+fn say(io: Io, stage: String) waits {
+    let Ok(_) = stdout.write_line(io.out, stage) else {
+        fail("the driver is gone")
+    }
+}
+
+fn poll(mut ctx: gpu.Context, mut seen: Seen) -> Result[(), gpu.GfxError] waits {
+    let got = match gpu.poll_input_timed(mut ctx, mut seen.raw) {
+        Ok(poll) => poll,
+        Error(e) => {
+            if e.code != gpu.ERR_EVENT_OVERFLOW {
+                return Error(e)
+            }
+            seen.overflows += 1
+            return Ok(())
+        },
+    }
+    for i in 0u64 .. got.event_count {
+        let timed = gpu.decode_input_event_timed(seen.raw, i * gpu.TIMED_INPUT_EVENT_BYTES)?
+        let e = timed.event
+        assert(timed.recv_mono_ns >= seen.last_ns && timed.recv_mono_ns != 0)
+        seen.last_ns = timed.recv_mono_ns
+        let kind: u32 = int.widen(e.kind)
+        if kind == gpu.EVENT_RESIZE {
+            seen.size = (e.code, e.value)
+        } else if kind == gpu.EVENT_MOUSE_POS {
+            seen.position = (e.code, e.value)
+        } else {
+            list.push(mut seen.events, [kind, e.code, e.value])
+        }
+    }
+    let (dx, dy) = seen.motion
+    seen.motion = (dx + got.mouse.dx_fp16, dy + got.mouse.dy_fp16)
+    let (wx, wy) = seen.wheel
+    seen.wheel = (wx + got.mouse.wheel_x_fp16, wy + got.mouse.wheel_y_fp16)
+    seen.buttons = got.mouse.buttons_mask
+    let mut meta: List[u64] = [0, 0, 0]
+    let pointer = gpu.poll_pointer_samples_timed(mut ctx, mut seen.pointer, mut meta)?
+    for i in 0u64 .. pointer.count {
+        let Some(timed) = gpu.read_pointer_sample_timed(seen.pointer, i) else {
+            fail("pointer sample \(i) is missing")
+        }
+        list.push(mut seen.samples, timed.sample)
+    }
+    Ok(())
+}
+
+// Presents one magenta frame. False when the window has nothing to draw on.
+fn present(mut ctx: gpu.Context, latch: gpu.Buffer) -> Result[bool, gpu.GfxError] waits {
+    for _ in 0u64 .. 8 {
+        match gpu.frame_begin(mut ctx)? {
+            Occluded => return Ok(false),
+            Resized => continue,
+            Ready(_) => {
+                let info = gpu.get_surface_info(mut ctx)?
+                let mut enc = gpu.cmd.new_encoder(128)
+                gpu.cmd.begin_render(
+                    mut enc,
+                    gpu.TEX_ID_SWAPCHAIN,
+                    gpu.TEX_ID_NONE,
+                    gpu.TEX_ID_NONE,
+                    gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+                    1.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                    0.0,
+                    int.narrow(info.pixel_w),
+                    int.narrow(info.pixel_h),
+                )
+                gpu.cmd.end_render(mut enc)
+                gpu.frame_encode(mut ctx, gpu.cmd.finish(take enc))?
+                gpu.frame_latch_and_submit(mut ctx, latch, 0, [])?
+                return Ok(true)
+            },
+        }
+    }
+    fail("the swapchain never settled")
+}
+
+fn await_events(
+    io: Io,
+    mut ctx: gpu.Context,
+    latch: gpu.Buffer,
+    mut seen: Seen,
+    count: u64,
+) -> Result[(), gpu.GfxError] waits {
+    let deadline = host.mono_ns(io.clock) + 20 * SECOND
+    while list.len(seen.events) < count {
+        if host.mono_ns(io.clock) > deadline {
+            fail("event \(list.len(seen.events)) of \(count) never came:\(show(seen.events))")
+        }
+        poll(mut ctx, mut seen)?
+        let _ = present(mut ctx, latch)?
+    }
+    Ok(())
+}
+
+// A red quad over x 2 to 5 and y 1 to 3 of an 8 by 8 blue image.
+fn draw(mut ctx: gpu.Context, shaders: Dir) -> Result[(), gpu.GfxError] waits {
+    let mut vs: Bytes = []
+    let mut fs: Bytes = []
+    let Ok(_) = std.file.read(shaders, mut vs, "ui_vs.spv") else {
+        fail("cannot read ui_vs.spv")
+    }
+    let Ok(_) = std.file.read(shaders, mut fs, "ui_fs.spv") else {
+        fail("cannot read ui_fs.spv")
+    }
+    let pipeline = gpu.create_graphics_pipeline(
+        mut ctx,
+        vs,
+        fs,
+        gpu.GraphicsPipelineDesc(
+            slot_id: 0,
+            color_format: gpu.FORMAT_RGBA8_UNORM,
+            depth_format: 0,
+            sample_count: 1,
+            flags: gpu.PSO_BLEND_ENABLE,
+            push_const_bytes: 20,
+            vs_entry_len: 0,
+            fs_entry_len: 0,
+        ),
+    )?
+    let target = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 8,
+            height: 8,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_RT | gpu.TEX_TRANSFER_SRC,
+            sample_count: 1,
+        ),
+    )?
+    let white = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 1,
+            height: 1,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_RGBA8_UNORM,
+            usage: gpu.TEX_SAMPLED,
+            sample_count: 1,
+        ),
+    )?
+    gpu.upload_texture_u8(mut ctx, white, 0, 0, [255, 255, 255, 255])?
+    let corners: List[(f32, f32)] = [(2.0, 1.0), (6.0, 1.0), (6.0, 4.0), (2.0, 4.0)]
+    let mut vertex_bytes: Bytes = []
+    for corner in corners {
+        let (x, y) = corner
+        std.codec.put_f32(mut vertex_bytes, x)
+        std.codec.put_f32(mut vertex_bytes, y)
+        std.codec.put_f32(mut vertex_bytes, 0.5)
+        std.codec.put_f32(mut vertex_bytes, 0.5)
+        list.put_word_le(mut vertex_bytes, 0xff0000ffu32)
+        list.put_word_le(mut vertex_bytes, 0u32)
+    }
+    let vertices = gpu.create_buffer(mut ctx, 96, gpu.USAGE_HOST_RING | gpu.USAGE_STORAGE)?
+    gpu.upload_u8(mut ctx, vertices, 0, vertex_bytes)?
+    let indices = gpu.create_buffer(mut ctx, 24, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_INDEX)?
+    gpu.upload_u32(mut ctx, indices, 0, [0, 1, 2, 0, 2, 3])?
+    let dst = gpu.create_buffer(mut ctx, 256, gpu.USAGE_READBACK)?
+    let Ready(_) = gpu.frame_begin(mut ctx)? else {
+        fail("the first frame did not begin")
+    }
+    let mut enc = gpu.cmd.new_encoder(512)
+    gpu.cmd.begin_render(
+        mut enc,
+        gpu.texture_id(target),
+        gpu.TEX_ID_NONE,
+        gpu.TEX_ID_NONE,
+        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0,
+        8,
+        8,
+    )
+    gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
+    gpu.cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.cmd.INDEX_U32)
+    let mut push: Bytes = []
+    list.put_word_le(mut push, gpu.buffer_id(vertices))
+    list.put_word_le(mut push, gpu.texture_id(white))
+    list.put_word_le(mut push, 1u32)
+    std.codec.put_f32(mut push, 0.125)
+    std.codec.put_f32(mut push, 0.125)
+    gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_VERTEX | gpu.cmd.STAGE_FRAGMENT, 0, push)?
+    gpu.cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
+    gpu.cmd.end_render(mut enc)
+    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
+    gpu.cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
+    gpu.frame_encode(mut ctx, gpu.cmd.finish(take enc))?
+    gpu.frame_latch_and_submit(mut ctx, dst, 0, [])?
+    let mut pixels = filled(256)
+    gpu.download_u8(mut ctx, dst, 0, mut pixels)?
+    for y in 0u64 .. 8 {
+        for x in 0u64 .. 8 {
+            let got: u32 = list.word_le(pixels, (y * 8 + x) * 4)
+            let want: u32 = if x >= 2 && x < 6 && y >= 1 && y < 4 {
+                0xff0000ff
+            } else {
+                0xffff0000
+            }
+            if got != want {
+                fail("pixel (\(x), \(y)) is \(got), expected \(want)")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn expect_size(mut ctx: gpu.Context, seen: Seen, width: u32, height: u32) waits {
+    let Ok(info) = gpu.get_surface_info(mut ctx) else {
+        fail("no surface")
+    }
+    let (w, h) = seen.size
+    if info.pixel_w != width || info.pixel_h != height || seen.size != (width, height) {
+        fail(
+            "surface \(info.pixel_w)x\(info.pixel_h), event \(w)x\(h), expected \(width)x\(height)",
+        )
+    }
+}
+
+fn place(
+    mut ctx: gpu.Context,
+    latch: gpu.Buffer,
+    mut seen: Seen,
+    display: u32,
+    placement: gpu.WindowPlacement,
+    width: u32,
+    height: u32,
+) -> Result[(), gpu.GfxError] waits {
+    gpu.place_window(mut ctx, display, placement)?
+    poll(mut ctx, mut seen)?
+    assert(present(mut ctx, latch)?)
+    expect_size(mut ctx, seen, width, height)
+    Ok(())
+}
+
+fn displays(
+    mut ctx: gpu.Context,
+    latch: gpu.Buffer,
+    mut seen: Seen,
+) -> Result[(), gpu.GfxError] waits {
+    let mut found: Option[gpu.DisplayInfo] = None
+    for display in gpu.displays(mut ctx)? {
+        if display.current {
+            assert(option.is_none(found))
+            found = Some(display)
+        }
+    }
+    let Some(screen) = found else {
+        fail("the window is on no display")
+    }
+    assert(screen.primary && screen.x == 0 && screen.y == 0)
+    assert(screen.logical_w == screen.pixel_w * 120 / screen.scale_x120)
+    let modes = gpu.display_modes(mut ctx, screen.id)?
+    let mut desktop: Option[gpu.DisplayMode] = None
+    for mode in modes {
+        if mode.pixel_w == screen.pixel_w && mode.pixel_h == screen.pixel_h {
+            desktop = Some(mode)
+        }
+    }
+    let Some(mode) = desktop else {
+        fail("the desktop's own mode is not listed")
+    }
+    place(mut ctx, latch, mut seen, screen.id, gpu.Borderless, screen.pixel_w, screen.pixel_h)?
+    let wide = 240 * screen.scale_x120 / 120
+    let high = 160 * screen.scale_x120 / 120
+    place(mut ctx, latch, mut seen, screen.id, gpu.Windowed(240, 160), wide, high)?
+    match gpu.place_window(mut ctx, screen.id, gpu.Exclusive(mode)) {
+        Ok(_) => {},
+        // A virtual display may refuse the mode. The window then stays borderless.
+        Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED),
+    }
+    poll(mut ctx, mut seen)?
+    assert(present(mut ctx, latch)?)
+    expect_size(mut ctx, seen, screen.pixel_w, screen.pixel_h)
+    let absent = gpu.DisplayMode(pixel_w: 1, pixel_h: 1, refresh_mhz: 0)
+    let Error(refused) = gpu.place_window(mut ctx, screen.id, gpu.Exclusive(absent)) else {
+        fail("a mode the display does not list was accepted")
+    }
+    assert(refused.code == gpu.ERR_INVALID_ARG)
+    place(mut ctx, latch, mut seen, 0, gpu.Windowed(240, 160), wide, high)
+}
+
+fn clipboard(mut ctx: gpu.Context) -> Result[(), gpu.GfxError] waits {
+    for text in ["Grüße, 日本 🙂", ""] {
+        gpu.set_clipboard_text(mut ctx, text)?
+        let mut got: Bytes = []
+        assert(gpu.get_clipboard_text(mut ctx, mut got)?)
+        assert(list.compare_bytes(got, string.as_bytes(text)) == Equal)
+    }
+    Ok(())
+}
+
+fn expect_events(seen: Seen, expected: List[Inline[u32, 3]]) {
+    if seen.events != expected {
+        fail("events\(show(seen.events)), expected\(show(expected))")
+    }
+}
+
+fn input(
+    io: Io,
+    mut ctx: gpu.Context,
+    latch: gpu.Buffer,
+    mut seen: Seen,
+) -> Result[(), gpu.GfxError] waits {
+    let mut expected: List[Inline[u32, 3]] = [[gpu.EVENT_FOCUS, 0, 1]]
+    await_events(io, mut ctx, latch, mut seen, 1)?
+    say(io, "input")
+    list.append(
+        mut expected,
+        [
+            [gpu.EVENT_KEY_DOWN, 0x1e, 1],
+            [gpu.EVENT_TEXT_CHAR, 0x1e, 97],
+            [gpu.EVENT_KEY_UP, 0x1e, 0],
+            [gpu.EVENT_MOUSE_BUTTON, 0, 1],
+            [gpu.EVENT_MOUSE_BUTTON, 0, 0],
+            [gpu.EVENT_KEY_DOWN, 0x14d, 1],
+            [gpu.EVENT_KEY_UP, 0x14d, 0],
+        ],
+    )
+    await_events(io, mut ctx, latch, mut seen, list.len(expected))?
+    expect_events(seen, expected)
+    let scale = gpu.get_surface_info(mut ctx)?.scale_x120
+    assert(seen.position == (40 * 120 / scale, 30 * 120 / scale))
+    // One notch towards the user is 15 logical units down.
+    assert(seen.wheel == (0, 15 * 65536) && seen.buttons == 0)
+    gpu.set_cursor_locked(mut ctx, true)?
+    seen.motion = (0, 0)
+    seen.samples = []
+    say(io, "motion")
+    let deadline = host.mono_ns(io.clock) + 20 * SECOND
+    while seen.motion != (7 * 65536, -3 * 65536) {
+        if host.mono_ns(io.clock) > deadline {
+            let (dx, dy) = seen.motion
+            fail("raw motion is \(dx), \(dy)")
+        }
+        poll(mut ctx, mut seen)?
+        let _ = present(mut ctx, latch)?
+    }
+    let captured = gpu.POINTER_FOCUSED | gpu.POINTER_CAPTURED
+    let mut moved = (0i64, 0i64)
+    let mut epoch = 0u64
+    for sample in seen.samples {
+        assert(sample.flags & captured == captured)
+        if sample.kind == gpu.POINTER_MOTION {
+            assert(sample.flags & gpu.POINTER_RAW != 0)
+            moved = (moved.0 + sample.dx_fp16, moved.1 + sample.dy_fp16)
+        }
+        epoch = sample.epoch
+    }
+    assert(moved == seen.motion)
+    say(io, "hold")
+    list.push(mut expected, [gpu.EVENT_KEY_DOWN, 0x30, 1])
+    list.push(mut expected, [gpu.EVENT_TEXT_CHAR, 0x30, 98])
+    await_events(io, mut ctx, latch, mut seen, list.len(expected))?
+    say(io, "minimize")
+    list.push(mut expected, [gpu.EVENT_KEY_UP, 0x30, 0])
+    list.push(mut expected, [gpu.EVENT_FOCUS, 0, 0])
+    await_events(io, mut ctx, latch, mut seen, list.len(expected))?
+    expect_events(seen, expected)
+    let hidden = host.mono_ns(io.clock) + 20 * SECOND
+    while present(mut ctx, latch)? {
+        assert(host.mono_ns(io.clock) < hidden)
+    }
+    seen.samples = []
+    say(io, "restore")
+    list.push(mut expected, [gpu.EVENT_FOCUS, 0, 1])
+    await_events(io, mut ctx, latch, mut seen, list.len(expected))?
+    expect_events(seen, expected)
+    let shown = host.mono_ns(io.clock) + 20 * SECOND
+    while !present(mut ctx, latch)? {
+        assert(host.mono_ns(io.clock) < shown)
+    }
+    // The lock comes back with the focus.
+    poll(mut ctx, mut seen)?
+    let Some(last) = list.last(seen.samples) else {
+        fail("no pointer epoch after the focus came back")
+    }
+    assert(last.flags & captured == captured && last.epoch > epoch)
+    gpu.set_cursor_locked(mut ctx, false)
+}
+
+// The driver types more keys than the event queue holds while nothing polls.
+fn overflow(io: Io, mut ctx: gpu.Context, mut seen: Seen) -> Result[(), gpu.GfxError] waits {
+    say(io, "flood")
+    let deadline = host.mono_ns(io.clock) + 20 * SECOND
+    let mut typed: Bytes = []
+    while result.is_err(std.file.read(io.files, mut typed, "typed")) {
+        assert(host.mono_ns(io.clock) < deadline)
+        host.sleep_until(io.clock, host.mono_ns(io.clock) + SECOND / 100)
+    }
+    while seen.overflows == 0 {
+        assert(host.mono_ns(io.clock) < deadline)
+        poll(mut ctx, mut seen)?
+    }
+    say(io, "settle")
+    let settled: Inline[u32, 3] = [gpu.EVENT_KEY_UP, 0x2e, 0]
+    while list.is_empty(seen.events) || seen.events[list.len(seen.events) - 1] != settled {
+        assert(host.mono_ns(io.clock) < deadline)
+        poll(mut ctx, mut seen)?
+    }
+    seen.events = []
+    Ok(())
+}
+
+fn prove(f: Foreign[gpu.Gfx], io: Io) -> Result[(), gpu.GfxError] waits {
+    let mut ctx = gpu.create(f, 320, 200, gpu.FLAG_VALIDATION, "gfx windows law", [])?
+    let mut seen = Seen(
+        events: [],
+        size: (0, 0),
+        position: (0, 0),
+        last_ns: 0,
+        motion: (0, 0),
+        wheel: (0, 0),
+        buttons: 0,
+        overflows: 0,
+        samples: [],
+        raw: filled(512 * gpu.TIMED_INPUT_EVENT_BYTES),
+        pointer: filled(512 * gpu.TIMED_POINTER_SAMPLE_BYTES),
+    )
+    let info = gpu.get_surface_info(mut ctx)?
+    assert(
+        info.pixel_w == 320 * info.scale_x120 / 120 && info.pixel_h == 200 * info.scale_x120 / 120,
+    )
+    draw(mut ctx, io.files)?
+    let latch = gpu.create_buffer(mut ctx, 16, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
+    assert(present(mut ctx, latch)?)
+    input(io, mut ctx, latch, mut seen)?
+    overflow(io, mut ctx, mut seen)?
+    displays(mut ctx, latch, mut seen)?
+    clipboard(mut ctx)?
+    seen.events = []
+    say(io, "close")
+    await_events(io, mut ctx, latch, mut seen, 1)?
+    expect_events(seen, [[gpu.EVENT_CLOSE, 0, 0]])
+    gpu.wait_idle(mut ctx)?
+    match gpu.validation_counts(ctx) {
+        Ok(counts) => {
+            assert(counts.errors == 0)
+            say(io, "validated")
+        },
+        Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED),
+    }
+    Ok(())
+}
+
+pub fn main(f: Foreign[gpu.Gfx], files: Dir, out: Stdout, clock: Clock) -> Result[(), Exit] waits {
+    match prove(f, Io(out: out, files: files, clock: clock)) {
+        Ok(_) => Ok(()),
+        Error(e) => {
+            if e.code == gpu.ERR_UNSUPPORTED {
+                return Error(Exit(status: NO_DRIVER))
+            }
+            let _ = stdout.write_line(out, "\(e.message) \(e.code)")
+            Error(Exit(status: 1))
+        },
+    }
+}

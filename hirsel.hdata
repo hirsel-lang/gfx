@@ -5,7 +5,7 @@ pkg_v1.Package(
     description: Some(
         "Direct Metal and Vulkan graphics, windowing and input over System services.",
     ),
-    topics: Some(["graphics", "vulkan", "wayland", "metal", "windowing", "rendering"]),
+    topics: Some(["graphics", "vulkan", "wayland", "win32", "metal", "windowing", "rendering"]),
     charge: ChargeV1,
     sources: [
         ("gfx.hirsel", "gfx"),
@@ -47,6 +47,7 @@ pkg_v1.Package(
         ("vulkan/replay.hirsel", "vulkan"),
         ("vulkan/wayland.hirsel", "vulkan"),
         ("vulkan/input.hirsel", "vulkan"),
+        ("vulkan/win32.hirsel", "vulkan"),
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
@@ -59,6 +60,7 @@ pkg_v1.Package(
             ("error_laws.hirsel", "gfx"),
             ("resource_laws.hirsel", "gfx"),
             ("vulkan/laws.hirsel", "vulkan"),
+            ("vulkan/win32_laws.hirsel", "vulkan"),
         ],
         root_limit: Some(67108864),
         grants: [ReadOnlyDir("package")],
@@ -98,6 +100,17 @@ pkg_v1.Package(
                             ("wl_call", "wayland-client.packet"),
                             ("key_call", "xkbcommon.packet"),
                             ("wl_event", "wayland-client.next"),
+                        ],
+                    ),
+                    SystemTarget(
+                        target: "x86_64-pc-windows-msvc",
+                        system: ["shcore", "user32", "vulkan"],
+                        bindings: [
+                            ("vk_open", "win32.session.open"),
+                            ("vk_close", "vulkan.session.release"),
+                            ("vk_call", "vulkan.packet"),
+                            ("win_call", "win32.packet"),
+                            ("win_event", "win32.next"),
                         ],
                     ),
                 ],

@@ -292,46 +292,50 @@ fn keyboard_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] w
 }
 
 pub fn drain_raw_mouse(mut w: Window) -> Inline[i64, 6] noalloc {
+    take_mouse(mut w.input)
+}
+
+fn take_mouse(mut input: Input) -> Inline[i64, 6] noalloc {
     let result: Inline[
         i64,
         6,
     ] = [
-        w.input.dx,
-        w.input.dy,
-        w.input.wheel_x,
-        w.input.wheel_y,
-        int.truncate(w.input.buttons),
-        int.truncate(w.input.last_ns),
+        input.dx,
+        input.dy,
+        input.wheel_x,
+        input.wheel_y,
+        int.truncate(input.buttons),
+        int.truncate(input.last_ns),
     ]
-    w.input.dx = 0
-    w.input.dy = 0
-    w.input.wheel_x = 0
-    w.input.wheel_y = 0
+    input.dx = 0
+    input.dy = 0
+    input.wheel_x = 0
+    input.wheel_y = 0
     result
 }
 
-fn input_records(mut w: Window, mut dst: Bytes, stride: u64) -> (u64, Inline[i64, 6]) {
-    let n = drain_ring(mut w.input.events, mut dst, stride)
-    (n, drain_raw_mouse(mut w))
+fn input_records(mut input: Input, mut dst: Bytes, stride: u64) -> (u64, Inline[i64, 6]) {
+    let n = drain_ring(mut input.events, mut dst, stride)
+    (n, take_mouse(mut input))
 }
 
 pub fn poll_input(mut w: Window, mut dst: Bytes) -> (u64, Inline[i64, 6]) {
-    input_records(mut w, mut dst, INPUT_EVENT_BYTES)
+    input_records(mut w.input, mut dst, INPUT_EVENT_BYTES)
 }
 
 pub fn poll_input_timed(mut w: Window, mut dst: Bytes) -> (u64, Inline[i64, 6]) {
-    input_records(mut w, mut dst, TIMED_INPUT_EVENT_BYTES)
+    input_records(mut w.input, mut dst, TIMED_INPUT_EVENT_BYTES)
 }
 
-fn pointer_records(mut w: Window, mut dst: Bytes, stride: u64) -> (u64, u64, u64, u32) {
-    let n = drain_ring(mut w.input.samples, mut dst, stride)
-    (n, w.input.samples.dropped, w.input.epoch, pointer_flags(w.input))
+fn pointer_records(mut input: Input, mut dst: Bytes, stride: u64) -> (u64, u64, u64, u32) {
+    let n = drain_ring(mut input.samples, mut dst, stride)
+    (n, input.samples.dropped, input.epoch, pointer_flags(input))
 }
 
 pub fn poll_pointer_samples(mut w: Window, mut dst: Bytes) -> (u64, u64, u64, u32) {
-    pointer_records(mut w, mut dst, POINTER_SAMPLE_BYTES)
+    pointer_records(mut w.input, mut dst, POINTER_SAMPLE_BYTES)
 }
 
 pub fn poll_pointer_samples_timed(mut w: Window, mut dst: Bytes) -> (u64, u64, u64, u32) {
-    pointer_records(mut w, mut dst, TIMED_POINTER_SAMPLE_BYTES)
+    pointer_records(mut w.input, mut dst, TIMED_POINTER_SAMPLE_BYTES)
 }

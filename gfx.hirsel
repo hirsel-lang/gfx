@@ -44,6 +44,7 @@ pub const ERR_NO_FOCUS: i32 = -7
 /// Another program owns the clipboard and did not hand over its text in time (Wayland).
 pub const ERR_TIMEOUT: i32 = -8
 
+/// Events were lost because the program polled too late. Polling again returns the kept events.
 pub const ERR_EVENT_OVERFLOW: i32 = -9
 
 // Context creation flags. A window opens windowed; `place_window` moves it.
@@ -178,7 +179,7 @@ pub const EVENT_MOUSE_BUTTON: u32 = 6
 pub const EVENT_MOUSE_POS: u32 = 7
 
 /// Keyboard focus: `value` is 1 when the window gains it and 0 when it loses it. Keys held across
-/// a loss send no release.
+/// a loss send no release on Linux and macOS. On Windows their releases come before the loss.
 pub const EVENT_FOCUS: u32 = 8
 
 // Display and mode records. These constants are the one statement of the word layout of
@@ -267,7 +268,8 @@ pub type DisplayMode {
 }
 
 /// Windowed takes a logical size. Borderless covers the display at its desktop mode. Exclusive
-/// switches the display to one of the modes `display_modes` lists.
+/// switches the display to one of the modes `display_modes` lists. On Windows, Windowed keeps the
+/// window on its display, and a mode the driver refuses leaves it borderless.
 pub type WindowPlacement = Windowed(u32, u32) | Borderless | Exclusive(DisplayMode)
 
 pub type FrameTiming {
@@ -408,11 +410,12 @@ pub type GraphicsPipelineDesc {
     fs_entry_len: u32
 }
 
+type Desktop = Offscreen | Wayland(vulkan.Window) | Win32(vulkan.Win32)
+
 type VkState {
     os: vulkan.Service,
     gpu: vulkan.Context,
-    window: vulkan.Window,
-    has_window: bool
+    desktop: Desktop
 }
 
 type Backend = Vk(VkState) | Mac(metal.Context) | Closed
@@ -430,10 +433,16 @@ fn shutdown(take backend: Backend) waits {
     let Vk(take state) = take backend else {
         return
     }
-    let VkState(os: take os, gpu: take gpu, window: take window, has_window, ..) = take state
+    let VkState(os: take os, gpu: take gpu, desktop: take desktop) = take state
     vulkan.destroy(os, take gpu)
-    if has_window {
-        vulkan.close_window(os, take window)
+    close_desktop(os, take desktop)
+}
+
+fn close_desktop(os: vulkan.Service, take desktop: Desktop) waits {
+    match take desktop {
+        Offscreen => (),
+        Wayland(take window) => vulkan.close_window(os, take window),
+        Win32(take window) => vulkan.win32_close(os, take window),
     }
 }
 
@@ -476,7 +485,14 @@ pub fn error_for_code(code: i32) -> GfxError {
     } else if code == ERR_TIMEOUT {
         GfxError(code: code, message: "gfx: the clipboard owner did not answer")
     } else if code == ERR_EVENT_OVERFLOW {
-        GfxError(code: code, message: "gfx: Wayland event queue overflow")
+        GfxError(
+            code: code,
+            message: if target.os == (Linux : target.Os) || target.os == (Macos : target.Os) {
+                "gfx: Wayland event queue overflow"
+            } else {
+                "gfx: Win32 event queue overflow"
+            },
+        )
     } else {
         GfxError(code: code, message: "gfx: unknown error")
     }
@@ -622,18 +638,29 @@ fn apple_error(take e: metal.GfxError) -> GfxError {
 }
 
 pub fn is_initial_thread(f: Foreign[Gfx]) -> bool waits {
-    if target.os == (Linux : target.Os) {
-        match vulkan.open_service(f) {
-            Ok(_) => true,
-            Error(_) => false,
-        }
-    } else if target.os == (Macos : target.Os) {
+    if target.os == (Macos : target.Os) {
         match metal.open_service(f) {
             Ok(_) => true,
             Error(_) => false,
         }
     } else {
-        false
+        match vulkan.open_service(f) {
+            Ok(_) => true,
+            Error(_) => false,
+        }
+    }
+}
+
+fn open_desktop(
+    os: vulkan.Service,
+    width: u32,
+    height: u32,
+    title: String,
+) -> Result[Desktop, vulkan.Failure] waits {
+    if target.os == (Linux : target.Os) || target.os == (Macos : target.Os) {
+        Ok(Wayland(vulkan.open_window(os, width, height, title)?))
+    } else {
+        Ok(Win32(vulkan.win32_open(os, width, height, title)?))
     }
 }
 
@@ -644,25 +671,20 @@ fn open_vulkan(
     flags: u32,
     title: String,
 ) -> Result[Backend, GfxError] waits {
-    let has_window = flags & FLAG_HEADLESS == 0
-    let window = if has_window {
-        vulkan.open_window(os, width, height, title) ?=> map_failure
+    let desktop = if flags & FLAG_HEADLESS == 0 {
+        open_desktop(os, width, height, title) ?=> map_failure
     } else {
-        vulkan.empty_window(width, height)
+        Offscreen
     }
-    let result = if has_window {
-        vulkan.create_windowed(os, window, flags)
-    } else {
-        vulkan.create(os, width, height, 0, 0, flags)
+    let result = match desktop {
+        Offscreen => vulkan.create(os, width, height, 0, 0, flags),
+        Wayland(window) => vulkan.create_windowed(os, window, flags),
+        Win32(window) => vulkan.win32_create(os, window, flags),
     }
     match take result {
-        Ok(
-            take gpu,
-        ) => Ok(Vk(VkState(os: take os, gpu: take gpu, window: take window, has_window))),
+        Ok(take gpu) => Ok(Vk(VkState(os: take os, gpu: take gpu, desktop: take desktop))),
         Error(e) => {
-            if has_window {
-                vulkan.close_window(os, take window)
-            }
+            close_desktop(os, take desktop)
             Error(map_failure(take e))
         },
     }
@@ -679,9 +701,7 @@ pub fn create(
     if width == 0 || height == 0 {
         return Error(invalid())
     }
-    let take backend = if target.os == (Linux : target.Os) {
-        open_vulkan(vulkan.open_service(f) ?=> map_failure, width, height, flags, title)?
-    } else if target.os == (Macos : target.Os) {
+    let take backend = if target.os == (Macos : target.Os) {
         Mac(
             metal.create(
                 metal.open_service(f) ?=> apple_error,
@@ -694,7 +714,7 @@ pub fn create(
                 ?=> apple_error,
         )
     } else {
-        return Error(unsupported())
+        open_vulkan(vulkan.open_service(f) ?=> map_failure, width, height, flags, title)?
     }
     wrap_context(take backend)
 }
@@ -757,35 +777,36 @@ pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] wai
 
 pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
     match ctx.backend {
-        Vk(mut v) => {
-            if !v.has_window {
-                return Error(unsupported())
-            }
-            let mut words: List[u32] = []
-            let count = vulkan.get_displays(mut v.window, mut words)
-            list.fill(mut words, count * 11, 0)
-            let _ = vulkan.get_displays(mut v.window, mut words)
-            let mut result: List[DisplayInfo] = []
-            for i in 0u64 .. count {
-                let at = i * 11
-                list.push(
-                    mut result,
-                    DisplayInfo(
-                        id: words[at],
-                        x: int.truncate(words[at + 1]),
-                        y: int.truncate(words[at + 2]),
-                        logical_w: words[at + 3],
-                        logical_h: words[at + 4],
-                        pixel_w: words[at + 5],
-                        pixel_h: words[at + 6],
-                        scale_x120: words[at + 7],
-                        refresh_mhz: words[at + 8],
-                        primary: words[at + 9] != 0,
-                        current: words[at + 10] != 0,
-                    ),
-                )
-            }
-            Ok(take result)
+        Vk(mut v) => match v.desktop {
+            Offscreen => Error(unsupported()),
+            Win32(_) => Ok(vulkan.win32_displays(v.os) ?=> map_failure),
+            Wayland(mut w) => {
+                let mut words: List[u32] = []
+                let count = vulkan.get_displays(mut w, mut words)
+                list.fill(mut words, count * 11, 0)
+                let _ = vulkan.get_displays(mut w, mut words)
+                let mut result: List[DisplayInfo] = []
+                for i in 0u64 .. count {
+                    let at = i * 11
+                    list.push(
+                        mut result,
+                        DisplayInfo(
+                            id: words[at],
+                            x: int.truncate(words[at + 1]),
+                            y: int.truncate(words[at + 2]),
+                            logical_w: words[at + 3],
+                            logical_h: words[at + 4],
+                            pixel_w: words[at + 5],
+                            pixel_h: words[at + 6],
+                            scale_x120: words[at + 7],
+                            refresh_mhz: words[at + 8],
+                            primary: words[at + 9] != 0,
+                            current: words[at + 10] != 0,
+                        ),
+                    )
+                }
+                Ok(take result)
+            },
         },
         Mac(mut m) => {
             let screens = metal.displays(mut m) ?=> apple_error
@@ -819,13 +840,14 @@ pub fn display_modes(
     display_id: u32,
 ) -> Result[List[DisplayMode], GfxError] waits {
     match ctx.backend {
-        Vk(mut v) => {
-            if !v.has_window {
-                return Error(unsupported())
-            }
-            let mut words: List[u32] = [0, 0, 0]
-            let _ = vulkan.get_display_modes(mut v.window, display_id, mut words) ?=> map_failure
-            Ok([DisplayMode(pixel_w: words[0], pixel_h: words[1], refresh_mhz: words[2])])
+        Vk(mut v) => match v.desktop {
+            Offscreen => Error(unsupported()),
+            Win32(_) => Ok(vulkan.win32_display_modes(v.os, display_id) ?=> map_failure),
+            Wayland(mut w) => {
+                let mut words: List[u32] = [0, 0, 0]
+                let _ = vulkan.get_display_modes(mut w, display_id, mut words) ?=> map_failure
+                Ok([DisplayMode(pixel_w: words[0], pixel_h: words[1], refresh_mhz: words[2])])
+            },
         },
         Mac(mut m) => {
             let modes = metal.display_modes(mut m, display_id) ?=> apple_error
@@ -867,15 +889,24 @@ pub fn place_window(
             }
             metal.place_window(mut m, display_id, p) ?=> apple_error
         },
-        Vk(mut v) => match placement {
-            Windowed(
-                w,
-                h,
-            ) => vulkan.place_window(v.os, mut v.window, mut v.gpu, display_id, Some((w, h)))
-                ?=> map_failure,
-            Borderless => vulkan.place_window(v.os, mut v.window, mut v.gpu, display_id, None)
-                ?=> map_failure,
-            Exclusive(_) => return Error(unsupported()),
+        Vk(mut v) => match v.desktop {
+            Offscreen => {
+                let Windowed(width, height) = placement else {
+                    return Error(unsupported())
+                }
+                vulkan.resize_offscreen(v.os, mut v.gpu, width, height) ?=> map_failure
+            },
+            Win32(
+                mut w,
+            ) => vulkan.win32_place(v.os, mut w, v.gpu, display_id, placement) ?=> map_failure,
+            Wayland(mut w) => {
+                let size = match placement {
+                    Windowed(width, height) => Some((width, height)),
+                    Borderless => None,
+                    Exclusive(_) => return Error(unsupported()),
+                }
+                vulkan.place_window(v.os, mut w, mut v.gpu, display_id, size) ?=> map_failure
+            },
         },
         Closed => return Error(invalid()),
     }
@@ -884,12 +915,12 @@ pub fn place_window(
 
 pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError] waits {
     match ctx.backend {
-        Vk(mut v) => {
-            if !v.has_window {
-                return Error(unsupported())
-            }
-            vulkan.set_clipboard_text(v.os, mut v.window, string.as_bytes(text)) ?=> map_failure
-            Ok(())
+        Vk(mut v) => match v.desktop {
+            Offscreen => Error(unsupported()),
+            Win32(_) => Ok(vulkan.win32_set_clipboard(v.os, string.as_bytes(text)) ?=> map_failure),
+            Wayland(
+                mut w,
+            ) => Ok(vulkan.set_clipboard_text(v.os, mut w, string.as_bytes(text)) ?=> map_failure),
         },
         Mac(mut m) => {
             Ok(metal.set_clipboard_text(mut m, text) ?=> apple_error)
@@ -901,21 +932,22 @@ pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError
 pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxError] waits {
     list.clear(mut out)
     match ctx.backend {
-        Vk(mut v) => {
-            if !v.has_window {
-                return Error(unsupported())
-            }
-            let mut len: List[u64] = [0]
-            let status: i32 = int.truncate(
-                vulkan.get_clipboard_text(v.os, mut v.window, mut out, mut len) ?=> map_failure,
-            )
-            if status == STATUS_NO_TEXT {
-                return Ok(false)
-            }
-            if status != STATUS_OK {
-                return Error(error_for_code(status))
-            }
-            Ok(true)
+        Vk(mut v) => match v.desktop {
+            Offscreen => Error(unsupported()),
+            Win32(_) => Ok(vulkan.win32_get_clipboard(v.os, mut out) ?=> map_failure),
+            Wayland(mut w) => {
+                let mut len: List[u64] = [0]
+                let status: i32 = int.truncate(
+                    vulkan.get_clipboard_text(v.os, mut w, mut out, mut len) ?=> map_failure,
+                )
+                if status == STATUS_NO_TEXT {
+                    return Ok(false)
+                }
+                if status != STATUS_OK {
+                    return Error(error_for_code(status))
+                }
+                Ok(true)
+            },
         },
         Mac(mut m) => {
             Ok(metal.get_clipboard_text(mut m, mut out) ?=> apple_error)
@@ -927,11 +959,10 @@ pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxE
 pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {
     match ctx.backend {
         Mac(mut m) => metal.set_cursor_locked(mut m, locked) ?=> apple_error,
-        Vk(mut v) => {
-            if !v.has_window {
-                return Error(unsupported())
-            }
-            vulkan.set_cursor_locked(v.os, mut v.window, locked, 0) ?=> map_failure
+        Vk(mut v) => match v.desktop {
+            Offscreen => return Error(unsupported()),
+            Win32(mut w) => vulkan.win32_lock(v.os, mut w, locked) ?=> map_failure,
+            Wayland(mut w) => vulkan.set_cursor_locked(v.os, mut w, locked, 0) ?=> map_failure,
         },
         Closed => return Error(invalid()),
     }
@@ -952,7 +983,10 @@ pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] waits
             ))
         },
         Vk(v) => {
-            let s = vulkan.surface_info(v.gpu, 120, 0)
+            let s = match v.desktop {
+                Offscreen | Wayland(_) => vulkan.surface_info(v.gpu, 120, 0),
+                Win32(w) => vulkan.win32_surface_info(v.os, w, v.gpu) ?=> map_failure,
+            }
             Ok(SurfaceInfo(
                 pixel_w: s[0],
                 pixel_h: s[1],
@@ -1047,13 +1081,19 @@ fn poll_events(
             ))
         },
         Vk(mut v) => {
-            if v.has_window {
-                vulkan.pump(v.os, mut v.window) ?=> map_failure
-            }
-            let (count, raw) = if timed {
-                vulkan.poll_input_timed(mut v.window, mut events_out)
-            } else {
-                vulkan.poll_input(mut v.window, mut events_out)
+            let (count, raw) = match v.desktop {
+                Offscreen => (0u64, [0i64, 0, 0, 0, 0, 0]),
+                Win32(
+                    mut w,
+                ) => vulkan.win32_poll_input(v.os, mut w, mut events_out, timed) ?=> map_failure,
+                Wayland(mut w) => {
+                    vulkan.pump(v.os, mut w) ?=> map_failure
+                    if timed {
+                        vulkan.poll_input_timed(mut w, mut events_out)
+                    } else {
+                        vulkan.poll_input(mut w, mut events_out)
+                    }
+                },
             }
             Ok(InputPoll(event_count: count, mouse: mouse(raw)))
         },
@@ -1101,13 +1141,19 @@ fn poll_pointer(
             ))
         },
         Vk(mut v) => {
-            if v.has_window {
-                vulkan.pump(v.os, mut v.window) ?=> map_failure
-            }
-            let (count, dropped, epoch, flags) = if timed {
-                vulkan.poll_pointer_samples_timed(mut v.window, mut samples)
-            } else {
-                vulkan.poll_pointer_samples(mut v.window, mut samples)
+            let (count, dropped, epoch, flags) = match v.desktop {
+                Offscreen => (0u64, 0u64, 0u64, 0u32),
+                Win32(
+                    mut w,
+                ) => vulkan.win32_poll_pointer(v.os, mut w, mut samples, timed) ?=> map_failure,
+                Wayland(mut w) => {
+                    vulkan.pump(v.os, mut w) ?=> map_failure
+                    if timed {
+                        vulkan.poll_pointer_samples_timed(mut w, mut samples)
+                    } else {
+                        vulkan.poll_pointer_samples(mut w, mut samples)
+                    }
+                },
             }
             meta[0] = dropped
             meta[1] = epoch
@@ -1854,8 +1900,18 @@ fn acquire(mut ctx: Context, attempt: bool) -> Result[TryFrameBegin, GfxError] w
             Started(apple_frame(metal.frame_begin(mut m) ?=> apple_error))
         },
         Vk(mut v) => {
-            if v.has_window {
-                vulkan.prepare_window(v.os, mut v.window, mut v.gpu) ?=> map_failure
+            let headless = match v.desktop {
+                Offscreen => true,
+                Win32(mut w) => {
+                    if !(vulkan.win32_prepare(v.os, mut w, mut v.gpu) ?=> map_failure) {
+                        return Ok(Started(Occluded))
+                    }
+                    false
+                },
+                Wayland(mut w) => {
+                    vulkan.prepare_window(v.os, mut w, mut v.gpu) ?=> map_failure
+                    false
+                },
             }
             match vulkan.frame_begin(v.os, mut v.gpu, attempt) {
                 Ok(
@@ -1867,10 +1923,10 @@ fn acquire(mut ctx: Context, attempt: bool) -> Result[TryFrameBegin, GfxError] w
                     last_on_glass_ns: 0,
                     last_gpu_ns: 0,
                     refresh_period_ns: 0,
-                    flags: if v.has_window {
-                        0
-                    } else {
+                    flags: if headless {
                         int.widen(CAP_HEADLESS)
+                    } else {
+                        0
                     },
                 ))),
                 Error(vulkan.Recreate) => if attempt {

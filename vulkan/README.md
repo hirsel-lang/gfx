@@ -1,4 +1,4 @@
-# Vulkan for Linux
+# Vulkan for Linux and Windows
 
 Use the `vulkan` module of `hirsel.ai/gfx@1` from the repository root.
 It shares the `gfx.Gfx` System grant with the top-level graphics API.
@@ -6,7 +6,9 @@ It shares the `gfx.Gfx` System grant with the top-level graphics API.
 ## First use
 
 Open the live service once on the Initial thread. The toolchain's System
-provider binds libvulkan, libwayland-client and libxkbcommon at link time.
+provider binds libvulkan, libwayland-client and libxkbcommon at link time on
+Linux. On Windows it binds user32 and shcore and loads `vulkan-1.dll` from
+System32 at the first `vkCreateInstance`.
 
 ```hirsel
 pub fn main(f: Foreign[gfx.Gfx]) -> Result[(), Exit] waits {
@@ -22,7 +24,7 @@ grants and launch it with
 `foreign:` line lists the system libraries, and an archive would show there.
 The service owns one session for the GPU, window, event queue and all dependent
 tokens. Destroy contexts and close the window before the service drops. On
-other targets `open_service` returns `Unsupported`. Laws inject
+macOS `open_service` returns `Unsupported`. Laws inject
 `vulkan.Virtual(invoke, optional_wayland)` instead. Its callbacks cannot
 capture a foreign grant or session resource. The checked operation table
 follows the `gfx/vulkan@0` catalog in
@@ -86,7 +88,8 @@ drain also collects raw mouse motion and wheel deltas.
 | Input | `INPUT_EVENT_BYTES` (16) | `TIMED_INPUT_EVENT_BYTES` (24) | `INPUT_RECV_MONO_NS_OFFSET` (16) |
 | Pointer | `POINTER_SAMPLE_BYTES` (48) | `TIMED_POINTER_SAMPLE_BYTES` (56) | `POINTER_RECV_MONO_NS_OFFSET` (48) |
 
-The dispatcher records Linux CLOCK_MONOTONIC nanoseconds on receipt.
+The dispatcher records CLOCK_MONOTONIC nanoseconds on receipt, and on Windows
+the performance counter in nanoseconds.
 Compare that value with submission time from the same clock. A key and
 its derived text share a timestamp. Pointer focus and capture boundaries
 use the triggering event's timestamp. Pass the caller's monotonic time
@@ -97,14 +100,16 @@ button millisecond wrap and relative-motion microsecond clock.
 
 ## Required OS service ABI
 
-The package checks Linux little-endian LP64 calls in `projection.hirsel`
+The package checks little-endian calls of 64-bit words in `projection.hirsel`
 and `layout.hirsel` before dispatch. The literal names below describe the
 finite inventory for typed runtime cases. Only the toolchain assigns case
 numbers and resolves the matching Vulkan procedures. The checked plan
 selects Vulkan cases 1–91, mapped reads (104) and writes (108), Wayland
 operations (201–213), core interface tokens (214–219 and 222–228), dispatcher
 (220), queue (221) and xkbcommon (301–308). The Wayland transport also
-handles 101, 105–107 and 109–112.
+handles 101, 105–107 and 109–112. On Windows, case 48 creates a Win32 surface
+and cases 331–340 are the window, cursor, display and clipboard packets that
+`win32.hirsel` sends.
 
 Direct mapped reads and direct shared writes require a retired device. A slot-owned write
 uses case 108 with mask 2 and four words `[address, 0, size, fence]`. Use the

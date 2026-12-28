@@ -2,7 +2,7 @@
 //! constrain the emitted packets. Runtime owns binding ids, native prototypes,
 //! token provenance and generation checks.
 
-type Family = Vulkan | WaylandClient | Xkb | ProtocolUpload
+type Family = Vulkan | WaylandClient | Xkb | ProtocolUpload | User32
 
 type Returns = NoResult | LowWord | Token
 
@@ -98,6 +98,7 @@ fn packet_case(
             "vkCreateShaderModule" => (46u32, Vulkan, LowWord, "hp0o"),
             "vkCreateSwapchainKHR" => (47u32, Vulkan, LowWord, "hp0o"),
             "vkCreateWaylandSurfaceKHR" => (48u32, Vulkan, LowWord, "hp0o"),
+            "vkCreateWin32SurfaceKHR" => (48u32, Vulkan, LowWord, "hp0o"),
             "vkDestroyBuffer" => (49u32, Vulkan, NoResult, "hh0"),
             "vkDestroyCommandPool" => (50u32, Vulkan, NoResult, "hh0"),
             "vkDestroyDescriptorPool" => (51u32, Vulkan, NoResult, "hh0"),
@@ -186,6 +187,16 @@ fn packet_case(
             "xkb_state_new" => (306u32, Xkb, Token, "h"),
             "xkb_state_unref" => (307u32, Xkb, NoResult, "h"),
             "xkb_state_update_mask" => (308u32, Xkb, LowWord, "huuu00u"),
+            "window.open" => (331u32, User32, Token, "puu"),
+            "window.close" => (332u32, User32, NoResult, "h"),
+            "window.pump" => (333u32, User32, NoResult, ""),
+            "window.place" => (334u32, User32, NoResult, "huuuuu"),
+            "cursor.lock" => (335u32, User32, NoResult, "hu"),
+            "display.list" => (336u32, User32, LowWord, "p"),
+            "display.modes" => (337u32, User32, LowWord, "up"),
+            "clipboard.write" => (338u32, User32, NoResult, "p"),
+            "clipboard.read" => (339u32, User32, LowWord, "p"),
+            "window.state" => (340u32, User32, NoResult, "hp"),
             _ => return Error(Unavailable(clone(name))),
         },
     )

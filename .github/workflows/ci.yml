@@ -370,3 +370,102 @@ jobs:
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController \
             -framework CoreGraphics -framework Foundation -lobjc -lm -o build/test_metal_frame_pressure
           ./build/test_metal_frame_pressure
+
+  windows-image:
+    name: Cross-build the Windows law
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gfx
+
+      - uses: actions/checkout@v4
+        with:
+          repository: hirsel-lang/hirsel
+          ref: ba7882e825870f9db10b40e65f31c583ae6c5116
+          path: hirsel
+          persist-credentials: false
+
+      - name: Build the compiler
+        working-directory: hirsel
+        run: |
+          compiler=$(tools/compiler-cycle native)
+          echo "HIRSEL_BIN=$(realpath "$compiler")" >> "$GITHUB_ENV"
+
+      - name: Build the law
+        run: |
+          mkdir -p law/run
+          cp -R gfx/tests/windows law/window
+          cp -R gfx law/gfx
+          printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "window"])' > law/hirsel.hdata
+          cd law
+          "$HIRSEL_BIN" lock .
+          "$HIRSEL_BIN" build window --target x86_64-pc-windows-msvc -o run/window.exe
+          cp gfx/shaders/out/ui_vs.spv gfx/shaders/out/ui_fs.spv window/driver.c run/
+
+      - name: Fetch the software driver, the loader and the validation layer
+        run: |
+          fetch() {
+            curl --proto '=https' --tlsv1.2 --retry 2 --retry-all-errors -fsSL "$1" -o "$2"
+            printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
+          }
+          mkdir -p fetched/mesa fetched/loader fetched/layer law/run/vulkan
+          fetch https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z \
+            fetched/mesa.7z 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+          fetch https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/vulkan-runtime-components.zip \
+            fetched/loader.zip a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a
+          fetch https://conda.anaconda.org/conda-forge/win-64/vulkan-validation-layers-1.4.370.0-h18f690b_0.conda \
+            fetched/layer.conda 38f487ac734fa86b0f0a3c2917e64dce16a19b7fb047dcbab39af990fad9fec1
+          7z x -y -ofetched/mesa fetched/mesa.7z x64/vulkan_lvp.dll x64/lvp_icd.x86_64.json
+          unzip -q fetched/loader.zip -d fetched/loader
+          unzip -q fetched/layer.conda -d fetched/layer
+          tar --zstd -xf fetched/layer/pkg-*.tar.zst -C fetched/layer
+          cp fetched/mesa/x64/* fetched/loader/*/x64/vulkan-1.dll law/run/vulkan/
+          cp fetched/layer/Library/bin/VkLayer_khronos_validation.* law/run/vulkan/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-law
+          path: law/run
+          retention-days: 3
+
+  windows:
+    name: Windows Vulkan 1.3 + Win32
+    needs: windows-image
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-law
+
+      - name: Build the input driver
+        run: gcc -std=c11 -O2 -Wall -Wextra -Werror -static driver.c -o driver.exe -luser32 -lgdi32
+
+      - name: Create reports a missing Vulkan driver
+        run: |
+          test ! -e /c/Windows/System32/vulkan-1.dll
+          status=0
+          ./driver.exe window.exe || status=$?
+          test "$status" -eq 3
+
+      # The loader ignores VK_ variables in an elevated process, so the registry names the files.
+      - name: Install the software driver
+        shell: pwsh
+        run: |
+          Copy-Item vulkan/vulkan-1.dll C:/Windows/System32/
+          $files = (Resolve-Path vulkan).Path
+          foreach ($entry in @{Drivers = 'lvp_icd.x86_64.json'; ExplicitLayers = 'VkLayer_khronos_validation.json'}.GetEnumerator()) {
+            $key = "HKLM:/SOFTWARE/Khronos/Vulkan/$($entry.Key)"
+            New-Item -Force $key | Out-Null
+            New-ItemProperty -Path $key -Name "$files\$($entry.Value)" -Value 0 -PropertyType DWord | Out-Null
+          }
+
+      - name: Run the window law with validation
+        run: |
+          ./driver.exe window.exe | tee stages.log
+          grep -qx validated stages.log

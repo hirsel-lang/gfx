@@ -1,16 +1,16 @@
 # hirsel.ai/gfx
 
-Use `gfx.Context` for Vulkan 1.3 and Wayland on Linux x86_64 or Metal and
-AppKit on Apple Silicon macOS. The target selects the backend. Both use a
-checked System session on the process Initial thread and ship without native
-archives or a package build script.
+Use `gfx.Context` for Vulkan 1.3 with Wayland on Linux x86_64 or Win32 on
+Windows x86_64, or for Metal and AppKit on Apple Silicon macOS. The target
+selects the backend. All use a checked System session on the process Initial
+thread and ship without native archives or a package build script.
 
 ## Package layout
 
 | Path | Description |
 | --- | --- |
 | `gfx.hirsel` | Public context, resources, frame, input, and upload API |
-| `vulkan/` | Vulkan packet projection, device, frame, pipeline, Wayland, and input implementation |
+| `vulkan/` | Vulkan packet projection, device, frame, pipeline, Wayland, Win32, and input implementation |
 | `metal/` | Metal commands, counters, resources, AppKit windowing, and input |
 | `native.hirsel` | Target-specific System bindings |
 | `mesh.hirsel` | Vertex deduplication and vertex-fetch order on the CPU |
@@ -23,12 +23,14 @@ archives or a package build script.
 ## Client binding
 
 Declare `Foreign("hirsel.ai/gfx@1/gfx/Gfx")` and launch with
-`--grant Foreign=hirsel.ai/gfx@1/gfx/Gfx` on either target. Pass the grant
+`--grant Foreign=hirsel.ai/gfx@1/gfx/Gfx` on any target. Pass the grant
 directly to `gfx.create(f, width, height, flags, title, pso_cache)`.
 The root package requires a compiler that selects System bindings from
 target-live calls and resource finalizers (Hirsel commit `637595e9`).
 
-Linux links Vulkan, Wayland and xkbcommon. On macOS, the root opens the
+Linux links Vulkan, Wayland and xkbcommon. Windows links user32 and shcore and
+loads `vulkan-1.dll` from System32 when a context is created, so a program starts
+on a PC without a Vulkan driver and `create` returns `ERR_UNSUPPORTED`. On macOS, the root opens the
 Objective-C session and binds Metal, QuartzCore and AppKit. The separate
 `hirsel.ai/gfx/metal@1` package retains its own `MetalService` grant and
 explicit `open_service` API.
@@ -105,6 +107,24 @@ and currently return `ERR_UNSUPPORTED`.
 Window creation requires a System runtime that accepts the extended Wayland
 protocol table and geometry events. Runtimes that only accept the original
 seven interfaces reject setup before output discovery.
+
+On Windows, a non-headless context opens one Win32 window with per-monitor DPI
+awareness. Sizes, positions and display origins are logical units of 1/96 inch;
+`pixel_w`, `pixel_h` and `EVENT_RESIZE` are pixels. Keys are scan codes, with
+bit 8 set for the extended ones, and buttons count left, right, middle, back and
+forward from 0. A wheel notch is 15 units. `set_cursor_locked` hides the cursor,
+confines it to the window and reports raw mouse motion. The lock ends with the
+focus and returns with it. A minimised window makes frame begin return `Occluded`.
+While the user drags or resizes the window, polling does not return until the
+button is released.
+
+`place_window` moves the window to the given display for `Borderless` and
+`Exclusive` (ID zero is the window's own display). `Exclusive` takes a mode that
+`display_modes` lists, where a `refresh_mhz` of 0 selects the highest rate. It
+gives the desktop its mode back when the window loses focus, which also minimises
+it, or closes. A mode the driver refuses returns `ERR_UNSUPPORTED` and leaves the
+window borderless. Clipboard text converts between UTF-8 and UTF-16; text with a NUL returns
+`ERR_INVALID_ARG`.
 
 ## GPU memory ranges
 
@@ -247,3 +267,10 @@ output. In a scratch workspace with sibling members `gfx` and `wayland`, build
 the latter with `hirsel build wayland --set build.root_limit=67108864 -o window`.
 Launch the executable with the compositor’s `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`.
 It exercises three fullscreen cycles, windowed resizes and both acquire paths.
+
+The Windows law in `tests/windows` needs an interactive session. Build it for
+`x86_64-pc-windows-msvc` in the same way and start it as `driver.exe window.exe`
+from a directory that holds `shaders/out/ui_vs.spv` and `ui_fs.spv`. `driver.c`
+sends it keys, buttons, wheel and raw motion through `SendInput`. The law compares
+a drawn image, the event order, focus loss, event overflow, every placement and the
+clipboard. Without a Vulkan driver it exits with status 3.

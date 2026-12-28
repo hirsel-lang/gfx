@@ -1495,7 +1495,8 @@ fn catalog_law() -> Result[(), Failure] {
         ProtocolUpload => (),
         vulkan.Vulkan
             | vulkan.WaylandClient
-            | vulkan.Xkb => fail("expected Wayland protocol upload"),
+            | vulkan.Xkb
+            | vulkan.User32 => fail("expected Wayland protocol upload"),
     }
     assert(project("wl_proxy_add_dispatcher", [70, 71, 72, 0], 0, block(0))?.code == 211)
     assert(interface_case("wl_compositor_interface")? == 214)

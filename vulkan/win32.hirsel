@@ -1,0 +1,566 @@
+//! The Win32 window. The runtime owns the window procedure and queues its messages in client
+//! pixels. This file turns them into gfx's logical units and events.
+
+pub opaque type Win32 {
+    token: u64,
+    width: u32,
+    height: u32,
+    dpi: u32,
+    minimized: bool,
+    resized: bool,
+    rescaled: bool,
+    lock: bool,
+    key: u32,
+    seen_ns: u64,
+    input: Input
+}
+
+type WindowState {
+    width: u32,
+    height: u32,
+    dpi: u32,
+    minimized: bool,
+    focused: bool,
+    captured: bool
+}
+
+const WIN32_DISPLAYS: u64 = 64
+
+const WIN32_CLIPBOARD_BYTES: u64 = 16777216
+
+fn win32_window(token: u64) -> Win32 {
+    Win32(
+        token: token,
+        width: 0,
+        height: 0,
+        dpi: 96,
+        minimized: false,
+        resized: false,
+        rescaled: false,
+        lock: false,
+        key: 0,
+        seen_ns: 0,
+        input: empty_input(),
+    )
+}
+
+fn win32_scale(dpi: u32) -> u32 {
+    dpi * 5 / 4
+}
+
+fn win32_logical(pixels: i64, dpi: u32) -> i64 {
+    pixels * 96 / int.widen(dpi)
+}
+
+fn win32_pixels(logical: u32, dpi: u32) -> Result[u64, Failure] {
+    let wide: u64 = int.widen(logical)
+    let scale: u64 = int.widen(dpi)
+    let pixels = (wide * scale + 48) / 96
+    if pixels == 0 || pixels > 32767 {
+        return Error(Invalid)
+    }
+    Ok(pixels)
+}
+
+fn win32_text(text: Bytes, limit: u64) -> Result[Packet, Failure] {
+    if list.len(text) >= limit {
+        return Error(Invalid)
+    }
+    for unit in text {
+        if unit == 0 {
+            return Error(Invalid)
+        }
+    }
+    let mut data: Bytes = list.with_capacity_aligned(list.len(text) + 1, 8)
+    list.append(mut data, text)
+    list.push(mut data, 0)
+    Ok(Packet(data: take data, pointers: []))
+}
+
+fn win32_state(os: Service, token: u64) -> Result[WindowState, Failure] waits {
+    let mut p = block(16)
+    let _ = call(os, "window.state", [token, 0], 2, mut p)?
+    let dpi = u32_at(p.data, 8)
+    let flags = u32_at(p.data, 12)
+    if dpi == 0 {
+        return Error(Invalid)
+    }
+    Ok(WindowState(
+        width: u32_at(p.data, 0),
+        height: u32_at(p.data, 4),
+        dpi: dpi,
+        minimized: flags & 1 != 0,
+        focused: flags & 2 != 0,
+        captured: flags & 4 != 0,
+    ))
+}
+
+fn win32_resize(mut w: Win32, width: u32, height: u32, time: u32, now_ns: u64) {
+    if w.width != width || w.height != height || w.rescaled {
+        w.width = width
+        w.height = height
+        w.resized = true
+        w.rescaled = false
+        push_event(mut w.input, 2, width, height, time, now_ns)
+    }
+}
+
+fn win32_event(mut w: Win32, kind: u64, now_ns: u64, args: List[u64]) {
+    let a: u32 = int.truncate(args[0])
+    let b: u32 = int.truncate(args[1])
+    let ms: u32 = int.truncate(args[3])
+    match kind {
+        1 => push_event(mut w.input, 1, 0, 0, ms, now_ns),
+        2 => win32_resize(mut w, a, b, ms, now_ns),
+        3 => {
+            w.key = a
+            push_event(mut w.input, 3, a, 1, ms, now_ns)
+        },
+        4 => {
+            if w.key == a {
+                w.key = 0
+            }
+            push_event(mut w.input, 4, a, 0, ms, now_ns)
+        },
+        5 => {
+            let key = w.key
+            push_event(mut w.input, 5, key, a, ms, now_ns)
+        },
+        6 => {
+            let bit = 1u64 << args[0]
+            if b != 0 {
+                w.input.buttons |= bit
+            } else {
+                w.input.buttons &= bit ^ 0xffffffffffffffff
+            }
+            w.input.last_ns = now_ns
+            w.input.button_ms = unroll(w.input.button_ms, args[3])
+            let ns = int.wrapping_mul(w.input.button_ms, 1000000)
+            push_event(mut w.input, 6, a, b, ms, now_ns)
+            sample(mut w.input, 2, 0, a, b, ns, 0, 0, now_ns)
+        },
+        7 => push_event(
+            mut w.input,
+            7,
+            int.truncate(win32_logical(fixed(args[0]), w.dpi)),
+            int.truncate(win32_logical(fixed(args[1]), w.dpi)),
+            ms,
+            now_ns,
+        ),
+        8 => {
+            let captured = w.input.captured
+            boundary(mut w.input, a != 0, captured, now_ns)
+            push_event(mut w.input, 8, 0, a, ms, now_ns)
+        },
+        10 => {
+            let dx = fixed(args[0]) * 65536
+            let dy = fixed(args[1]) * 65536
+            w.input.dx = int.saturating_add(w.input.dx, dx)
+            w.input.dy = int.saturating_add(w.input.dy, dy)
+            w.input.last_ns = now_ns
+            w.input.button_ms = unroll(w.input.button_ms, args[3])
+            let ns = int.wrapping_mul(w.input.button_ms, 1000000)
+            sample(mut w.input, 1, 4, 0, 0, ns, dx, dy, now_ns)
+        },
+        11 => {
+            // A notch is 120 and scrolls 15 logical units. Windows counts away from the user as
+            // positive on the vertical axis.
+            let delta = fixed(args[1]) * 8192
+            w.input.last_ns = now_ns
+            if a == 0 {
+                w.input.wheel_y = int.saturating_sub(w.input.wheel_y, delta)
+            } else {
+                w.input.wheel_x = int.saturating_add(w.input.wheel_x, delta)
+            }
+        },
+        12 => {
+            let focused = w.input.focused
+            boundary(mut w.input, focused, a != 0, now_ns)
+        },
+        _ => (),
+    }
+}
+
+fn win32_drain(os: Service, mut w: Win32) -> Result[u64, Failure] waits {
+    let mut meta: List[u64] = [0, 0, 0, 0, 0]
+    let mut args: List[u64] = [0, 0, 0, 0]
+    let mut text: Bytes = []
+    let mut lost = 0u64
+    loop {
+        let status = read_event(os, w.token, mut meta, mut args, mut text)?
+        if status == 0 {
+            return Ok(lost)
+        }
+        if status == -1 {
+            lost = int.saturating_add(lost, meta[4])
+        } else if status == 1 && meta[0] == w.token && meta[3] == 4 {
+            w.seen_ns = meta[2]
+            win32_event(mut w, meta[1], meta[2], args)
+        } else {
+            return Error(Invalid)
+        }
+    }
+}
+
+/// Runs the window's messages. The state is read before the queue, so positions in the queue use
+/// the scale the window has now.
+fn win32_refresh(os: Service, mut w: Win32) -> Result[(), Failure] waits {
+    let _ = raw(os, "window.pump", [])?
+    let mut state = win32_state(os, w.token)?
+    if w.lock && state.focused && !state.captured {
+        let _ = raw(os, "cursor.lock", [w.token, 1])?
+        state.captured = true
+    }
+    w.minimized = state.minimized
+    w.rescaled = w.rescaled || w.dpi != state.dpi
+    w.dpi = state.dpi
+    let lost = win32_drain(os, mut w)?
+    if lost != 0 {
+        // The lost events may hold releases, a size or a focus change.
+        w.input.events.dropped = int.saturating_add(w.input.events.dropped, lost)
+        w.input.samples.dropped = int.saturating_add(w.input.samples.dropped, lost)
+        w.input.buttons = 0
+        w.key = 0
+        let now = w.seen_ns
+        boundary(mut w.input, state.focused, state.captured, now)
+    }
+    if !state.minimized {
+        let now = w.seen_ns
+        win32_resize(mut w, state.width, state.height, 0, now)
+    }
+    Ok(())
+}
+
+fn win32_size(os: Service, mut w: Win32, width: u32, height: u32) -> Result[(), Failure] waits {
+    let mut dpi = w.dpi
+    loop {
+        let pixel_w = win32_pixels(width, dpi)?
+        let pixel_h = win32_pixels(height, dpi)?
+        let _ = raw(os, "window.place", [w.token, 0, 0, pixel_w, pixel_h, 0])?
+        let now = win32_state(os, w.token)?.dpi
+        if now == dpi {
+            return Ok(())
+        }
+        // Leaving full screen can move the window to a display with another scale.
+        if dpi != w.dpi {
+            return Ok(())
+        }
+        dpi = now
+    }
+}
+
+fn win32_settle(os: Service, mut w: Win32, width: u32, height: u32) -> Result[(), Failure] waits {
+    let state = win32_state(os, w.token)?
+    let opened = w.dpi
+    w.dpi = state.dpi
+    w.width = state.width
+    w.height = state.height
+    if state.dpi != opened {
+        win32_size(os, mut w, width, height)?
+        let placed = win32_state(os, w.token)?
+        w.dpi = placed.dpi
+        w.width = placed.width
+        w.height = placed.height
+    }
+    Ok(())
+}
+
+pub fn win32_open(
+    os: Service,
+    width: u32,
+    height: u32,
+    title: String,
+) -> Result[Win32, Failure] waits {
+    let mut dpi: u32 = 96
+    for display in win32_displays(os)? {
+        if display.primary {
+            dpi = display.scale_x120 * 4 / 5
+        }
+    }
+    let pixel_w = win32_pixels(width, dpi)?
+    let pixel_h = win32_pixels(height, dpi)?
+    let mut p = win32_text(string.as_bytes(title), 4096)?
+    let token = nonnull("window.open", call(os, "window.open", [0, pixel_w, pixel_h], 1, mut p)?)?
+    let mut w = win32_window(token)
+    w.dpi = dpi
+    match win32_settle(os, mut w, width, height) {
+        Ok(()) => Ok(take w),
+        Error(e) => {
+            win32_close(os, take w)
+            Error(e)
+        },
+    }
+}
+
+pub fn win32_create(os: Service, w: Win32, flags: u32) -> Result[Context, Failure] waits {
+    create_on(os, w.width, w.height, Win32Surface(w.token), flags)
+}
+
+pub fn win32_close(os: Service, take w: Win32) waits {
+    let _ = raw(os, "window.close", [w.token])
+}
+
+/// False while the window is minimised and has nothing to draw on.
+pub fn win32_prepare(os: Service, mut w: Win32, mut c: Context) -> Result[bool, Failure] waits {
+    if c.phase != 0 {
+        return Error(Invalid)
+    }
+    win32_refresh(os, mut w)?
+    if w.resized {
+        c.width = w.width
+        c.height = w.height
+        c.resize = true
+        w.resized = false
+    }
+    Ok(!w.minimized)
+}
+
+/// Desktop origins and sizes come in pixels. Origins divide by the primary display's scale and a
+/// size by its own display's, so every size matches what a window on that display sees.
+pub fn win32_displays(os: Service) -> Result[List[gfx.DisplayInfo], Failure] waits {
+    let mut p = block(40 * WIN32_DISPLAYS)
+    let found = call(os, "display.list", [0], 1, mut p)?
+    let count = if found > WIN32_DISPLAYS {
+        WIN32_DISPLAYS
+    } else {
+        found
+    }
+    let mut origin: u32 = 96
+    for i in 0u64 .. count {
+        if u32_at(p.data, i * 40) == 0 || u32_at(p.data, i * 40 + 20) == 0 {
+            return Error(Invalid)
+        }
+        if u32_at(p.data, i * 40 + 28) != 0 {
+            origin = u32_at(p.data, i * 40 + 20)
+        }
+    }
+    let mut result: List[gfx.DisplayInfo] = []
+    for i in 0u64 .. count {
+        let at = i * 40
+        let dpi = u32_at(p.data, at + 20)
+        let pixel_w = u32_at(p.data, at + 12)
+        let pixel_h = u32_at(p.data, at + 16)
+        list.push(
+            mut result,
+            gfx.DisplayInfo(
+                id: u32_at(p.data, at),
+                x: int.truncate(win32_logical(fixed(arg(p.data, at + 4)), origin)),
+                y: int.truncate(win32_logical(fixed(arg(p.data, at + 8)), origin)),
+                logical_w: int.truncate(win32_logical(int.widen(pixel_w), dpi)),
+                logical_h: int.truncate(win32_logical(int.widen(pixel_h), dpi)),
+                pixel_w: pixel_w,
+                pixel_h: pixel_h,
+                scale_x120: win32_scale(dpi),
+                refresh_mhz: win32_rate(u32_at(p.data, at + 24)),
+                primary: u32_at(p.data, at + 28) != 0,
+                current: u32_at(p.data, at + 32) != 0,
+            ),
+        )
+    }
+    Ok(take result)
+}
+
+// Windows gives 0 or 1 Hz for a rate it leaves to the hardware.
+fn win32_rate(mhz: u32) -> u32 {
+    if mhz <= 1000 {
+        0
+    } else {
+        mhz
+    }
+}
+
+pub fn win32_display_modes(
+    os: Service,
+    display_id: u32,
+) -> Result[List[gfx.DisplayMode], Failure] waits {
+    let mut room = 256u64
+    loop {
+        let mut p = block(12 * room)
+        let count = call(os, "display.modes", [int.widen(display_id), 0], 2, mut p)?
+        if count == 0 || count > 65536 {
+            return Error(Invalid)
+        }
+        if count > room {
+            room = count
+            continue
+        }
+        let mut result: List[gfx.DisplayMode] = []
+        for i in 0u64 .. count {
+            let mode = gfx.DisplayMode(
+                pixel_w: u32_at(p.data, i * 12),
+                pixel_h: u32_at(p.data, i * 12 + 4),
+                refresh_mhz: win32_rate(u32_at(p.data, i * 12 + 8)),
+            )
+            // The same mode comes once for each way of scaling it.
+            let mut listed = false
+            for known in result {
+                if known.pixel_w == mode.pixel_w
+                    && known.pixel_h == mode.pixel_h
+                    && known.refresh_mhz == mode.refresh_mhz {
+                    listed = true
+                }
+            }
+            if !listed {
+                list.push(mut result, mode)
+            }
+        }
+        return Ok(take result)
+    }
+}
+
+fn win32_exclusive(
+    os: Service,
+    mut w: Win32,
+    display_id: u32,
+    wanted: gfx.DisplayMode,
+) -> Result[(), Failure] waits {
+    let mut rate = 0u32
+    let mut listed = false
+    for mode in win32_display_modes(os, display_id)? {
+        if mode.pixel_w == wanted.pixel_w
+            && mode.pixel_h == wanted.pixel_h
+            && (wanted.refresh_mhz == 0 || wanted.refresh_mhz == mode.refresh_mhz) {
+            listed = true
+            if mode.refresh_mhz > rate {
+                rate = mode.refresh_mhz
+            }
+        }
+    }
+    if !listed {
+        return Error(Invalid)
+    }
+    let placed = raw(
+        os,
+        "window.place",
+        [
+            w.token,
+            2,
+            int.widen(display_id),
+            int.widen(wanted.pixel_w),
+            int.widen(wanted.pixel_h),
+            int.widen(rate),
+        ],
+    )
+    if let Error(Invalid) = placed {
+        // The driver refused a mode it lists. The window now covers the display borderless.
+        win32_refresh(os, mut w)?
+        return Error(Unsupported)
+    }
+    let _ = placed?
+    Ok(())
+}
+
+pub fn win32_place(
+    os: Service,
+    mut w: Win32,
+    c: Context,
+    display_id: u32,
+    placement: gfx.WindowPlacement,
+) -> Result[(), Failure] waits {
+    if c.phase != 0 {
+        return Error(Invalid)
+    }
+    win32_refresh(os, mut w)?
+    let mut display = 0u32
+    for info in win32_displays(os)? {
+        if (display_id == 0 && info.current) || (display_id != 0 && info.id == display_id) {
+            display = info.id
+        }
+    }
+    if display == 0 {
+        return Error(Invalid)
+    }
+    match placement {
+        Windowed(width, height) => win32_size(os, mut w, width, height)?,
+        Borderless => {
+            let _ = raw(os, "window.place", [w.token, 1, int.widen(display), 0, 0, 0])?
+        },
+        Exclusive(mode) => win32_exclusive(os, mut w, display, mode)?,
+    }
+    win32_refresh(os, mut w)
+}
+
+pub fn win32_set_clipboard(os: Service, text: Bytes) -> Result[(), Failure] waits {
+    let mut p = win32_text(text, WIN32_CLIPBOARD_BYTES)?
+    let _ = call(os, "clipboard.write", [0], 1, mut p)?
+    Ok(())
+}
+
+/// False when the clipboard holds no text.
+pub fn win32_get_clipboard(os: Service, mut out: Bytes) -> Result[bool, Failure] waits {
+    let mut room = 4096u64
+    loop {
+        let mut p = block(room)
+        let size = call(os, "clipboard.read", [0], 1, mut p)?
+        if size == 0xffffffff {
+            return Ok(false)
+        }
+        if size <= room {
+            list.append(mut out, list.slice(p.data, 0, size))
+            return Ok(true)
+        }
+        if size > WIN32_CLIPBOARD_BYTES {
+            return Error(Unsupported)
+        }
+        room = size
+    }
+}
+
+/// The lock holds while the window has focus. Without focus it waits, and a window that gains
+/// focus takes it again.
+pub fn win32_lock(os: Service, mut w: Win32, locked: bool) -> Result[(), Failure] waits {
+    w.lock = locked
+    if !locked {
+        let _ = raw(os, "cursor.lock", [w.token, 0])?
+    }
+    win32_refresh(os, mut w)
+}
+
+pub fn win32_surface_info(
+    os: Service,
+    w: Win32,
+    c: Context,
+) -> Result[Inline[u32, 6], Failure] waits {
+    let mut refresh_mhz = 0u32
+    for display in win32_displays(os)? {
+        if display.current {
+            refresh_mhz = display.refresh_mhz
+        }
+    }
+    Ok(surface_info(c, win32_scale(w.dpi), refresh_mhz))
+}
+
+/// Reports lost events once, then hands over the ones that were kept.
+pub fn win32_poll_input(
+    os: Service,
+    mut w: Win32,
+    mut dst: Bytes,
+    timed: bool,
+) -> Result[(u64, Inline[i64, 6]), Failure] waits {
+    win32_refresh(os, mut w)?
+    if w.input.events.dropped != 0 {
+        w.input.events.dropped = 0
+        return Error(EventOverflow)
+    }
+    let stride = if timed {
+        TIMED_INPUT_EVENT_BYTES
+    } else {
+        INPUT_EVENT_BYTES
+    }
+    Ok(input_records(mut w.input, mut dst, stride))
+}
+
+pub fn win32_poll_pointer(
+    os: Service,
+    mut w: Win32,
+    mut dst: Bytes,
+    timed: bool,
+) -> Result[(u64, u64, u64, u32), Failure] waits {
+    win32_refresh(os, mut w)?
+    let stride = if timed {
+        TIMED_POINTER_SAMPLE_BYTES
+    } else {
+        POINTER_SAMPLE_BYTES
+    }
+    Ok(pointer_records(mut w.input, mut dst, stride))
+}

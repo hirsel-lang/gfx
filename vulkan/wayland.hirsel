@@ -135,10 +135,6 @@ fn blank_window(w: u32, h: u32) -> Window {
     )
 }
 
-pub fn empty_window(w: u32, h: u32) -> Window {
-    blank_window(w, h)
-}
-
 fn raw(os: Service, name: String, args: List[u64]) -> Result[u64, Failure] waits {
     let mut p = block(0)
     call(os, name, args, 0, mut p)
@@ -495,8 +491,7 @@ pub fn place_window(
         let Some((width, height)) = size else {
             return Error(Unsupported)
         }
-        let mode = c.present_mode
-        return resize(os, mut c, width, height, mode)
+        return resize_offscreen(os, mut c, width, height)
     }
     pump(os, mut w)?
     let output = if display_id == 0 {
@@ -1004,7 +999,7 @@ pub fn open_window(
     height: u32,
     title: String,
 ) -> Result[Window, Failure] waits {
-    let mut w = empty_window(width, height)
+    let mut w = blank_window(width, height)
     match connect(os, mut w, title) {
         Ok(()) => Ok(take w),
         Error(e) => {
