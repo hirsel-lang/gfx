@@ -32,6 +32,7 @@ jobs:
         hirsel.ai/gfx@1/tests/law_shaders_keep_the_metal_portability_rules
         hirsel.ai/gfx@1/tests/law_viewport_depth_packet_validation
         hirsel.ai/gfx@1/frame_alloc_laws/held_ranges_predict_every_step
+        hirsel.ai/gfx@1/frame_alloc_laws/retired_ranges_wait_then_reuse_and_stale_retire_refuses
         hirsel.ai/gfx@1/frame_alloc_laws/power_of_two_heap_never_fragments_past_its_bound
         hirsel.ai/gfx@1/geometry_laws/flat_patches_keep_their_outline_and_seams
         hirsel.ai/gfx@1/geometry_laws/hidden_rectangles_are_behind_every_pixel
