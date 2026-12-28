@@ -2,7 +2,9 @@ pkg_v1.Package(
     name: "hirsel.ai/gfx",
     version: "1.7.1",
     min_hirsel: "0.5.0",
-    description: Some("Direct Metal and Vulkan graphics, windowing and input over System services."),
+    description: Some(
+        "Direct Metal and Vulkan graphics, windowing and input over System services.",
+    ),
     topics: Some(["graphics", "vulkan", "wayland", "metal", "windowing", "rendering"]),
     charge: ChargeV1,
     sources: [
@@ -12,6 +14,9 @@ pkg_v1.Package(
         ("pacer.hirsel", "pacer"),
         ("voxel.hirsel", "voxel"),
         ("mesh.hirsel", "mesh"),
+        ("range_alloc.hirsel", "range_alloc"),
+        ("frame_alloc.hirsel", "frame_alloc"),
+        ("graph.hirsel", "graph"),
         ("native.hirsel", "native"),
         ("metal/gfx.hirsel", "metal"),
         ("metal/apple.hirsel", "metal"),
@@ -46,6 +51,8 @@ pkg_v1.Package(
         sources: [
             ("tests.hirsel", "tests"),
             ("mesh_laws.hirsel", "mesh_laws"),
+            ("frame_alloc_laws.hirsel", "frame_alloc_laws"),
+            ("graph_laws.hirsel", "graph_laws"),
             ("error_laws.hirsel", "gfx"),
             ("resource_laws.hirsel", "gfx"),
             ("vulkan/laws.hirsel", "vulkan"),

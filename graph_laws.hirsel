@@ -1,0 +1,309 @@
+const TRANSIENTS: u64 = 9
+
+// Two external resources follow the transients.
+const RESOURCES: u64 = 11
+
+type Step {
+    reads: List[u64],
+    writes: List[u64],
+    keep: bool,
+}
+
+type Frame {
+    graph: graph.Graph,
+    handles: List[graph.Resource],
+    sizes: List[u64],
+    aligns: List[u64],
+    steps: List[Step],
+}
+
+fn mix(a: u64, b: u64) -> u64 noalloc {
+    let (hi, lo) = int.mul_wide(a ^ 0xa0761d6478bd642f, b ^ 0xe7037ed1a0b428db)
+    hi ^ lo ^ int.rotate_left(a, 23)
+}
+
+fn has(xs: List[u64], x: u64) -> bool noalloc {
+    for y in xs {
+        if y == x {
+            return true
+        }
+    }
+    false
+}
+
+fn members(mask: u64) -> List[u64] {
+    let mut out: List[u64] = []
+    for r in 0u64 .. RESOURCES {
+        if (mask >> r) & 1 == 1 {
+            list.push(mut out, r)
+        }
+    }
+    out
+}
+
+// Declares one pass for each draw. A read of a transient that nothing wrote must be refused, and is
+// then left out.
+fn declare(draws: List[(u64, u64, u64)]) -> Result[Frame, String] {
+    let mut f = Frame(graph: graph.new(), handles: [], sizes: [], aligns: [], steps: [])
+    let (shape, _, _) = draws[0]
+    for r in 0u64 .. TRANSIENTS {
+        let size = 1 + mix(shape, r) % 9
+        let align = 1u64 << (mix(r, shape) % 4)
+        list.push(mut f.handles, result.unwrap(graph.transient(mut f.graph, size, align)))
+        list.push(mut f.sizes, size)
+        list.push(mut f.aligns, align)
+    }
+    for _ in TRANSIENTS .. RESOURCES {
+        list.push(mut f.handles, graph.external(mut f.graph))
+    }
+    let mut written = 3u64 << TRANSIENTS
+    for (a, b, c) in draws {
+        let wanted = a & (a >> 11)
+        let writes = members(b & (b >> 11))
+        let keep = c == 0
+        let mut handles: List[graph.Resource] = []
+        for r in writes {
+            list.push(mut handles, f.handles[r])
+        }
+        let all = members(wanted)
+        let mut first_bad: Option[u64] = None
+        let mut asked: List[graph.Resource] = []
+        for i in 0u64 .. list.len(all) {
+            list.push(mut asked, f.handles[all[i]])
+            if first_bad == None && (written >> all[i]) & 1 == 0 {
+                first_bad = Some(i)
+            }
+        }
+        let expected = list.len(f.steps)
+        if let Some(i) = first_bad {
+            if graph.pass(mut f.graph, asked, handles, keep) != Error(ReadBeforeWrite(i)) {
+                return Error("accepted a read of undefined contents")
+            }
+        }
+        let reads = members(wanted & written)
+        list.clear(mut asked)
+        for r in reads {
+            list.push(mut asked, f.handles[r])
+        }
+        if graph.pass(mut f.graph, asked, handles, keep) != Ok(expected) {
+            return Error("refused a valid pass")
+        }
+        for r in writes {
+            written = written | (1 << r)
+        }
+        list.push(mut f.steps, Step(reads: take reads, writes: take writes, keep: keep))
+    }
+    Ok(f)
+}
+
+// Runs the passes as declared, each resource in its own memory. Returns what every pass saw, then the
+// final external contents. The pass `odd` misbehaves.
+fn declared_run(f: Frame, odd: Option[u64]) -> List[u64] {
+    let mut cells: List[u64] = []
+    for r in 0u64 .. RESOURCES {
+        list.push(mut cells, r)
+    }
+    let mut saw: List[u64] = []
+    for p in 0u64 .. list.len(f.steps) {
+        let mut x = p
+        for r in f.steps[p].reads {
+            x = mix(x, cells[r])
+        }
+        list.push(mut saw, x)
+        if odd == Some(p) {
+            x = x ^ 1
+        }
+        for r in f.steps[p].writes {
+            cells[r] = mix(x, r)
+        }
+    }
+    list.append(mut saw, list.slice(cells, TRANSIENTS, RESOURCES))
+    saw
+}
+
+// Runs the plan on one heap and compares with what the declared passes saw. A batch has no order of
+// its own, so both directions must agree.
+fn planned_run(f: Frame, plan: graph.Plan, saw: List[u64], backwards: bool) -> bool {
+    let mut heap: List[u64] = list.filled(graph.heap_size(plan), 0)
+    let mut external: List[u64] = [TRANSIENTS, TRANSIENTS + 1]
+    for b in 0u64 .. graph.batch_count(plan) {
+        let batch = graph.batch(plan, b)
+        for i in 0u64 .. list.len(batch) {
+            let p = if backwards {
+                batch[list.len(batch) - 1 - i]
+            } else {
+                batch[i]
+            }
+            let mut x = p
+            for r in f.steps[p].reads {
+                if r >= TRANSIENTS {
+                    x = mix(x, external[r - TRANSIENTS])
+                } else {
+                    let at = option.unwrap(graph.placement(plan, f.handles[r]))
+                    for k in at.offset .. at.offset + at.size {
+                        if heap[k] != heap[at.offset] {
+                            return false
+                        }
+                    }
+                    x = mix(x, heap[at.offset])
+                }
+            }
+            if x != saw[p] {
+                return false
+            }
+            for r in f.steps[p].writes {
+                if r >= TRANSIENTS {
+                    external[r - TRANSIENTS] = mix(x, r)
+                } else {
+                    let at = option.unwrap(graph.placement(plan, f.handles[r]))
+                    for k in at.offset .. at.offset + at.size {
+                        heap[k] = mix(x, r)
+                    }
+                }
+            }
+        }
+    }
+    let end = list.len(f.steps)
+    external[0] == saw[end] && external[1] == saw[end + 1]
+}
+
+fn conflict(a: Step, b: Step) -> bool noalloc {
+    for r in a.writes {
+        if has(b.reads, r) || has(b.writes, r) {
+            return true
+        }
+    }
+    for r in a.reads {
+        if has(b.writes, r) {
+            return true
+        }
+    }
+    false
+}
+
+fn plans_keep_meaning(draws: List[(u64, u64, u64)]) -> Result[(), String] {
+    let f = declare(draws)?
+    let plan = result.unwrap(graph.plan(f.graph))
+    let saw = declared_run(f, None)
+    if !planned_run(f, plan, saw, false) || !planned_run(f, plan, saw, true) {
+        return Error("the plan computes something else")
+    }
+
+    // A pass is needed exactly when its misbehaviour reaches an external resource or a kept pass.
+    let kept = graph.passes(plan)
+    let count = list.len(f.steps)
+    for p in 0u64 .. count {
+        let odd = declared_run(f, Some(p))
+        let mut needed = f.steps[p].keep
+        for q in 0u64 .. list.len(saw) {
+            if odd[q] != saw[q] && (q >= count || f.steps[q].keep) {
+                needed = true
+            }
+        }
+        if has(kept, p) != needed {
+            return Error("kept a dead pass or dropped a live one")
+        }
+    }
+
+    let mut chain: List[u64] = list.filled(count, 0)
+    let mut longest = 0u64
+    for q in 0u64 .. count {
+        if has(kept, q) {
+            for p in 0u64 .. q {
+                if has(kept, p) && conflict(f.steps[p], f.steps[q]) {
+                    chain[q] = order.max(chain[q], chain[p])
+                }
+            }
+            chain[q] += 1
+            longest = order.max(longest, chain[q])
+        }
+    }
+    if graph.batch_count(plan) != longest {
+        return Error("more barriers than the longest chain needs")
+    }
+
+    let mut placed: List[graph.Placement] = []
+    let mut end = 0u64
+    for r in 0u64 .. RESOURCES {
+        let mut life: Option[(u64, u64)] = None
+        for at in 0u64 .. list.len(kept) {
+            let s = view f.steps[kept[at]]
+            if r < TRANSIENTS && (has(s.reads, r) || has(s.writes, r)) {
+                life = match life {
+                    None => Some((at, at)),
+                    Some((first, _)) => Some((first, at)),
+                }
+            }
+        }
+        match (graph.placement(plan, f.handles[r]), life) {
+            (None, None) => (),
+            (Some(x), Some((first, last))) => {
+                if x.first_pass != first
+                    || x.last_pass != last
+                    || x.size != f.sizes[r]
+                    || x.offset % f.aligns[r] != 0 {
+                    return Error("wrong lifetime, size or alignment")
+                }
+                for y in placed {
+                    if first <= y.last_pass
+                        && y.first_pass <= last
+                        && x.offset < y.offset + y.size
+                        && y.offset < x.offset + x.size {
+                        return Error("two live resources share memory")
+                    }
+                }
+                end = order.max(end, x.offset + x.size)
+                list.push(mut placed, x)
+            },
+            (Some(_), None) | (None, Some(_)) => return Error("placed the wrong resources"),
+        }
+    }
+    if graph.heap_size(plan) != end {
+        return Error("wrong heap size")
+    }
+    Ok(())
+}
+
+@test
+fn random_plans_match_the_declared_frame() {
+    let mut cfg = std.prop.config()
+    cfg.cases = 300
+    cfg.case_bytes = 1048576
+    let step = std.prop.triple(
+        std.prop.u64_in(0, 4194303),
+        std.prop.u64_in(0, 4194303),
+        std.prop.u64_in(0, 9),
+    )
+    result.unwrap(std.prop.check(cfg, std.prop.list_of(take step, 1, 24), plans_keep_meaning))
+}
+
+// Each step of a chain needs its input and its output, so two images are enough for any length.
+@test
+fn ping_pong_chain_needs_two_images() -> Result[(), graph.GraphError] {
+    let mut g = graph.new()
+    let screen = graph.external(mut g)
+    let mut last = graph.transient(mut g, 4096, 256)?
+    let _ = graph.pass(mut g, [], [last], false)?
+    for _ in 0u64 .. 20 {
+        let next = graph.transient(mut g, 4096, 256)?
+        let _ = graph.pass(mut g, [last], [next], false)?
+        last = next
+    }
+    let _ = graph.pass(mut g, [last], [screen], false)?
+    let plan = graph.plan(g)?
+    assert(graph.batch_count(plan) == 22)
+    assert(graph.heap_size(plan) == 8192 && graph.heap_align(plan) == 256)
+
+    let mut other = graph.new()
+    assert(graph.pass(mut other, [screen], [], true) == Error(WrongGraph))
+    assert(graph.pass(mut other, [], [screen], true) == Error(WrongGraph))
+    assert(graph.placement(plan, screen) == None)
+    let wide = graph.transient(mut other, 0xffffffffffffffff, 1)?
+    let more = graph.transient(mut other, 1, 1)?
+    let _ = graph.pass(mut other, [], [wide, more], true)?
+    let Error(e) = graph.plan(other) else {
+        fail("the heap does not fit 64 bits")
+    }
+    assert(e == TooLarge)
+    Ok(())
+}

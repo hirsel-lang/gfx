@@ -14,6 +14,9 @@ archives or a package build script.
 | `metal/` | Metal commands, counters, resources, AppKit windowing, and input |
 | `native.hirsel` | Target-specific System bindings |
 | `mesh.hirsel` | Vertex deduplication and vertex-fetch order on the CPU |
+| `frame_alloc.hirsel` | Aligned GPU memory ranges, reused once their last frame completes |
+| `graph.hirsel` | Render-graph planning: pass culling, batches and transient memory |
+| `range_alloc.hirsel` | Interim private copy of `std.range_alloc`, until the CI seed has it |
 | `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel` | Command stream, pacing, and packed geometry helpers |
 | `tests.hirsel`, `vulkan/laws.hirsel` | Pure package laws and packet-level checks |
 
@@ -102,6 +105,49 @@ and currently return `ERR_UNSUPPORTED`.
 Window creation requires a System runtime that accepts the extended Wayland
 protocol table and geometry events. Runtimes that only accept the original
 seven interfaces reject setup before output discovery.
+
+## GPU memory ranges
+
+`gfx.frame_alloc` hands out aligned offsets in a buffer or heap the caller owns.
+It takes the lowest offset that fits. A retired range is reused only after the
+last frame that reads it has completed.
+
+```hirsel
+let mut ranges = gfx.frame_alloc.new(67108864, 4096)?
+let block = gfx.frame_alloc.alloc(mut ranges, 9000, 256)?
+// Later, when the frame being recorded is the last one that uses the block:
+gfx.frame_alloc.retire(mut ranges, block, timing.frame_id)?
+// After each frame_begin that returns Ready(timing):
+let done = int.saturating_sub(timing.frame_id, gfx.FRAME_SLOTS)
+let _ = gfx.frame_alloc.reclaim_through(mut ranges, done)
+```
+
+`alloc`, `retire` and `reclaim_through` are `noalloc`. Retiring a handle twice
+returns `DoubleRetire`. If every size is a power of two and its own alignment, a
+capacity of `classes * peak + 2 * largest` never refuses a request that keeps
+`used` within `peak`, where `classes` counts the different sizes.
+
+## Render graph
+
+`gfx.graph` plans the passes of a frame. Declare them in a valid order with the
+resources they read and write.
+
+```hirsel
+let mut g = gfx.graph.new()
+let screen = gfx.graph.external(mut g)
+let color = gfx.graph.transient(mut g, color_bytes, 65536)?
+let depth = gfx.graph.transient(mut g, depth_bytes, 65536)?
+let scene = gfx.graph.pass(mut g, [], [color, depth], false)?
+let post = gfx.graph.pass(mut g, [color], [screen], false)?
+let plan = gfx.graph.plan(g)?
+```
+
+The plan leaves out passes whose results never reach an external resource or a
+pass marked `keep`. `batch(plan, b)` lists passes that may run together. Put one
+barrier between batches. `placement(plan, color)` gives the offset of a transient
+in a heap of `heap_size(plan)` bytes and the first and last pass that uses it.
+Transients share memory only when no batch uses both. The planner does not
+create GPU objects or record commands.
 
 ## Mesh vertex order
 

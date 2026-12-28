@@ -1,0 +1,208 @@
+//! Aligned ranges of GPU memory that are reused only after the GPU has finished with them.
+//!
+//! `alloc` returns the lowest aligned offset that fits. `retire` names the last frame whose GPU work
+//! uses a range, and `reclaim_through` returns every range whose last frame has completed and merges
+//! it with free neighbours at once. The allocator only counts offsets: the caller owns the memory and
+//! reports which frames are complete. After `gfx.frame_begin` returns `Ready(timing)`, that is
+//! `int.saturating_sub(timing.frame_id, gfx.FRAME_SLOTS)`.
+//!
+//! No call after construction allocates memory. With n ranges held, `alloc` and `retire` take
+//! O(log n) and `reclaim_through` takes O(log n) for each range it returns.
+//!
+//! When every size is a power of two used as its own alignment, a capacity of
+//! `classes * peak + 2 * largest` always suffices: `classes` counts the different sizes, `peak` bounds
+//! `used` and `largest` is the largest size.
+
+pub opaque type FrameAlloc {
+    owner: Unique,
+    ranges: range_alloc.RangeAlloc,
+    slots: List[Slot],
+    // Head of the free slots, linked through `Free`. The number of slots ends the list.
+    spare: u64,
+    // Min-heap of (last frame, slot) of the retired ranges.
+    pending: List[(u64, u64)],
+    completed: u64,
+}
+
+/// A key to one range. Its offset and size stay readable after it retires.
+pub opaque type Allocation: key {
+    owner: Unique,
+    slot: u64,
+    generation: u64,
+    offset: u64,
+    size: u64,
+}
+
+/// `InvalidAlignment`: not a power of two. `OutOfSpace`: no free range fits.
+/// `TooManyAllocations`: every handle is held by a live or retired range. `WrongAllocator`: the
+/// handle comes from another allocator. `DoubleRetire`: the range was retired before.
+/// A refused call changes nothing.
+pub type Error: key =
+    ZeroSize
+    | InvalidAlignment
+    | OutOfSpace
+    | TooManyAllocations
+    | WrongAllocator
+    | DoubleRetire
+
+type Slot {
+    generation: u64,
+    state: State,
+}
+
+type State = Free(next: u64) | Live(range_alloc.Allocation) | Retired(range_alloc.Allocation)
+
+/// Manages `[0, capacity)` with at most `max_allocations` ranges live or retired at a time.
+pub fn new(capacity: u64, max_allocations: u64) -> Result[FrameAlloc, Capacity] {
+    let ranges = range_alloc.try_with_max_allocations(capacity, max_allocations)?
+    let mut slots: List[Slot] = list.new()
+    list.try_reserve(mut slots, max_allocations)?
+    for i in 0u64 .. max_allocations {
+        list.push(mut slots, Slot(generation: 0, state: Free(next: i + 1)))
+    }
+    let mut pending: List[(u64, u64)] = list.new()
+    list.try_reserve(mut pending, max_allocations)?
+    Ok(FrameAlloc(
+        owner: unique.new(),
+        ranges: take ranges,
+        slots: take slots,
+        spare: 0,
+        pending: take pending,
+        completed: 0,
+    ))
+}
+
+pub fn capacity(a: FrameAlloc) -> u64 noalloc {
+    range_alloc.capacity(a.ranges)
+}
+
+/// Bytes in live and retired ranges.
+pub fn used(a: FrameAlloc) -> u64 noalloc {
+    range_alloc.used(a.ranges)
+}
+
+/// Length of the largest free range, before alignment.
+pub fn largest_free(a: FrameAlloc) -> u64 noalloc {
+    range_alloc.largest_free(a.ranges)
+}
+
+/// Number of retired ranges that wait for their last frame.
+pub fn pending(a: FrameAlloc) -> u64 noalloc {
+    list.len(a.pending)
+}
+
+/// The latest frame passed to `reclaim_through`, at first 0.
+pub fn completed(a: FrameAlloc) -> u64 noalloc {
+    a.completed
+}
+
+pub fn offset(h: Allocation) -> u64 noalloc {
+    h.offset
+}
+
+pub fn size(h: Allocation) -> u64 noalloc {
+    h.size
+}
+
+/// Takes the lowest aligned offset that fits `size` bytes.
+pub fn alloc(mut a: FrameAlloc, size: u64, align: u64) -> Result[Allocation, Error] noalloc {
+    let slot = a.spare
+    if slot == list.len(a.slots) {
+        return Error(TooManyAllocations)
+    }
+    let range = match range_alloc.alloc(mut a.ranges, size, align) {
+        Ok(range) => range,
+        Error(ZeroSize) => return Error(ZeroSize),
+        Error(InvalidAlignment) => return Error(InvalidAlignment),
+        Error(OutOfSpace | Overflow) => return Error(OutOfSpace),
+        // The backing allocator has nodes for as many ranges as there are slots.
+        Error(
+            NodeLimit | WrongAllocator | DoubleFree | InvalidGrowth,
+        ) => return Error(TooManyAllocations),
+    }
+    if let Free(next: next) = a.slots[slot].state {
+        a.spare = next
+    }
+    a.slots[slot].state = Live(range)
+    Ok(Allocation(
+        owner: a.owner,
+        slot,
+        generation: a.slots[slot].generation,
+        offset: range_alloc.offset(range),
+        size,
+    ))
+}
+
+/// Gives up a range whose last GPU use is in `frame`. Frames may be named in any order. A range
+/// whose last frame has already completed is free when this returns, so `completed(a)` suits a range
+/// the GPU never saw.
+pub fn retire(mut a: FrameAlloc, h: Allocation, frame: u64) -> Result[(), Error] noalloc {
+    if h.owner != a.owner {
+        return Error(WrongAllocator)
+    }
+    if a.slots[h.slot].generation != h.generation {
+        return Error(DoubleRetire)
+    }
+    let Live(range) = a.slots[h.slot].state else {
+        return Error(DoubleRetire)
+    }
+    a.slots[h.slot].state = Retired(range)
+    if frame <= a.completed {
+        release(mut a, h.slot)
+    } else {
+        push_pending(mut a.pending, (frame, h.slot))
+    }
+    Ok(())
+}
+
+/// Frees every range whose last frame is at most `frame`, and returns how many. Frames complete in
+/// order, so a `frame` below an earlier one frees nothing.
+pub fn reclaim_through(mut a: FrameAlloc, frame: u64) -> u64 noalloc {
+    a.completed = order.max(a.completed, frame)
+    let before = list.len(a.pending)
+    while list.len(a.pending) > 0 && a.pending[0].0 <= a.completed {
+        let slot = a.pending[0].1
+        pop_pending(mut a.pending)
+        release(mut a, slot)
+    }
+    before - list.len(a.pending)
+}
+
+fn release(mut a: FrameAlloc, slot: u64) noalloc {
+    if let Retired(range) = a.slots[slot].state {
+        assert(range_alloc.free(mut a.ranges, range) == Ok(()))
+    }
+    a.slots[slot].generation += 1
+    a.slots[slot].state = Free(next: a.spare)
+    a.spare = slot
+}
+
+fn push_pending(mut heap: List[(u64, u64)], entry: (u64, u64)) noalloc {
+    let mut i = list.len(heap)
+    // Every slot retires at most once, so the reserved room is enough.
+    assert(list.push_within(mut heap, entry))
+    while i > 0 && heap[i].0 < heap[(i - 1) / 2].0 {
+        list.swap(mut heap, i, (i - 1) / 2)
+        i = (i - 1) / 2
+    }
+}
+
+fn pop_pending(mut heap: List[(u64, u64)]) noalloc {
+    let count = list.len(heap) - 1
+    list.swap(mut heap, 0, count)
+    let _ = list.pop(mut heap)
+    let mut i = 0u64
+    while i * 2 + 1 < count {
+        let left = i * 2 + 1
+        let least = if left + 1 < count && heap[left + 1].0 < heap[left].0 {
+            left + 1
+        } else {
+            left
+        }
+        if heap[i].0 <= heap[least].0 {
+            break
+        }
+        list.swap(mut heap, i, least)
+        i = least
+    }
+}

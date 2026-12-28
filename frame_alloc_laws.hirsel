@@ -1,0 +1,206 @@
+type Held {
+    start: u64,
+    end: u64,
+    // None while live, then the last frame that uses the range.
+    last: Option[u64],
+    handle: frame_alloc.Allocation,
+}
+
+fn lowest(held: List[Held], capacity: u64, size: u64, align: u64) -> Option[(u64, u64)] {
+    let mut free_from = 0u64
+    for at in 0u64 .. list.len(held) + 1 {
+        let end = if at == list.len(held) {
+            capacity
+        } else {
+            held[at].start
+        }
+        let start = (free_from + align - 1) / align * align
+        if start + size <= end {
+            return Some((at, start))
+        }
+        if at < list.len(held) {
+            free_from = held[at].end
+        }
+    }
+    None
+}
+
+// `held` is sorted by address and has no overlap, so agreeing with it shows that no range is handed
+// out while a frame in flight may still use it.
+fn agrees(a: frame_alloc.FrameAlloc, held: List[Held], capacity: u64) -> bool {
+    let mut end = 0u64
+    let mut used = 0u64
+    let mut waiting = 0u64
+    let mut largest = 0u64
+    for h in held {
+        if h.start < end || h.end > capacity {
+            return false
+        }
+        largest = order.max(largest, h.start - end)
+        used += h.end - h.start
+        if h.last != None {
+            waiting += 1
+        }
+        end = h.end
+    }
+    frame_alloc.used(a) == used
+        && frame_alloc.pending(a) == waiting
+        && frame_alloc.largest_free(a) == order.max(largest, capacity - end)
+}
+
+const SLOTS: u64 = 24
+
+fn trace(steps: List[(u64, u64, u64)]) -> Result[(), String] {
+    let alignments: Inline[u64, 6] = [1, 4, 16, 64, 256, 1024]
+    let capacity = 16384u64
+    let mut a = result.unwrap(frame_alloc.new(capacity, SLOTS))
+    let mut other = result.unwrap(frame_alloc.new(capacity, SLOTS))
+    let foreign = result.unwrap(frame_alloc.alloc(mut other, 1, 1))
+    let mut held: List[Held] = []
+    let mut retired: List[frame_alloc.Allocation] = []
+    let mut done = 0u64
+    for (op, draw, k) in steps {
+        if op < 50 {
+            let align = alignments[k]
+            let size = 1 + draw % 2048
+            let got = frame_alloc.alloc(mut a, size, align)
+            if list.len(held) == SLOTS {
+                if got != Error(TooManyAllocations) {
+                    return Error("accepted more ranges than it has handles")
+                }
+            } else {
+                match lowest(held, capacity, size, align) {
+                    None => {
+                        if got != Error(OutOfSpace) {
+                            return Error("accepted a range that does not fit")
+                        }
+                    },
+                    Some((at, start)) => {
+                        let Ok(handle) = got else {
+                            return Error("refused a range that fits")
+                        }
+                        if frame_alloc.offset(handle) != start || frame_alloc.size(handle) != size {
+                            return Error("did not take the lowest offset")
+                        }
+                        list.insert(
+                            mut held,
+                            at,
+                            Held(start: start, end: start + size, last: None, handle: handle),
+                        )
+                    },
+                }
+            }
+        } else if op < 80 {
+            if list.len(held) > 0 {
+                let at = draw % list.len(held)
+                let h = held[at].handle
+                // Up to four frames ahead, in any order, and sometimes already complete.
+                let last = done + k
+                let got = frame_alloc.retire(mut a, h, last)
+                if held[at].last != None {
+                    if got != Error(DoubleRetire) {
+                        return Error("retired a waiting range again")
+                    }
+                } else {
+                    if got != Ok(()) {
+                        return Error("refused to retire a live range")
+                    }
+                    list.push(mut retired, h)
+                    held[at].last = Some(last)
+                    if last <= done {
+                        let _ = list.remove(mut held, at)
+                    }
+                }
+            }
+        } else if op < 90 {
+            let goal = if draw % 4 == 0 {
+                int.saturating_sub(done, 1)
+            } else {
+                done + draw % 3
+            }
+            done = order.max(done, goal)
+            let mut freed = 0u64
+            let mut i = 0u64
+            while i < list.len(held) {
+                if let Some(last) = held[i].last {
+                    if last <= done {
+                        let _ = list.remove(mut held, i)
+                        freed += 1
+                        continue
+                    }
+                }
+                i += 1
+            }
+            if frame_alloc.reclaim_through(mut a, goal) != freed {
+                return Error("reclaimed the wrong ranges")
+            }
+        } else {
+            if list.len(retired) > 0 {
+                let old = retired[draw % list.len(retired)]
+                if frame_alloc.retire(mut a, old, done) != Error(DoubleRetire) {
+                    return Error("retired a stale handle")
+                }
+            }
+            if frame_alloc.retire(mut a, foreign, done) != Error(WrongAllocator)
+                || frame_alloc.alloc(mut a, 0, 1) != Error(ZeroSize) && list.len(held) < SLOTS
+                || frame_alloc.alloc(mut a, 1, 3 + draw % 2 * 9) != Error(InvalidAlignment)
+                    && list.len(held) < SLOTS {
+                return Error("accepted an invalid call")
+            }
+        }
+        if !agrees(a, held, capacity) {
+            return Error("accounting or coalescing disagrees with the held ranges")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn held_ranges_predict_every_step() {
+    let mut cfg = std.prop.config()
+    cfg.cases = 60
+    cfg.case_bytes = 1048576
+    let step = std.prop.triple(
+        std.prop.u64_in(0, 99),
+        std.prop.u64_in(0, 65535),
+        std.prop.u64_in(0, 5),
+    )
+    result.unwrap(std.prop.check(cfg, std.prop.list_of(take step, 200, 200), trace))
+}
+
+// First fit places a block above every smaller one only when all slots between them are full, so
+// each size class adds at most the peak and one rounding step. The heap has exactly that capacity.
+fn never_refuses(steps: List[(u64, u64)]) -> Result[(), String] {
+    let sizes: Inline[u64, 5] = [256, 1024, 4096, 16384, 65536]
+    let peak = 262144u64
+    let mut a = result.unwrap(frame_alloc.new(5 * peak + 2 * 65536, 1024))
+    let mut live: List[frame_alloc.Allocation] = []
+    let mut frame = 3u64
+    for (op, draw) in steps {
+        if op == 0 {
+            frame += 1
+            let _ = frame_alloc.reclaim_through(mut a, frame - 3)
+        } else if op < 5 && list.len(live) > 0 {
+            let h = list.swap_remove(mut live, draw % list.len(live))
+            assert(frame_alloc.retire(mut a, h, frame) == Ok(()))
+        } else {
+            let size = sizes[draw % 5]
+            if frame_alloc.used(a) + size <= peak {
+                match frame_alloc.alloc(mut a, size, size) {
+                    Ok(h) => list.push(mut live, h),
+                    Error(_) => return Error("refused a request within the bound"),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn power_of_two_heap_never_fragments_past_its_bound() {
+    let mut cfg = std.prop.config()
+    cfg.cases = 60
+    cfg.case_bytes = 4194304
+    let step = std.prop.pair(std.prop.u64_in(0, 11), std.prop.u64_in(0, 65535))
+    result.unwrap(std.prop.check(cfg, std.prop.list_of(take step, 800, 800), never_refuses))
+}

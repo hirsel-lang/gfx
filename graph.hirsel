@@ -1,0 +1,319 @@
+//! Render-graph planning: which passes to run, in what order, and where transient resources live.
+//!
+//! Declare the passes of a frame in an order that would be correct on its own, each with the
+//! resources it reads and writes. `plan` drops passes that affect nothing outside the frame, sorts
+//! the rest into batches and gives transient resources offsets in one heap, where resources that are
+//! never in use together share memory. The planner is pure and holds no GPU objects.
+//!
+//! No two passes of a batch touch the same resource unless both only read it, and memory is never
+//! reused within a batch. So one full barrier between batches is enough, and the number of batches is
+//! the length of the longest chain of dependent passes. Contents of a transient are undefined until
+//! its first write in the frame.
+
+pub opaque type Graph {
+    owner: Unique,
+    resources: List[Entry],
+    passes: List[Uses],
+    // The resources of every pass, its reads and then its writes.
+    uses: List[u64],
+}
+
+pub opaque type Resource: key {
+    owner: Unique,
+    index: u64,
+}
+
+/// `WrongGraph`: a resource comes from another graph. `ReadBeforeWrite(i)`: read i of the pass is a
+/// transient that no earlier pass writes. `TooLarge`: the transients do not fit a 64-bit heap.
+/// A refused call changes nothing.
+pub type GraphError: key =
+    ZeroSize
+    | InvalidAlignment
+    | WrongGraph
+    | ReadBeforeWrite(u64)
+    | TooLarge
+
+/// Where a transient lives. `first_pass` and `last_pass` index `Plan.passes` and are the first and
+/// last pass that uses it.
+pub type Placement: key + cross {
+    offset: u64,
+    size: u64,
+    first_pass: u64,
+    last_pass: u64,
+}
+
+/// `passes` lists the kept passes in execution order, as numbered by `pass`. Batch b holds
+/// `passes[batches[b] .. batches[b + 1]]`, so `batches` has one more entry than there are batches.
+/// `heap_size` bytes at an alignment of `heap_align` hold every transient.
+pub opaque type Plan {
+    owner: Unique,
+    passes: List[u64],
+    batches: List[u64],
+    placements: List[Option[Placement]],
+    heap_size: u64,
+    heap_align: u64,
+}
+
+type Entry {
+    // Zero for an external resource.
+    size: u64,
+    align: u64,
+    written: bool,
+}
+
+type Uses {
+    first_read: u64,
+    first_write: u64,
+    end: u64,
+    keep: bool,
+}
+
+pub fn new() -> Graph {
+    Graph(owner: unique.new(), resources: [], passes: [], uses: [])
+}
+
+/// Declares a resource that lives only within the frame.
+pub fn transient(mut g: Graph, size: u64, align: u64) -> Result[Resource, GraphError] {
+    if size == 0 {
+        return Error(ZeroSize)
+    }
+    if align == 0 || align & (align - 1) != 0 {
+        return Error(InvalidAlignment)
+    }
+    Ok(declare(mut g, Entry(size: size, align: align, written: false)))
+}
+
+/// Declares a resource the caller owns, such as the swapchain image or a history buffer. Its last
+/// write in the frame is always kept.
+pub fn external(mut g: Graph) -> Resource {
+    declare(mut g, Entry(size: 0, align: 1, written: true))
+}
+
+fn declare(mut g: Graph, entry: Entry) -> Resource {
+    list.push(mut g.resources, entry)
+    Resource(owner: g.owner, index: list.len(g.resources) - 1)
+}
+
+/// Adds a pass and returns its number, counted from zero. A resource in `writes` alone is replaced
+/// whole, so earlier contents do not matter. List it in `reads` too when the pass blends into it or
+/// updates part of it. `keep` marks a pass with an effect the graph cannot see.
+pub fn pass(
+    mut g: Graph,
+    reads: List[Resource],
+    writes: List[Resource],
+    keep: bool,
+) -> Result[u64, GraphError] {
+    for i in 0u64 .. list.len(reads) {
+        if reads[i].owner != g.owner {
+            return Error(WrongGraph)
+        }
+        if !g.resources[reads[i].index].written {
+            return Error(ReadBeforeWrite(i))
+        }
+    }
+    for r in writes {
+        if r.owner != g.owner {
+            return Error(WrongGraph)
+        }
+    }
+    let first_read = list.len(g.uses)
+    for r in reads {
+        list.push(mut g.uses, r.index)
+    }
+    let first_write = list.len(g.uses)
+    for r in writes {
+        list.push(mut g.uses, r.index)
+        g.resources[r.index].written = true
+    }
+    list.push(
+        mut g.passes,
+        Uses(first_read: first_read, first_write: first_write, end: list.len(g.uses), keep: keep),
+    )
+    Ok(list.len(g.passes) - 1)
+}
+
+const MAX: u64 = 0xffffffffffffffff
+
+// The depth of a pass that does not run.
+const DEAD: u64 = MAX
+
+// What the passes after the current one do with a resource.
+type Later {
+    // Some kept pass reads the present contents, or they outlive the frame.
+    needed: bool,
+    // One more than the depth of the next writer, and of the deepest reader before it.
+    writer: u64,
+    reader: u64,
+}
+
+// The number of batches that must follow each pass, or DEAD. A pass runs as late as its users allow,
+// which keeps its results in memory for a shorter time.
+fn depths(g: Graph) -> List[u64] {
+    let mut depth: List[u64] = list.filled(list.len(g.passes), DEAD)
+    let mut later: List[Later] = list.with_capacity(list.len(g.resources))
+    for r in g.resources {
+        list.push(mut later, Later(needed: r.size == 0, writer: 0, reader: 0))
+    }
+    let mut p = list.len(g.passes)
+    while p > 0 {
+        p -= 1
+        let u = g.passes[p]
+        let mut live = u.keep
+        let mut d = 0u64
+        for i in u.first_read .. u.first_write {
+            d = order.max(d, later[g.uses[i]].writer)
+        }
+        for i in u.first_write .. u.end {
+            let l = later[g.uses[i]]
+            live = live || l.needed
+            d = order.max(d, order.max(l.writer, l.reader))
+        }
+        if !live {
+            continue
+        }
+        depth[p] = d
+        for i in u.first_write .. u.end {
+            later[g.uses[i]] = Later(needed: false, writer: d + 1, reader: 0)
+        }
+        for i in u.first_read .. u.first_write {
+            let r = g.uses[i]
+            later[r].needed = true
+            later[r].reader = order.max(later[r].reader, d + 1)
+        }
+    }
+    depth
+}
+
+/// Plans the declared passes. Equal graphs give equal plans.
+pub fn plan(g: Graph) -> Result[Plan, GraphError] {
+    let depth = depths(g)
+    // Counting sort, deepest first, in declaration order within a batch.
+    let mut batches: List[u64] = [0]
+    for d in depth {
+        if d != DEAD {
+            while list.len(batches) < d + 2 {
+                list.push(mut batches, 0)
+            }
+        }
+    }
+    let count = list.len(batches) - 1
+    for d in depth {
+        if d != DEAD {
+            batches[count - d] += 1
+        }
+    }
+    for b in 0u64 .. count {
+        batches[b + 1] += batches[b]
+    }
+    let mut passes: List[u64] = list.filled(batches[count], 0)
+    let mut p = list.len(depth)
+    while p > 0 {
+        p -= 1
+        if depth[p] != DEAD {
+            let b = count - depth[p]
+            batches[b] -= 1
+            passes[batches[b]] = p
+        }
+    }
+    // The loop above moved each batch start into the entry after the one it belongs to.
+    for b in 0u64 .. count {
+        batches[b] = batches[b + 1]
+    }
+    batches[count] = list.len(passes)
+    place(g, take passes, take batches)
+}
+
+fn place(g: Graph, take passes: List[u64], take batches: List[u64]) -> Result[Plan, GraphError] {
+    let mut placements: List[Option[Placement]] = list.filled(list.len(g.resources), None)
+    let mut used: List[u64] = []
+    let mut heap_align = 1u64
+    for at in 0u64 .. list.len(passes) {
+        let u = g.passes[passes[at]]
+        for i in u.first_read .. u.end {
+            let r = g.uses[i]
+            let entry = g.resources[r]
+            if entry.size == 0 {
+                continue
+            }
+            let first = match placements[r] {
+                Some(seen) => seen.first_pass,
+                None => {
+                    list.push(mut used, r)
+                    heap_align = order.max(heap_align, entry.align)
+                    at
+                },
+            }
+            let life = Placement(offset: 0, size: entry.size, first_pass: first, last_pass: at)
+            placements[r] = Some(life)
+        }
+    }
+    let mut batch_of: List[u64] = list.with_capacity(list.len(passes))
+    for b in 0u64 .. list.len(batches) - 1 {
+        for _ in batches[b] .. batches[b + 1] {
+            list.push(mut batch_of, b)
+        }
+    }
+    // Batches act as the frames of the allocator, and the larger of two resources goes in first.
+    let mut queue: List[(u64, u64, u64)] = list.with_capacity(list.len(used))
+    for r in used {
+        let p = option.unwrap(placements[r])
+        list.push(mut queue, (batch_of[p.first_pass], MAX - p.size, r))
+    }
+    list.sort_ordered(mut queue)
+    let Ok(heap) = frame_alloc.new(MAX, list.len(used)) else {
+        return Error(TooLarge)
+    }
+    let mut heap = take heap
+    let mut heap_size = 0u64
+    for (_, _, r) in queue {
+        let p = option.unwrap(placements[r])
+        // Batch b is frame b + 1, so every earlier one is complete.
+        let _ = frame_alloc.reclaim_through(mut heap, batch_of[p.first_pass])
+        let Ok(range) = frame_alloc.alloc(mut heap, p.size, g.resources[r].align) else {
+            return Error(TooLarge)
+        }
+        assert(frame_alloc.retire(mut heap, range, batch_of[p.last_pass] + 1) == Ok(()))
+        let offset = frame_alloc.offset(range)
+        heap_size = order.max(heap_size, offset + p.size)
+        placements[r] = Some(take p with { offset: offset })
+    }
+    Ok(Plan(
+        owner: g.owner,
+        passes: take passes,
+        batches: take batches,
+        placements: take placements,
+        heap_size: heap_size,
+        heap_align: heap_align,
+    ))
+}
+
+/// The number of batches, with a barrier due between each two.
+pub fn batch_count(p: Plan) -> u64 noalloc {
+    list.len(p.batches) - 1
+}
+
+/// The passes of one batch, in declaration order.
+pub fn batch(p: Plan, b: u64) -> View[List[u64]] in p noalloc {
+    list.slice(p.passes, p.batches[b], p.batches[b + 1])
+}
+
+/// Every kept pass in execution order.
+pub fn passes(p: Plan) -> View[List[u64]] in p noalloc {
+    p.passes
+}
+
+/// Where a transient lives, or None for an external resource and for one that no kept pass uses.
+pub fn placement(p: Plan, r: Resource) -> Option[Placement] noalloc {
+    if r.owner != p.owner || r.index >= list.len(p.placements) {
+        return None
+    }
+    p.placements[r.index]
+}
+
+pub fn heap_size(p: Plan) -> u64 noalloc {
+    p.heap_size
+}
+
+pub fn heap_align(p: Plan) -> u64 noalloc {
+    p.heap_align
+}
