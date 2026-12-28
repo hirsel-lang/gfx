@@ -383,7 +383,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hirsel-lang/hirsel
-          ref: ba7882e825870f9db10b40e65f31c583ae6c5116
+          ref: a2170a2cda86f1a83ee42a9a7e69e0974fc3948b
           path: hirsel
           persist-credentials: false
 

@@ -118,13 +118,13 @@ focus and returns with it. A minimised window makes frame begin return `Occluded
 While the user drags or resizes the window, polling does not return until the
 button is released.
 
-`place_window` moves the window to the given display for `Borderless` and
-`Exclusive` (ID zero is the window's own display). `Exclusive` takes a mode that
-`display_modes` lists, where a `refresh_mhz` of 0 selects the highest rate. It
-gives the desktop its mode back when the window loses focus, which also minimises
-it, or closes. A mode the driver refuses returns `ERR_UNSUPPORTED` and leaves the
-window borderless. Clipboard text converts between UTF-8 and UTF-16; text with a NUL returns
-`ERR_INVALID_ARG`.
+`place_window` moves the window to the given display (ID zero is the window's
+own). `Windowed` centres it there, or keeps its place for ID zero. `Exclusive`
+takes a mode that `display_modes` lists, where a `refresh_mhz` of 0 selects the
+highest rate. It gives the desktop its mode back when the window loses focus,
+which also minimises it, or closes. A mode the driver refuses returns
+`ERR_UNSUPPORTED` and leaves the window borderless. Clipboard text converts
+between UTF-8 and UTF-16; text with a NUL returns `ERR_INVALID_ARG`.
 
 ## GPU memory ranges
 
@@ -269,8 +269,9 @@ Launch the executable with the compositor’s `XDG_RUNTIME_DIR` and `WAYLAND_DIS
 It exercises three fullscreen cycles, windowed resizes and both acquire paths.
 
 The Windows law in `tests/windows` needs an interactive session. Build it for
-`x86_64-pc-windows-msvc` in the same way and start it as `driver.exe window.exe`
-from a directory that holds `shaders/out/ui_vs.spv` and `ui_fs.spv`. `driver.c`
-sends it keys, buttons, wheel and raw motion through `SendInput`. The law compares
-a drawn image, the event order, focus loss, event overflow, every placement and the
-clipboard. Without a Vulkan driver it exits with status 3.
+`x86_64-pc-windows-msvc` in the same way and start it as `driver.exe
+window.exe` from a directory with copies of `ui_vs.spv` and `ui_fs.spv` from
+`shaders/out`. `driver.c` sends it keys, buttons, wheel and raw motion through
+`SendInput`. The law compares a drawn image, the event order, focus loss, event
+overflow, every placement and the clipboard. Without a Vulkan driver it exits
+with status 3.

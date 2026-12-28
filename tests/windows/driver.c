@@ -4,11 +4,12 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static HWND window;
 
-static void stop(int code, const char *why) {
+static _Noreturn void stop(int code, const char *why) {
     fprintf(stderr, "driver: %s (error %lu)\n", why, GetLastError());
     ExitProcess(code);
 }
@@ -77,6 +78,21 @@ static int cursor_is_confined(void) {
     return clip.right - clip.left < GetSystemMetrics(SM_CXVIRTUALSCREEN);
 }
 
+// The law placed the window on its display by id, which centres it in the work area.
+static void check_centred(void) {
+    MONITORINFO on = {.cbSize = sizeof on};
+    RECT at;
+    if (!GetWindowRect(window, &at) ||
+        !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &on))
+        stop(109, "GetWindowRect");
+    LONG across = (at.left - on.rcWork.left) - (on.rcWork.right - at.right);
+    LONG down = (at.top - on.rcWork.top) - (on.rcWork.bottom - at.bottom);
+    if (labs(across) > 1 || labs(down) > 1) {
+        fprintf(stderr, "driver: off centre by %ld, %ld\n", across, down);
+        stop(114, "the window is not in the middle of its display");
+    }
+}
+
 static void answer(const char *stage) {
     if (!strcmp(stage, "input")) {
         window = FindWindowW(NULL, L"gfx windows law");
@@ -110,6 +126,7 @@ static void answer(const char *stage) {
         INPUT tap[] = {key(0x2e, 0), key(0x2e, KEYEVENTF_KEYUP)};
         send(tap, 2);
     } else if (!strcmp(stage, "close")) {
+        check_centred();
         PostMessageW(window, WM_CLOSE, 0, 0);
     }
 }

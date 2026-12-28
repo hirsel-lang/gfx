@@ -231,17 +231,24 @@ fn win32_refresh(os: Service, mut w: Win32) -> Result[(), Failure] waits {
     Ok(())
 }
 
-fn win32_size(os: Service, mut w: Win32, width: u32, height: u32) -> Result[(), Failure] waits {
+/// Display 0 keeps the window's place. Any other centres it there.
+fn win32_size(
+    os: Service,
+    mut w: Win32,
+    display: u32,
+    width: u32,
+    height: u32,
+) -> Result[(), Failure] waits {
     let mut dpi = w.dpi
     loop {
         let pixel_w = win32_pixels(width, dpi)?
         let pixel_h = win32_pixels(height, dpi)?
-        let _ = raw(os, "window.place", [w.token, 0, 0, pixel_w, pixel_h, 0])?
+        let _ = raw(os, "window.place", [w.token, 0, int.widen(display), pixel_w, pixel_h, 0])?
         let now = win32_state(os, w.token)?.dpi
         if now == dpi {
             return Ok(())
         }
-        // Leaving full screen can move the window to a display with another scale.
+        // The window is now on a display with another scale.
         if dpi != w.dpi {
             return Ok(())
         }
@@ -256,7 +263,7 @@ fn win32_settle(os: Service, mut w: Win32, width: u32, height: u32) -> Result[()
     w.width = state.width
     w.height = state.height
     if state.dpi != opened {
-        win32_size(os, mut w, width, height)?
+        win32_size(os, mut w, 0, width, height)?
         let placed = win32_state(os, w.token)?
         w.dpi = placed.dpi
         w.width = placed.width
@@ -471,7 +478,7 @@ pub fn win32_place(
         return Error(Invalid)
     }
     match placement {
-        Windowed(width, height) => win32_size(os, mut w, width, height)?,
+        Windowed(width, height) => win32_size(os, mut w, display_id, width, height)?,
         Borderless => {
             let _ = raw(os, "window.place", [w.token, 1, int.widen(display), 0, 0, 0])?
         },

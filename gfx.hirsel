@@ -268,8 +268,8 @@ pub type DisplayMode {
 }
 
 /// Windowed takes a logical size. Borderless covers the display at its desktop mode. Exclusive
-/// switches the display to one of the modes `display_modes` lists. On Windows, Windowed keeps the
-/// window on its display, and a mode the driver refuses leaves it borderless.
+/// switches the display to one of the modes `display_modes` lists. On Windows, Windowed with
+/// display 0 keeps the window's place, and a mode the driver refuses leaves it borderless.
 pub type WindowPlacement = Windowed(u32, u32) | Borderless | Exclusive(DisplayMode)
 
 pub type FrameTiming {
