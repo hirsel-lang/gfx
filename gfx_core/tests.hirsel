@@ -1,0 +1,14 @@
+@test
+fn hid_and_w3c_normalize() {
+    assert(input.key_from_hid(0x28) == input.Escape)
+    assert(input.key_from_w3c("ArrowLeft") == Some(input.ArrowLeft))
+    assert(input.mouse_from_w3c(0) == input.Left)
+    assert(input.mouse_from_w3c(7) == input.Extra(7))
+}
+
+@test
+fn target_sizes_reject_invalid() {
+    assert(input.target_size(1280, 720, 1) != None)
+    assert(input.target_size(0, 720, 1) == None)
+    assert(input.target_size(1280, 720, 2) == None)
+}

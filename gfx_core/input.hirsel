@@ -1,0 +1,185 @@
+//! Canonical physical input and deterministic frame planning for userspace consumers.
+
+pub type KeyCode: key + cross =
+    Unknown
+    | Escape
+    | Enter
+    | Tab
+    | Backspace
+    | Insert
+    | Delete
+    | ArrowLeft
+    | ArrowRight
+    | ArrowUp
+    | ArrowDown
+    | Home
+    | End
+    | PageUp
+    | PageDown
+    | Shift
+    | Control
+    | Alt
+    | Meta
+    | Space
+    | Function(u8)
+    | Extra(u8)
+
+pub type MouseButton: key + cross = Left | Right | Middle | Back | Forward | Extra(u8)
+
+pub type PhysicalEvent: cross =
+    KeyDown(code: KeyCode, repeat: bool)
+    | KeyUp(code: KeyCode)
+    | Text(value: String)
+    | MouseDown(button: MouseButton)
+    | MouseUp(button: MouseButton)
+    | MouseMove(x: i32, y: i32)
+    | Wheel(x: i32, y: i32)
+    | Focus(focused: bool)
+    | Resize(width: u32, height: u32, scale_x120: u32)
+    | Close
+
+pub type TimedEvent {
+    event: PhysicalEvent,
+    time_ns: u64,
+}
+
+pub fn key_from_hid(usage: u16) -> KeyCode noalloc {
+    match usage {
+        0x04 => Extra(4),
+        0x05 => Extra(5),
+        0x06 => Extra(6),
+        0x07 => Extra(7),
+        0x08 => Extra(8),
+        0x09 => Extra(9),
+        0x0a => Extra(10),
+        0x0b => Extra(11),
+        0x0c => Extra(12),
+        0x0d => Extra(13),
+        0x0e => Extra(14),
+        0x0f => Extra(15),
+        0x16 => Extra(22),
+        0x1c => Enter,
+        0x28 => Escape,
+        0x2b => Tab,
+        0x2a => Backspace,
+        0x2c => Space,
+        0x4f => ArrowRight,
+        0x50 => ArrowLeft,
+        0x51 => ArrowDown,
+        0x52 => ArrowUp,
+        0x49 => Insert,
+        0x4c => Delete,
+        0x4a => Home,
+        0x4d => End,
+        0x4b => PageUp,
+        0x4e => PageDown,
+        0xe0 | 0xe4 => Control,
+        0xe1 | 0xe5 => Shift,
+        0xe2 | 0xe6 => Alt,
+        0xe3 | 0xe7 => Meta,
+        0x3a => Function(1),
+        0x3b => Function(2),
+        0x3c => Function(3),
+        0x3d => Function(4),
+        0x3e => Function(5),
+        0x3f => Function(6),
+        0x40 => Function(7),
+        0x41 => Function(8),
+        0x42 => Function(9),
+        0x43 => Function(10),
+        0x44 => Function(11),
+        0x45 => Function(12),
+        _ => Extra(int.narrow(usage & 0xff)),
+    }
+}
+
+pub fn key_from_w3c(name: String) -> Option[KeyCode] noalloc {
+    match name {
+        "Escape" => Some(Escape),
+        "Enter" => Some(Enter),
+        "Tab" => Some(Tab),
+        "Backspace" => Some(Backspace),
+        "Insert" => Some(Insert),
+        "Delete" => Some(Delete),
+        "ArrowLeft" => Some(ArrowLeft),
+        "ArrowRight" => Some(ArrowRight),
+        "ArrowUp" => Some(ArrowUp),
+        "ArrowDown" => Some(ArrowDown),
+        "Home" => Some(Home),
+        "End" => Some(End),
+        "PageUp" => Some(PageUp),
+        "PageDown" => Some(PageDown),
+        "ShiftLeft" | "ShiftRight" => Some(Shift),
+        "ControlLeft" | "ControlRight" => Some(Control),
+        "AltLeft" | "AltRight" => Some(Alt),
+        "MetaLeft" | "MetaRight" => Some(Meta),
+        "Space" => Some(Space),
+        "F1" => Some(Function(1)),
+        "F2" => Some(Function(2)),
+        "F3" => Some(Function(3)),
+        "F4" => Some(Function(4)),
+        "F5" => Some(Function(5)),
+        "F6" => Some(Function(6)),
+        "F7" => Some(Function(7)),
+        "F8" => Some(Function(8)),
+        "F9" => Some(Function(9)),
+        "F10" => Some(Function(10)),
+        "F11" => Some(Function(11)),
+        "F12" => Some(Function(12)),
+        _ => None,
+    }
+}
+
+pub fn mouse_from_w3c(button: u8) -> MouseButton noalloc {
+    match button {
+        0 => Left,
+        1 => Middle,
+        2 => Right,
+        3 => Back,
+        4 => Forward,
+        _ => Extra(button),
+    }
+}
+
+pub fn normalize_key_hid(usage: u16, down: bool, repeat: bool) -> PhysicalEvent noalloc {
+    let code = key_from_hid(usage)
+    if down {
+        KeyDown(code, repeat)
+    } else {
+        KeyUp(code)
+    }
+}
+
+pub fn normalize_key_w3c(name: String, down: bool, repeat: bool) -> Option[PhysicalEvent] noalloc {
+    let Some(code) = key_from_w3c(name) else {
+        return None
+    }
+    if down {
+        Some(KeyDown(code, repeat))
+    } else {
+        Some(KeyUp(code))
+    }
+}
+
+pub type FrameSlot {
+    index: u32,
+    generation: u64,
+    ready: bool,
+}
+
+pub fn frame_slot(index: u32, generation: u64, ready: bool) -> FrameSlot noalloc {
+    FrameSlot(index: index, generation: generation, ready: ready)
+}
+
+pub type TargetSize {
+    width: u32,
+    height: u32,
+    samples: u32,
+}
+
+pub fn target_size(width: u32, height: u32, samples: u32) -> Option[TargetSize] noalloc {
+    if width == 0 || height == 0 || (samples != 1 && samples != 4) {
+        return None
+    }
+    Some(TargetSize(width: width, height: height, samples: samples))
+}
