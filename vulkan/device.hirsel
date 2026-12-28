@@ -221,6 +221,8 @@ fn device_info(family: u32, windowed: bool) -> Packet {
     word(mut p, 400 + 64, 1)
     ptr(mut p, 64, 480)
     words(mut p, 480 + 36, [1, 1])
+    // The bindless buffers are writable in every stage, which these two features allow.
+    words(mut p, 480 + 100, [1, 1])
     p
 }
 
