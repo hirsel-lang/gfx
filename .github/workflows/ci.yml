@@ -66,8 +66,8 @@ jobs:
 
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-5683294f
-          sha256: d948ca994e851081428606a76802daf3e5e62cc25d5bd78cb34c2663e32287f9
+          seed: bootstrap-ba8f7854
+          sha256: aa1277b933d418d4d3a3e29e94cbe07bc89ad52e72c4f48778049714205d484b
 
       - name: Run the public headless frame and readback law
         env:
@@ -374,24 +374,16 @@ jobs:
   windows-image:
     name: Cross-build the Windows law
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           path: gfx
 
-      - uses: actions/checkout@v4
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          repository: hirsel-lang/hirsel
-          ref: a2170a2cda86f1a83ee42a9a7e69e0974fc3948b
-          path: hirsel
-          persist-credentials: false
-
-      - name: Build the compiler
-        working-directory: hirsel
-        run: |
-          compiler=$(tools/compiler-cycle native)
-          echo "HIRSEL_BIN=$(realpath "$compiler")" >> "$GITHUB_ENV"
+          seed: bootstrap-ba8f7854
+          sha256: aa1277b933d418d4d3a3e29e94cbe07bc89ad52e72c4f48778049714205d484b
 
       - name: Build the law
         run: |
@@ -400,8 +392,8 @@ jobs:
           cp -R gfx law/gfx
           printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "window"])' > law/hirsel.hdata
           cd law
-          "$HIRSEL_BIN" lock .
-          "$HIRSEL_BIN" build window --target x86_64-pc-windows-msvc -o run/window.exe
+          hirsel lock .
+          hirsel build window --target x86_64-pc-windows-msvc -o run/window.exe
           cp gfx/shaders/out/ui_vs.spv gfx/shaders/out/ui_fs.spv window/driver.c run/
 
       - name: Fetch the software driver, the loader and the validation layer
