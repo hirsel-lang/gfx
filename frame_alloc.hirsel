@@ -1,13 +1,13 @@
 //! Aligned ranges of GPU memory that are reused only after the GPU has finished with them.
 //!
-//! `alloc` returns the lowest aligned offset that fits. `retire` names the last frame whose GPU work
-//! uses a range, and `reclaim_through` returns every range whose last frame has completed and merges
-//! it with free neighbours at once. The allocator only counts offsets: the caller owns the memory and
-//! reports which frames are complete. After `gfx.frame_begin` returns `Ready(timing)`, that is
+//! `alloc` returns an aligned offset that fits. `retire` names the last frame whose GPU work uses a
+//! range, and `reclaim_through` returns every range whose last frame has completed and merges it with
+//! free neighbours at once. The allocator only counts offsets: the caller owns the memory and reports
+//! which frames are complete. After `gfx.frame_begin` returns `Ready(timing)`, that is
 //! `int.saturating_sub(timing.frame_id, gfx.FRAME_SLOTS)`.
 //!
-//! No call after construction allocates memory. With n ranges held, `alloc` and `retire` take
-//! O(log n) and `reclaim_through` takes O(log n) for each range it returns.
+//! No call after construction allocates memory. Allocation cost follows the selected
+//! `std.range_alloc` implementation, and reclaiming each retired range updates one free range.
 //!
 //! When every size is a power of two used as its own alignment, a capacity of
 //! `classes * peak + 2 * largest` always suffices: `classes` counts the different sizes, `peak` bounds
@@ -15,7 +15,7 @@
 
 pub opaque type FrameAlloc {
     owner: Unique,
-    ranges: range_alloc.RangeAlloc,
+    ranges: std.range_alloc.RangeAlloc,
     slots: List[Slot],
     // Head of the free slots, linked through `Free`. The number of slots ends the list.
     spare: u64,
@@ -50,11 +50,14 @@ type Slot {
     state: State,
 }
 
-type State = Free(next: u64) | Live(range_alloc.Allocation) | Retired(range_alloc.Allocation)
+type State =
+    Free(next: u64)
+    | Live(std.range_alloc.Allocation)
+    | Retired(std.range_alloc.Allocation)
 
 /// Manages `[0, capacity)` with at most `max_allocations` ranges live or retired at a time.
 pub fn new(capacity: u64, max_allocations: u64) -> Result[FrameAlloc, Capacity] {
-    let ranges = range_alloc.try_with_max_allocations(capacity, max_allocations)?
+    let ranges = std.range_alloc.try_with_max_allocations(capacity, max_allocations)?
     let mut slots: List[Slot] = list.new()
     list.try_reserve(mut slots, max_allocations)?
     for i in 0u64 .. max_allocations {
@@ -73,17 +76,17 @@ pub fn new(capacity: u64, max_allocations: u64) -> Result[FrameAlloc, Capacity] 
 }
 
 pub fn capacity(a: FrameAlloc) -> u64 noalloc {
-    range_alloc.capacity(a.ranges)
+    std.range_alloc.capacity(a.ranges)
 }
 
 /// Bytes in live and retired ranges.
 pub fn used(a: FrameAlloc) -> u64 noalloc {
-    range_alloc.used(a.ranges)
+    std.range_alloc.used(a.ranges)
 }
 
 /// Length of the largest free range, before alignment.
 pub fn largest_free(a: FrameAlloc) -> u64 noalloc {
-    range_alloc.largest_free(a.ranges)
+    std.range_alloc.largest_free(a.ranges)
 }
 
 /// Number of retired ranges that wait for their last frame.
@@ -104,13 +107,13 @@ pub fn size(h: Allocation) -> u64 noalloc {
     h.size
 }
 
-/// Takes the lowest aligned offset that fits `size` bytes.
+/// Takes an aligned offset that fits `size` bytes.
 pub fn alloc(mut a: FrameAlloc, size: u64, align: u64) -> Result[Allocation, Error] noalloc {
     let slot = a.spare
     if slot == list.len(a.slots) {
         return Error(TooManyAllocations)
     }
-    let range = match range_alloc.alloc(mut a.ranges, size, align) {
+    let range = match std.range_alloc.alloc(mut a.ranges, size, align) {
         Ok(range) => range,
         Error(ZeroSize) => return Error(ZeroSize),
         Error(InvalidAlignment) => return Error(InvalidAlignment),
@@ -128,7 +131,7 @@ pub fn alloc(mut a: FrameAlloc, size: u64, align: u64) -> Result[Allocation, Err
         owner: a.owner,
         slot,
         generation: a.slots[slot].generation,
-        offset: range_alloc.offset(range),
+        offset: std.range_alloc.offset(range),
         size,
     ))
 }
@@ -170,7 +173,7 @@ pub fn reclaim_through(mut a: FrameAlloc, frame: u64) -> u64 noalloc {
 
 fn release(mut a: FrameAlloc, slot: u64) noalloc {
     if let Retired(range) = a.slots[slot].state {
-        assert(range_alloc.free(mut a.ranges, range) == Ok(()))
+        assert(std.range_alloc.free(mut a.ranges, range) == Ok(()))
     }
     a.slots[slot].generation += 1
     a.slots[slot].state = Free(next: a.spare)

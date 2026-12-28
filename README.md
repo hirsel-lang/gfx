@@ -17,7 +17,6 @@ archives or a package build script.
 | `meshlet.hirsel`, `simplify.hirsel`, `hiz.hirsel` | The rest of `gfx.mesh`: meshlets, simplification and occlusion tests |
 | `frame_alloc.hirsel` | Aligned GPU memory ranges, reused once their last frame completes |
 | `graph.hirsel` | Render-graph planning: pass culling, batches and transient memory |
-| `range_alloc.hirsel` | Interim private copy of `std.range_alloc`, until the CI seed has it |
 | `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel` | Command stream, pacing, and packed geometry helpers |
 | `tests.hirsel`, `vulkan/laws.hirsel` | Pure package laws and packet-level checks |
 
@@ -110,7 +109,7 @@ seven interfaces reject setup before output discovery.
 ## GPU memory ranges
 
 `gfx.frame_alloc` hands out aligned offsets in a buffer or heap the caller owns.
-It takes the lowest offset that fits. A retired range is reused only after the
+A retired range is reused only after the
 last frame that reads it has completed.
 
 ```hirsel

@@ -1,12 +1,20 @@
 type Held {
     start: u64,
     end: u64,
+    align: u64,
     // None while live, then the last frame that uses the range.
     last: Option[u64],
     handle: frame_alloc.Allocation,
 }
 
-fn lowest(held: List[Held], capacity: u64, size: u64, align: u64) -> Option[(u64, u64)] {
+fn aligned_start(from: u64, align: u64) -> Option[u64] {
+    let Some(rounded) = int.checked_add(from, align - 1) else {
+        return None
+    }
+    Some(rounded / align * align)
+}
+
+fn fits(held: List[Held], capacity: u64, size: u64, align: u64) -> bool {
     let mut free_from = 0u64
     for at in 0u64 .. list.len(held) + 1 {
         let end = if at == list.len(held) {
@@ -14,26 +22,53 @@ fn lowest(held: List[Held], capacity: u64, size: u64, align: u64) -> Option[(u64
         } else {
             held[at].start
         }
-        let start = (free_from + align - 1) / align * align
-        if start + size <= end {
-            return Some((at, start))
+        if let Some(start) = aligned_start(free_from, align) {
+            if let Some(stop) = int.checked_add(start, size) {
+                if stop <= end {
+                    return true
+                }
+            }
         }
         if at < list.len(held) {
             free_from = held[at].end
         }
     }
-    None
+    false
 }
 
-// `held` is sorted by address and has no overlap, so agreeing with it shows that no range is handed
-// out while a frame in flight may still use it.
-fn agrees(a: frame_alloc.FrameAlloc, held: List[Held], capacity: u64) -> bool {
+// Keep the model ordered only so its gaps can be checked. The backing allocator may choose any
+// fitting gap, so this does not assert an allocation order.
+fn insert_sorted(mut held: List[Held], h: Held) -> bool {
+    let mut at = 0u64
+    while at < list.len(held) && held[at].start < h.start {
+        at += 1
+    }
+    if at > 0 && held[at - 1].end > h.start {
+        return false
+    }
+    if at < list.len(held) && h.end > held[at].start {
+        return false
+    }
+    list.insert(mut held, at, h)
+    true
+}
+
+// `held` is sorted by address and has no overlap. Checking every outer guarantee here covers
+// alignment, exact accounting, coalescing of free neighbours, and delayed frame reuse.
+fn agrees(a: frame_alloc.FrameAlloc, held: List[Held], capacity: u64, completed: u64) -> bool {
     let mut end = 0u64
     let mut used = 0u64
     let mut waiting = 0u64
     let mut largest = 0u64
     for h in held {
-        if h.start < end || h.end > capacity {
+        if h.start >= h.end || h.end > capacity || h.start % h.align != 0 {
+            return false
+        }
+        if frame_alloc.offset(h.handle) != h.start
+            || frame_alloc.size(h.handle) != h.end - h.start {
+            return false
+        }
+        if h.start < end {
             return false
         }
         largest = order.max(largest, h.start - end)
@@ -43,8 +78,10 @@ fn agrees(a: frame_alloc.FrameAlloc, held: List[Held], capacity: u64) -> bool {
         }
         end = h.end
     }
-    frame_alloc.used(a) == used
+    frame_alloc.capacity(a) == capacity
+        && frame_alloc.used(a) == used
         && frame_alloc.pending(a) == waiting
+        && frame_alloc.completed(a) == completed
         && frame_alloc.largest_free(a) == order.max(largest, capacity - end)
 }
 
@@ -56,8 +93,8 @@ fn trace(steps: List[(u64, u64, u64)]) -> Result[(), String] {
     let mut a = result.unwrap(frame_alloc.new(capacity, SLOTS))
     let mut other = result.unwrap(frame_alloc.new(capacity, SLOTS))
     let foreign = result.unwrap(frame_alloc.alloc(mut other, 1, 1))
-    let mut held: List[Held] = []
-    let mut retired: List[frame_alloc.Allocation] = []
+    let mut held: List[Held] = list.new()
+    let mut retired: List[frame_alloc.Allocation] = list.new()
     let mut done = 0u64
     for (op, draw, k) in steps {
         if op < 50 {
@@ -68,26 +105,24 @@ fn trace(steps: List[(u64, u64, u64)]) -> Result[(), String] {
                 if got != Error(TooManyAllocations) {
                     return Error("accepted more ranges than it has handles")
                 }
+            } else if !fits(held, capacity, size, align) {
+                if got != Error(OutOfSpace) {
+                    return Error("accepted a range that does not fit")
+                }
             } else {
-                match lowest(held, capacity, size, align) {
-                    None => {
-                        if got != Error(OutOfSpace) {
-                            return Error("accepted a range that does not fit")
-                        }
-                    },
-                    Some((at, start)) => {
-                        let Ok(handle) = got else {
-                            return Error("refused a range that fits")
-                        }
-                        if frame_alloc.offset(handle) != start || frame_alloc.size(handle) != size {
-                            return Error("did not take the lowest offset")
-                        }
-                        list.insert(
-                            mut held,
-                            at,
-                            Held(start: start, end: start + size, last: None, handle: handle),
-                        )
-                    },
+                let Ok(handle) = got else {
+                    return Error("refused a range that fits")
+                }
+                let start = frame_alloc.offset(handle)
+                let end = start + size
+                if frame_alloc.size(handle) != size || start % align != 0 || end > capacity {
+                    return Error("returned an unaligned or malformed range")
+                }
+                if !insert_sorted(
+                    mut held,
+                    Held(start: start, end: end, align: align, last: None, handle: handle),
+                ) {
+                    return Error("returned an overlapping range")
                 }
             }
         } else if op < 80 {
@@ -141,22 +176,25 @@ fn trace(steps: List[(u64, u64, u64)]) -> Result[(), String] {
                     return Error("retired a stale handle")
                 }
             }
-            if frame_alloc.retire(mut a, foreign, done) != Error(WrongAllocator)
-                || frame_alloc.alloc(mut a, 0, 1) != Error(ZeroSize) && list.len(held) < SLOTS
-                || frame_alloc.alloc(mut a, 1, 3 + draw % 2 * 9) != Error(InvalidAlignment)
-                    && list.len(held) < SLOTS {
-                return Error("accepted an invalid call")
+            if frame_alloc.retire(mut a, foreign, done) != Error(WrongAllocator) {
+                return Error("accepted a foreign handle")
+            }
+            if list.len(held) < SLOTS {
+                if frame_alloc.alloc(mut a, 0, 1) != Error(ZeroSize)
+                    || frame_alloc.alloc(mut a, 1, 3 + draw % 2 * 9) != Error(InvalidAlignment) {
+                    return Error("accepted an invalid call")
+                }
             }
         }
-        if !agrees(a, held, capacity) {
-            return Error("accounting or coalescing disagrees with the held ranges")
+        if !agrees(a, held, capacity, done) {
+            return Error("accounting or free-space invariants disagree")
         }
     }
     Ok(())
 }
 
 @test
-fn held_ranges_predict_every_step() {
+fn held_ranges_preserve_invariants_under_random_lifetimes() {
     let mut cfg = std.prop.config()
     cfg.cases = 60
     cfg.case_bytes = 1048576
@@ -168,13 +206,30 @@ fn held_ranges_predict_every_step() {
     result.unwrap(std.prop.check(cfg, std.prop.list_of(take step, 200, 200), trace))
 }
 
-// First fit places a block above every smaller one only when all slots between them are full, so
-// each size class adds at most the peak and one rounding step. The heap has exactly that capacity.
+@test
+fn retired_ranges_wait_then_reuse_and_stale_retire_refuses() {
+    let mut a = result.unwrap(frame_alloc.new(64, 2))
+    let first = result.unwrap(frame_alloc.alloc(mut a, 64, 1))
+    assert(frame_alloc.retire(mut a, first, 5) == Ok(()))
+    assert(frame_alloc.alloc(mut a, 1, 1) == Error(OutOfSpace))
+    assert(frame_alloc.reclaim_through(mut a, 4) == 0)
+    assert(frame_alloc.alloc(mut a, 1, 1) == Error(OutOfSpace))
+    assert(frame_alloc.reclaim_through(mut a, 5) == 1)
+    let next = result.unwrap(frame_alloc.alloc(mut a, 64, 1))
+    assert(frame_alloc.offset(next) == frame_alloc.offset(first))
+    assert(frame_alloc.retire(mut a, first, 5) == Error(DoubleRetire))
+    assert(frame_alloc.retire(mut a, next, 6) == Ok(()))
+    assert(frame_alloc.retire(mut a, next, 7) == Error(DoubleRetire))
+}
+
+// A power-of-two workload exercises the capacity bound without depending on which fitting gap
+// the backing allocator chooses.
 fn never_refuses(steps: List[(u64, u64)]) -> Result[(), String] {
     let sizes: Inline[u64, 5] = [256, 1024, 4096, 16384, 65536]
     let peak = 262144u64
-    let mut a = result.unwrap(frame_alloc.new(5 * peak + 2 * 65536, 1024))
-    let mut live: List[frame_alloc.Allocation] = []
+    let capacity = 5 * peak + 2 * 65536
+    let mut a = result.unwrap(frame_alloc.new(capacity, 1024))
+    let mut live: List[frame_alloc.Allocation] = list.new()
     let mut frame = 3u64
     for (op, draw) in steps {
         if op == 0 {
@@ -182,14 +237,19 @@ fn never_refuses(steps: List[(u64, u64)]) -> Result[(), String] {
             let _ = frame_alloc.reclaim_through(mut a, frame - 3)
         } else if op < 5 && list.len(live) > 0 {
             let h = list.swap_remove(mut live, draw % list.len(live))
-            assert(frame_alloc.retire(mut a, h, frame) == Ok(()))
+            if frame_alloc.retire(mut a, h, frame) != Ok(()) {
+                return Error("refused to retire a live power-of-two range")
+            }
         } else {
             let size = sizes[draw % 5]
             if frame_alloc.used(a) + size <= peak {
-                match frame_alloc.alloc(mut a, size, size) {
-                    Ok(h) => list.push(mut live, h),
-                    Error(_) => return Error("refused a request within the bound"),
+                let Ok(h) = frame_alloc.alloc(mut a, size, size) else {
+                    return Error("refused a request within the bound")
                 }
+                if frame_alloc.offset(h) % size != 0 || frame_alloc.size(h) != size {
+                    return Error("returned a malformed power-of-two range")
+                }
+                list.push(mut live, h)
             }
         }
     }

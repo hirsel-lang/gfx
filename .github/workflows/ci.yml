@@ -66,8 +66,8 @@ jobs:
 
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-4f231391
-          sha256: 2d0086899d30a07aa77e17df15362ae5a5f3e9dd6b9441f4aaa0bdb31fee7f71
+          seed: bootstrap-5683294f
+          sha256: d948ca994e851081428606a76802daf3e5e62cc25d5bd78cb34c2663e32287f9
 
       - name: Run the public headless frame and readback law
         env:
