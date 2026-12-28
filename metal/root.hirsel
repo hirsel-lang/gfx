@@ -3,16 +3,15 @@ pub opaque resource type Gfx {
     grant: Foreign[gfx.Gfx],
     handle: foreign.Ptr[vulkan.SessionKind]
 } drop(s) {
-    match target.os {
-        Macos => native.vk_close(s.grant, s.handle),
-        Linux | Ios | Freestanding => (),
+    if target.os == (Macos : target.Os) {
+        native.vk_close(s.grant, s.handle)
     }
 }
 
 pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Gfx, GfxError] waits {
     let take scratch = call_scratch()
-    match target.os {
-        Macos => match native.vk_open(grant) {
+    if target.os == (Macos : target.Os) {
+        match native.vk_open(grant) {
             None => Error(error_for_code(ERR_UNSUPPORTED)),
             Some(handle) => match Gfx(take scratch, grant, handle) {
                 Ok(take session) => Ok(take session),
@@ -21,8 +20,9 @@ pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Gfx, GfxError] waits {
                     Error(error_for_code(ERR_OOM))
                 },
             },
-        },
-        Linux | Ios | Freestanding => Error(error_for_code(ERR_UNSUPPORTED)),
+        }
+    } else {
+        Error(error_for_code(ERR_UNSUPPORTED))
     }
 }
 
@@ -36,8 +36,8 @@ fn transport(
     mut out: Bytes,
     mut result: List[u64],
 ) -> i32 waits {
-    match target.os {
-        Macos => native.apple_call(
+    if target.os == (Macos : target.Os) {
+        native.apple_call(
             session.grant,
             session.handle,
             p.op,
@@ -46,7 +46,8 @@ fn transport(
             input,
             mut out,
             mut result,
-        ),
-        Linux | Ios | Freestanding => -1,
+        )
+    } else {
+        -1
     }
 }

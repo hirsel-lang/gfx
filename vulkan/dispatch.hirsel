@@ -12,11 +12,8 @@ pub opaque resource type Session {
     grant: Foreign[gfx.Gfx],
     handle: foreign.Ptr[SessionKind]
 } drop(s) {
-    match target.os {
-        Linux => native.vk_close(s.grant, s.handle),
-        Macos => (),
-        Ios => (),
-        Freestanding => (),
+    if target.os == (Linux : target.Os) {
+        native.vk_close(s.grant, s.handle)
     }
 }
 
@@ -28,8 +25,8 @@ pub type Service =
     | Live(Session)
 
 pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Service, Failure] waits {
-    match target.os {
-        Linux => match native.vk_open(grant) {
+    if target.os == (Linux : target.Os) {
+        match native.vk_open(grant) {
             None => Error(Unavailable("vulkan.session.open")),
             Some(handle) => match Session(grant: grant, handle: handle) {
                 Ok(take session) => Ok(Live(take session)),
@@ -38,10 +35,9 @@ pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Service, Failure] waits {
                     Error(Unavailable("vulkan.session.open"))
                 },
             },
-        },
-        Macos => Error(Unsupported),
-        Ios => Error(Unsupported),
-        Freestanding => Error(Unsupported),
+        }
+    } else {
+        Error(Unsupported)
     }
 }
 
@@ -54,8 +50,8 @@ fn live_call(
     mut p: Packet,
     mut result: List[u64],
 ) -> i32 waits {
-    match target.os {
-        Linux => match family {
+    if target.os == (Linux : target.Os) {
+        match family {
             Vulkan => native.vk_call(
                 s.grant,
                 s.handle,
@@ -87,10 +83,9 @@ fn live_call(
                 mut p.data,
                 mut result,
             ),
-        },
-        Macos => -1,
-        Ios => -1,
-        Freestanding => -1,
+        }
+    } else {
+        -1
     }
 }
 
@@ -142,11 +137,10 @@ fn read_event(
     match os {
         Virtual(_, Some(wl)) => Ok((wl.next)(queue, mut meta, mut args, mut text)),
         Virtual(_, None) => Error(Unavailable("wayland-client.next")),
-        Live(s) => match target.os {
-            Linux => Ok(native.wl_event(s.grant, s.handle, queue, mut meta, mut args, mut text)),
-            Macos => Error(Unsupported),
-            Ios => Error(Unsupported),
-            Freestanding => Error(Unsupported),
+        Live(s) => if target.os == (Linux : target.Os) {
+            Ok(native.wl_event(s.grant, s.handle, queue, mut meta, mut args, mut text))
+        } else {
+            Error(Unsupported)
         },
     }
 }

@@ -24,19 +24,16 @@ fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.Gfx
         list.fill(mut events, 512, 0)
         let poll = gpu.poll_input_timed(mut ctx, mut events)?
         assert(poll.event_count == 0)
-        match target.os {
-            Linux => {
-                match gpu.displays(mut ctx) {
-                    Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED),
-                    Ok(..) => fail("headless context has no Wayland outputs"),
-                }
-                let mut out: Bytes = [99]
-                match gpu.get_clipboard_text(mut ctx, mut out) {
-                    Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED && list.is_empty(out)),
-                    Ok(..) => fail("headless context has no Wayland selection"),
-                }
-            },
-            Macos | Ios | Freestanding => (),
+        if target.os == (Linux : target.Os) {
+            match gpu.displays(mut ctx) {
+                Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED),
+                Ok(..) => fail("headless context has no Wayland outputs"),
+            }
+            let mut out: Bytes = [99]
+            match gpu.get_clipboard_text(mut ctx, mut out) {
+                Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED && list.is_empty(out)),
+                Ok(..) => fail("headless context has no Wayland selection"),
+            }
         }
         return Ok(gpu.NotReady)
     }

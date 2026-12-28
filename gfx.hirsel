@@ -622,16 +622,18 @@ fn apple_error(take e: metal.GfxError) -> GfxError {
 }
 
 pub fn is_initial_thread(f: Foreign[Gfx]) -> bool waits {
-    match target.os {
-        Linux => match vulkan.open_service(f) {
+    if target.os == (Linux : target.Os) {
+        match vulkan.open_service(f) {
             Ok(_) => true,
             Error(_) => false,
-        },
-        Macos => match metal.open_service(f) {
+        }
+    } else if target.os == (Macos : target.Os) {
+        match metal.open_service(f) {
             Ok(_) => true,
             Error(_) => false,
-        },
-        Ios | Freestanding => false,
+        }
+    } else {
+        false
     }
 }
 
@@ -677,9 +679,10 @@ pub fn create(
     if width == 0 || height == 0 {
         return Error(invalid())
     }
-    let take backend = match target.os {
-        Linux => open_vulkan(vulkan.open_service(f) ?=> map_failure, width, height, flags, title)?,
-        Macos => Mac(
+    let take backend = if target.os == (Linux : target.Os) {
+        open_vulkan(vulkan.open_service(f) ?=> map_failure, width, height, flags, title)?
+    } else if target.os == (Macos : target.Os) {
+        Mac(
             metal.create(
                 metal.open_service(f) ?=> apple_error,
                 width,
@@ -689,8 +692,9 @@ pub fn create(
                 pso_cache,
             )
                 ?=> apple_error,
-        ),
-        Ios | Freestanding => return Error(unsupported()),
+        )
+    } else {
+        return Error(unsupported())
     }
     wrap_context(take backend)
 }

@@ -4,11 +4,8 @@ pub opaque resource type Session {
     grant: Foreign[MetalService],
     handle: foreign.Ptr[SessionKind]
 } drop(s) {
-    match target.os {
-        Macos => platform.session_release(s.grant, s.handle),
-        Linux => (),
-        Ios => (),
-        Freestanding => (),
+    if target.os == (Macos : target.Os) {
+        platform.session_release(s.grant, s.handle)
     }
 }
 
@@ -24,8 +21,8 @@ type Service =
 /// Opens the Objective-C session every call of one context goes through. The context owns the
 /// service and releases the session after its last object. Only the initial thread may open it.
 pub fn open_service(grant: Foreign[MetalService]) -> Result[Gfx, GfxError] waits {
-    match target.os {
-        Macos => match platform.session_new(grant) {
+    if target.os == (Macos : target.Os) {
+        match platform.session_new(grant) {
             None => Error(error_for_code(ERR_UNSUPPORTED)),
             Some(handle) => match Session(grant: grant, handle: handle) {
                 Ok(take session) => Ok(Gfx(scratch: call_scratch(), service: Live(take session))),
@@ -34,10 +31,9 @@ pub fn open_service(grant: Foreign[MetalService]) -> Result[Gfx, GfxError] waits
                     Error(error_for_code(ERR_OOM))
                 },
             },
-        },
-        Linux => Error(error_for_code(ERR_UNSUPPORTED)),
-        Ios => Error(error_for_code(ERR_UNSUPPORTED)),
-        Freestanding => Error(error_for_code(ERR_UNSUPPORTED)),
+        }
+    } else {
+        Error(error_for_code(ERR_UNSUPPORTED))
     }
 }
 
@@ -73,8 +69,8 @@ fn transport(
             mut out,
             mut result,
         ),
-        Live(s) => match target.os {
-            Macos => platform.apple_call(
+        Live(s) => if target.os == (Macos : target.Os) {
+            platform.apple_call(
                 s.grant,
                 s.handle,
                 p.op,
@@ -83,10 +79,9 @@ fn transport(
                 input,
                 mut out,
                 mut result,
-            ),
-            Linux => -1,
-            Ios => -1,
-            Freestanding => -1,
+            )
+        } else {
+            -1
         },
     }
 }
