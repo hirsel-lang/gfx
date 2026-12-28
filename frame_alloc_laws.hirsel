@@ -194,7 +194,7 @@ fn trace(steps: List[(u64, u64, u64)]) -> Result[(), String] {
 }
 
 @test
-fn held_ranges_preserve_invariants_under_random_lifetimes() {
+fn held_ranges_predict_every_step() {
     let mut cfg = std.prop.config()
     cfg.cases = 60
     cfg.case_bytes = 1048576
