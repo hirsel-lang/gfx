@@ -272,6 +272,25 @@ fn bounded_compute(
 ) -> Result[(), gpu.GfxError] waits {
     let mut mode: Bytes = []
     let _ = result.unwrap(std.file.read(shaders, mut mode, "mode"))
+    exercise(f, clock, mode, out)
+}
+
+pub fn main(f: Foreign[gpu.Gfx], clock: Clock, out: Stdout) -> Result[(), Exit] waits {
+    match exercise(f, clock, b"gpu", out) {
+        Ok(()) => Ok(()),
+        Error(e) => {
+            report(out, "compute failed: \(e.message) (\(e.code))")
+            Error(Exit(status: 1))
+        },
+    }
+}
+
+fn exercise(
+    f: Foreign[gpu.Gfx],
+    clock: Clock,
+    mode: Bytes,
+    out: Stdout,
+) -> Result[(), gpu.GfxError] waits {
     let required = mode == b"gpu"
     assert(required || mode == b"software" || mode == b"any")
     let flags = if required {

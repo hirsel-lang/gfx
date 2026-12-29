@@ -263,12 +263,13 @@ jobs:
           sha256: 13baa262f3e148cbd36fe8e7557ecbef960a7db8c16c78ffa3288df53385bf80
 
       - name: Dispatch the headless kernels on Metal
+        timeout-minutes: 5
         env:
           GFX_COMPUTE_ONLY: '1'
           GFX_ADAPTER: gpu
         run: |
           system_profiler SPDisplaysDataType
-          tools/headless.sh hirsel --test-timeout 300 -j 2
+          tools/headless.sh hirsel
 
       - name: Compile the Metal shader library
         run: |

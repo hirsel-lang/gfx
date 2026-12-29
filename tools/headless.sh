@@ -14,8 +14,6 @@ cp -R "$root/metal" "$root/vulkan" "$work/gfx/"
 cp -R "$root/tests/headless" "$work/headless"
 mkdir "$work/shader"
 cp "$root/shader"/*.hirsel "$root/shader/hirsel.hdata" "$work/shader/"
-cp -R "$root/shaders/out" "$work/shaders"
-printf %s "${GFX_ADAPTER:-any}" > "$work/shaders/mode"
 printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless", "shader"])' > "$work/hirsel.hdata"
 cd "$work"
 "$hirsel" lock . >/dev/null
@@ -40,19 +38,29 @@ fi
 status=0
 law=local/gfx_headless_law@0/compute/bounded_compute
 if [ "${GFX_COMPUTE_ONLY:-0}" = 1 ]; then
-    set -- --exact "$law" "$@"
-    printf '%s\n' "$law" > "$work/required"
+    test "${GFX_ADAPTER:-gpu}" = gpu
+    "$hirsel" build headless --frozen -o compute > "$work/build.log" || { cat "$work/build.log"; exit 1; }
+    receipt="$work/compute.log"
+    ./compute > "$receipt" 2>&1 || status=$?
 else
-    cp "$root/tests/headless/required.txt" "$work/required"
+    cp -R "$root/shaders/out" "$work/shaders"
+    printf %s "${GFX_ADAPTER:-any}" > "$work/shaders/mode"
+    if [ -n "${VK_DRIVER_FILES:-}" ]; then
+        set -- --vulkan-icd "$VK_DRIVER_FILES" "$@"
+    fi
+    "$hirsel" test headless --all --frozen \
+        --test-outputs .hirsel/receipts --grant Stdout --grant Clock --fixture shaders="$work/shaders" \
+        --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --grant Fs "$@" \
+        >"$work/out" 2>&1 || status=$?
+    receipt=".hirsel/receipts/$law.stdout"
+    cat "$work/out"
+    while read -r required; do
+        if ! grep -q "^pass [a-z]* $required " "$work/out"; then
+            echo "required law did not pass: $required" >&2
+            status=1
+        fi
+    done < "$root/tests/headless/required.txt"
 fi
-if [ -n "${VK_DRIVER_FILES:-}" ]; then
-    set -- --vulkan-icd "$VK_DRIVER_FILES" "$@"
-fi
-"$hirsel" test headless --all --frozen \
-    --test-outputs .hirsel/receipts --grant Stdout --grant Clock --fixture shaders="$work/shaders" \
-    --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --grant Fs "$@" \
-    >"$work/out" 2>&1 || status=$?
-receipt=".hirsel/receipts/$law.stdout"
 if [ -s "$receipt" ]; then
     grep -v '^spirv ' "$receipt"
     if [ "${GFX_VALIDATE_SPIRV:-0}" = 1 ] && [ "$status" = 0 ]; then
@@ -69,11 +77,4 @@ else
     echo "missing compute receipt" >&2
     status=1
 fi
-cat "$work/out"
-while read -r law; do
-    if ! grep -q "^pass [a-z]* $law " "$work/out"; then
-        echo "required law did not pass: $law" >&2
-        status=1
-    fi
-done < "$work/required"
 exit "$status"

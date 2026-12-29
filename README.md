@@ -125,6 +125,9 @@ See [the headless law](tests/headless/compute.hirsel) for a complete example.
 On Linux, set `VK_DRIVER_FILES` to one driver manifest, `GFX_ADAPTER` to `gpu`
 or `software` and `GFX_VALIDATE_SPIRV=1` before running
 `tools/headless.sh hirsel --test-timeout 300 -j 2` with SPIRV-Tools installed.
+Use `GFX_COMPUTE_ONLY=1 tools/headless.sh hirsel` for the standalone GPU-required
+program on Linux or macOS. This runs the same kernels and readback checks
+without the Linux test fixture.
 
 ## Window and input
 
