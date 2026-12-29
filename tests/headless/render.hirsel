@@ -1197,7 +1197,8 @@ fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.
         gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT,
         0,
         push,
-    )?
+    )
+        ?=> |_| gpu.error_for_code(gpu.ERR_INVALID_ARG)
     gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(target),
@@ -1385,7 +1386,8 @@ fn headless_draws_the_expected_image(
             gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT,
             0,
             push,
-        )?
+        )
+            ?=> |_| gpu.error_for_code(gpu.ERR_INVALID_ARG)
         gpu.gfx_core_cmd.draw_indexed(mut enc, 6, 1, 0, base, 0)
         base += 4
     }
