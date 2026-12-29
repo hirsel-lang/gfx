@@ -84,7 +84,13 @@ fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.Gfx
         gpu.texture_id(color),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(
+            gpu.gfx_core_cmd.LOAD_CLEAR,
+            gpu.gfx_core_cmd.STORE_STORE,
+            0,
+            0,
+            1,
+        ),
         1.0,
         0.0,
         1.0,
@@ -95,7 +101,15 @@ fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.Gfx
     )
     gpu.gfx_core_cmd.end_render(mut enc)
     gpu.gfx_core_cmd.timestamp(mut enc, 63)
-    gpu.gfx_core_cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(color), gpu.buffer_id(dst), 0, 0, 13, 7)
+    gpu.gfx_core_cmd.copy_texture_to_buffer(
+        mut enc,
+        gpu.texture_id(color),
+        gpu.buffer_id(dst),
+        0,
+        0,
+        13,
+        7,
+    )
     gpu.frame_encode(mut ctx, gpu.gfx_core_cmd.finish(take enc))?
     if stage == 3 {
         return Ok(gpu.NotReady)

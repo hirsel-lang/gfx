@@ -64,7 +64,12 @@ fn scene(mut ctx: gpu.Context) -> Result[Scene, gpu.GfxError] waits {
     ))
 }
 
-fn packet(mut enc: gpu.gfx_core_cmd.Encoder, s: Scene, src: u32, at: u64) -> Result[(), gpu.GfxError] {
+fn packet(
+    mut enc: gpu.gfx_core_cmd.Encoder,
+    s: Scene,
+    src: u32,
+    at: u64,
+) -> Result[(), gpu.GfxError] {
     let dst = gpu.buffer_id(s.history)
     gpu.gfx_core_cmd.reset(mut enc)
     gpu.gfx_core_cmd.timestamp(mut enc, 0)
@@ -81,7 +86,13 @@ fn packet(mut enc: gpu.gfx_core_cmd.Encoder, s: Scene, src: u32, at: u64) -> Res
         gpu.texture_id(s.target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(
+            gpu.gfx_core_cmd.LOAD_CLEAR,
+            gpu.gfx_core_cmd.STORE_STORE,
+            0,
+            0,
+            1,
+        ),
         0.0,
         0.0,
         0.0,

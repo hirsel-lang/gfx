@@ -63,7 +63,14 @@ fn headless_uploads_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
         )
     }
     gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(whole), gpu.buffer_id(dst), 0, 20, 4)
-    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(whole), gpu.buffer_id(dst), 18 * MIB - 4, 24, 4)
+    gpu.gfx_core_cmd.copy_buffer(
+        mut enc,
+        gpu.buffer_id(whole),
+        gpu.buffer_id(dst),
+        18 * MIB - 4,
+        24,
+        4,
+    )
     submit(mut ctx, dst, gpu.gfx_core_cmd.finish(take enc))?
     let mut got = filled(28, 0)
     gpu.download_u8(mut ctx, dst, 0, mut got)?
@@ -258,7 +265,14 @@ fn snapshot(mut enc: gpu.gfx_core_cmd.Encoder, buffers: Streams, base: u64) {
         base + CARDS,
         SLOTS * 64,
     )
-    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.indices), history, 0, base + IDS, SLOTS * 4)
+    gpu.gfx_core_cmd.copy_buffer(
+        mut enc,
+        gpu.buffer_id(buffers.indices),
+        history,
+        0,
+        base + IDS,
+        SLOTS * 4,
+    )
     gpu.gfx_core_cmd.copy_buffer(
         mut enc,
         gpu.buffer_id(buffers.contacts),
@@ -620,7 +634,13 @@ fn reuse_packets(
             gpu.texture_id(target),
             gpu.TEX_ID_NONE,
             gpu.TEX_ID_NONE,
-            gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
+            gpu.gfx_core_cmd.pack_render_flags(
+                gpu.gfx_core_cmd.LOAD_CLEAR,
+                gpu.gfx_core_cmd.STORE_STORE,
+                0,
+                0,
+                1,
+            ),
             1.0,
             0.0,
             1.0,
@@ -857,7 +877,13 @@ fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), g
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(
+            gpu.gfx_core_cmd.LOAD_CLEAR,
+            gpu.gfx_core_cmd.STORE_STORE,
+            0,
+            0,
+            1,
+        ),
         1.0,
         0.0,
         1.0,
@@ -879,7 +905,13 @@ fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), g
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(
+            gpu.gfx_core_cmd.LOAD_CLEAR,
+            gpu.gfx_core_cmd.STORE_STORE,
+            0,
+            0,
+            1,
+        ),
         1.0,
         0.0,
         1.0,
@@ -927,7 +959,13 @@ fn submit_with_dropped_resources(
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(
+            gpu.gfx_core_cmd.LOAD_CLEAR,
+            gpu.gfx_core_cmd.STORE_STORE,
+            0,
+            0,
+            1,
+        ),
         1.0,
         0.0,
         1.0,
@@ -1154,7 +1192,12 @@ fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.
     list.put_word_le(mut push, 1u32)
     std.codec.put_f32(mut push, 0.125)
     std.codec.put_f32(mut push, 0.125)
-    gpu.gfx_core_cmd.push_const(mut enc, gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT, 0, push)?
+    gpu.gfx_core_cmd.push_const(
+        mut enc,
+        gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT,
+        0,
+        push,
+    )?
     gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(target),
@@ -1180,7 +1223,15 @@ fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.
     gpu.gfx_core_cmd.end_render(mut enc)
     gpu.gfx_core_cmd.timestamp(mut enc, 1)
     gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
-    gpu.gfx_core_cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
+    gpu.gfx_core_cmd.copy_texture_to_buffer(
+        mut enc,
+        gpu.texture_id(target),
+        gpu.buffer_id(dst),
+        0,
+        0,
+        8,
+        8,
+    )
     let mut pixels = filled(256, 0)
     let visible: List[u32] = [0, 1, 2, 0, 2, 3]
     let hidden: List[u32] = [0, 0, 0, 0, 0, 0]
@@ -1300,7 +1351,13 @@ fn headless_draws_the_expected_image(
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(
+            gpu.gfx_core_cmd.LOAD_CLEAR,
+            gpu.gfx_core_cmd.STORE_STORE,
+            0,
+            0,
+            1,
+        ),
         0.0,
         0.0,
         0.0,
@@ -1323,13 +1380,26 @@ fn headless_draws_the_expected_image(
         list.put_word_le(mut push, 1u32)
         std.codec.put_f32(mut push, 0.125)
         std.codec.put_f32(mut push, 0.125)
-        gpu.gfx_core_cmd.push_const(mut enc, gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT, 0, push)?
+        gpu.gfx_core_cmd.push_const(
+            mut enc,
+            gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT,
+            0,
+            push,
+        )?
         gpu.gfx_core_cmd.draw_indexed(mut enc, 6, 1, 0, base, 0)
         base += 4
     }
     gpu.gfx_core_cmd.end_render(mut enc)
     gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
-    gpu.gfx_core_cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
+    gpu.gfx_core_cmd.copy_texture_to_buffer(
+        mut enc,
+        gpu.texture_id(target),
+        gpu.buffer_id(dst),
+        0,
+        0,
+        8,
+        8,
+    )
     submit(mut ctx, dst, gpu.gfx_core_cmd.finish(take enc))?
     let mut pixels = filled(256, 0)
     gpu.download_u8(mut ctx, dst, 0, mut pixels)?

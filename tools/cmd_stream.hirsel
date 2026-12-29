@@ -27,7 +27,14 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     list.push(mut pc_data, 0x53)
     list.push(mut pc_data, 0x54)
     list.push(mut pc_data, 0x55)
-    if let Error(_) = gfx_core_cmd.push_const(mut enc, gfx_core_cmd.STAGE_COMPUTE | gfx_core_cmd.STAGE_FRAGMENT, 12, pc_data) {
+    if let Error(
+        _,
+    ) = gfx_core_cmd.push_const(
+        mut enc,
+        gfx_core_cmd.STAGE_COMPUTE | gfx_core_cmd.STAGE_FRAGMENT,
+        12,
+        pc_data,
+    ) {
         return Error(Exit(status: 1))
     }
     gfx_core_cmd.dispatch(mut enc, 0x601, 0x602, 0x603)
@@ -55,7 +62,10 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     )
     gfx_core_cmd.set_dynamic_state(
         mut enc,
-        gfx_core_cmd.DYN_VIEWPORT | gfx_core_cmd.DYN_SCISSOR | gfx_core_cmd.DYN_CULL_MODE | gfx_core_cmd.DYN_DEPTH_BIAS,
+        gfx_core_cmd.DYN_VIEWPORT
+            | gfx_core_cmd.DYN_SCISSOR
+            | gfx_core_cmd.DYN_CULL_MODE
+            | gfx_core_cmd.DYN_DEPTH_BIAS,
         1.5,
         2.5,
         1280.5,
@@ -71,10 +81,26 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     gfx_core_cmd.bind_index(mut enc, 0xb01, 0x700000b02, gfx_core_cmd.INDEX_U32)
     gfx_core_cmd.draw_indexed(mut enc, 0xc01, 0xc02, 0xc03, -3076, 0xc05)
     gfx_core_cmd.draw_indexed_indirect(mut enc, 0xd01, 0x800000d02, 0xd03, 0xd04)
-    gfx_core_cmd.draw_indexed_indirect_count(mut enc, 0xe01, 0x900000e02, 0xe03, 0xe04, 0xa00000e05, 0xe06)
+    gfx_core_cmd.draw_indexed_indirect_count(
+        mut enc,
+        0xe01,
+        0x900000e02,
+        0xe03,
+        0xe04,
+        0xa00000e05,
+        0xe06,
+    )
     gfx_core_cmd.end_render(mut enc)
     gfx_core_cmd.timestamp(mut enc, 0x1001)
-    gfx_core_cmd.copy_texture_to_buffer(mut enc, 0x1101, 0x1102, 0x1103, 0xb00001104, 0x1105, 0x1106)
+    gfx_core_cmd.copy_texture_to_buffer(
+        mut enc,
+        0x1101,
+        0x1102,
+        0x1103,
+        0xb00001104,
+        0x1105,
+        0x1106,
+    )
     gfx_core_cmd.draw_sdf_decals(
         mut enc,
         0x1201,

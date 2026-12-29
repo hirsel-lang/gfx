@@ -15,7 +15,7 @@ work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/gfx"
 cp "$root"/*.hirsel "$root/hirsel.hdata" "$work/gfx/"
-cp -R "$root/metal" "$root/vulkan" "$work/gfx/"
+cp -R "$root/metal" "$root/vulkan" "$root/gfx_core" "$work/gfx/"
 cp -R "$root/tests/headless" "$work/headless"
 mkdir "$work/shader"
 cp "$root/shader"/*.hirsel "$root/shader/hirsel.hdata" "$work/shader/"

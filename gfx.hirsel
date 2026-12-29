@@ -1888,7 +1888,8 @@ pub fn create_upload_batch(
     if max_bytes == 0
         || max_bytes > int.U64_MAX / 2
         || max_writes == 0
-        || max_writes > (int.U64_MAX - gfx_core_cmd.BARRIER_BYTES) / gfx_core_cmd.COPY_BUFFER_BYTES {
+        || max_writes
+            > (int.U64_MAX - gfx_core_cmd.BARRIER_BYTES) / gfx_core_cmd.COPY_BUFFER_BYTES {
         return Error(invalid())
     }
     let copy_bytes = max_writes * gfx_core_cmd.COPY_BUFFER_BYTES

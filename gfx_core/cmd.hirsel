@@ -305,7 +305,6 @@ pub fn dispatch(mut enc: Encoder, gx: u32, gy: u32, gz: u32) {
     list.put_word_le(mut enc.buf, gz)
 }
 
-
 pub fn dispatch_indirect(mut enc: Encoder, buf_id: u32, offset: u64) {
     list.put_word_le(mut enc.buf, OP_DISPATCH_INDIRECT)
     list.put_word_le(mut enc.buf, 16u16)

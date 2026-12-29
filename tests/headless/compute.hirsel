@@ -241,14 +241,7 @@ fn run(
     let mut enc = gpu.gfx_core_cmd.new_encoder(256)
     let Error(
         large,
-    ) = gpu.dispatch_checked(
-        mut enc,
-        rotate,
-        1,
-        caps.max_workgroup_count[1] + 1,
-        1,
-        push,
-    ) else {
+    ) = gpu.dispatch_checked(mut enc, rotate, 1, caps.max_workgroup_count[1] + 1, 1, push) else {
         fail("accepted too many workgroups")
     }
     assert(large.message == "gfx: compute exceeds maxComputeWorkGroupCount[1]")
