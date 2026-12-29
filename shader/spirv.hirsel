@@ -207,16 +207,27 @@ fn block_layout(mut m: Module, block: u32, array: u32) noalloc {
     inst4(mut m.annotations, 72, block, 0, 35, 0)
 }
 
-fn descriptor(mut m: Module, id: u32, binding: u32, kind: u32, count: u32, storage: u32) noalloc {
+fn descriptor(
+    mut m: Module,
+    id: u32,
+    binding: u32,
+    kind: u32,
+    count: u32,
+    storage: u32,
+    aliased: bool,
+) noalloc {
     inst3(mut m.globals, 28, id + 1, kind, count)
     inst3(mut m.globals, 32, id + 2, storage, id + 1)
     inst3(mut m.globals, 32, id + 3, storage, kind)
     variable(mut m, id + 2, id, storage)
     inst3(mut m.annotations, 71, id, 34, 0)
     inst3(mut m.annotations, 71, id, 33, binding)
+    if aliased {
+        inst2(mut m.annotations, 71, id, 20)
+    }
 }
 
-const MAX_RESOURCE_ANNOTATIONS: u64 = 23 + 8 + 8 + 12
+const MAX_RESOURCE_ANNOTATIONS: u64 = 23 + 8 + 8 + 12 + 4
 
 const MAX_GLOBAL_DECLARATIONS: u64 = 282 + 22 + 21 + 21 + 19
 
@@ -374,12 +385,13 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
     inst3(mut m.globals, 43, tid(U), GROUP_ACQUIRE_RELEASE, 0x108)
     inst3(mut m.globals, 32, GROUP_PTR, 4, tid(U))
     inst3(mut m.globals, 43, tid(U), HEAP_LEN, HEAP_SLOTS)
+    let alias = r.buffers && r.buffers4 && (r.writes_buffers || r.writes_buffers4)
     if r.buffers {
         inst2(mut m.globals, 29, BUFFER_WORDS, tid(U))
         inst2(mut m.globals, 30, BUFFER_BLOCK, BUFFER_WORDS)
         block_layout(mut m, BUFFER_BLOCK, BUFFER_WORDS)
         inst3(mut m.globals, 32, STORAGE_WORD_PTR, 12, tid(U))
-        descriptor(mut m, BUFFERS, 0, BUFFER_BLOCK, HEAP_LEN, 12)
+        descriptor(mut m, BUFFERS, 0, BUFFER_BLOCK, HEAP_LEN, 12, alias)
         if !r.writes_buffers {
             inst2(mut m.annotations, 71, BUFFERS, 24)
         }
@@ -402,6 +414,9 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
         variable(mut m, arr4_ptr, buf4, 12)
         inst3(mut m.annotations, 71, buf4, 34, 0)
         inst3(mut m.annotations, 71, buf4, 33, 0)
+        if alias {
+            inst2(mut m.annotations, 71, buf4, 20)
+        }
         if !r.writes_buffers4 {
             inst2(mut m.annotations, 71, buf4, 24)
         }
@@ -410,13 +425,13 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
     }
     if r.textures {
         inst8(mut m.globals, 25, IMAGE, tid(F), 1, 0, 0, 0, 1, 0)
-        descriptor(mut m, TEXTURES, 1, IMAGE, HEAP_LEN, 0)
+        descriptor(mut m, TEXTURES, 1, IMAGE, HEAP_LEN, 0, false)
     }
     if r.samplers {
         inst3(mut m.globals, 43, tid(U), SAMPLER_LEN, SAMPLER_SLOTS)
         inst1(mut m.globals, 26, SAMPLER)
         inst2(mut m.globals, 27, SAMPLED, IMAGE)
-        descriptor(mut m, SAMPLERS, 2, SAMPLER, SAMPLER_LEN, 0)
+        descriptor(mut m, SAMPLERS, 2, SAMPLER, SAMPLER_LEN, 0, false)
     }
     if r.push {
         inst3(mut m.globals, 43, tid(U), PUSH_COUNT, words)
