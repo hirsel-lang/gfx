@@ -105,6 +105,8 @@ fn valid_math(n: Node) -> bool {
                 | shader.Sin
                 | shader.Cos
                 | shader.Exp
+                | shader.Log
+                | shader.Tanh
                 | shader.Sqrt
                 | shader.Rsqrt
                 | shader.Ddx
@@ -168,11 +170,18 @@ fn valid_math(n: Node) -> bool {
             | shader.LocalGet
             | shader.LocalSet
             | shader.SharedVar
+            | shader.SharedArray(..)
             | shader.SharedLoad
+            | shader.SharedLoadAt
             | shader.SharedStore
+            | shader.SharedStoreAt
             | shader.SharedAdd
+            | shader.SharedAddAt
             | shader.AtomicAdd
             | shader.Barrier
+            | shader.SubgroupAdd
+            | shader.SubgroupBroadcast
+            | shader.SubgroupShuffle
             | shader.End => true,
     }
 }
@@ -189,6 +198,47 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
         match use_code {
             LocalGet | LocalSet => return definition == LocalVar,
             SharedStore | SharedAdd | SharedLoad => return definition == SharedVar,
+            SharedStoreAt | SharedAddAt | SharedLoadAt => match definition {
+                SharedArray(_) => return true,
+                shader.Literal(..)
+                    | shader.Invalid
+                    | shader.Input(..)
+                    | shader.Output(..)
+                    | shader.Push(..)
+                    | shader.One(..)
+                    | shader.Two(..)
+                    | shader.Three(..)
+                    | shader.Cast
+                    | shader.Reinterpret
+                    | shader.Pack
+                    | shader.Lane(..)
+                    | shader.Load
+                    | shader.Store
+                    | shader.Sample
+                    | shader.SampleLod
+                    | shader.Fetch
+                    | shader.BeginIf
+                    | shader.Otherwise
+                    | shader.BeginLoop
+                    | shader.BreakIf
+                    | shader.ContinueIf
+                    | shader.LocalVar
+                    | shader.LocalGet
+                    | shader.LocalSet
+                    | shader.SharedVar
+                    | shader.SharedLoad
+                    | shader.SharedLoadAt
+                    | shader.SharedStore
+                    | shader.SharedStoreAt
+                    | shader.SharedAdd
+                    | shader.SharedAddAt
+                    | shader.AtomicAdd
+                    | shader.Barrier
+                    | shader.SubgroupAdd
+                    | shader.SubgroupBroadcast
+                    | shader.SubgroupShuffle
+                    | shader.End => return false,
+            },
             shader.Literal(..)
                 | shader.Invalid
                 | shader.Input(..)
@@ -213,8 +263,12 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
                 | shader.ContinueIf
                 | shader.LocalVar
                 | shader.SharedVar
+                | shader.SharedArray(..)
                 | shader.AtomicAdd
                 | shader.Barrier
+                | shader.SubgroupAdd
+                | shader.SubgroupBroadcast
+                | shader.SubgroupShuffle
                 | shader.End => (),
         }
     }
@@ -230,7 +284,9 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
             | LocalVar
             | LocalSet
             | SharedVar
+            | SharedArray(..)
             | SharedStore
+            | SharedStoreAt
             | Barrier => false,
         shader.Literal(..)
             | shader.Invalid
@@ -249,8 +305,13 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
             | shader.Fetch
             | shader.LocalGet
             | shader.SharedLoad
+            | shader.SharedLoadAt
             | shader.SharedAdd
-            | shader.AtomicAdd => true,
+            | shader.SharedAddAt
+            | shader.AtomicAdd
+            | shader.SubgroupAdd
+            | shader.SubgroupBroadcast
+            | shader.SubgroupShuffle => true,
     }
 }
 
@@ -370,6 +431,53 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                     return Error(bad)
                 }
             },
+            SharedArray(count) => {
+                if !compute || depth != 0 || count == 0 || count > 4096 {
+                    return Error(
+                        if count == 0 || count > 4096 {
+                            layout
+                        } else {
+                            stage
+                        },
+                    )
+                }
+            },
+            SharedLoadAt | SharedStoreAt | SharedAddAt => {
+                if !compute || depth != 0 || a != U || b != U {
+                    return Error(
+                        if depth != 0 {
+                            control
+                        } else {
+                            bad
+                        },
+                    )
+                }
+                if (n.code == SharedStoreAt || n.code == SharedAddAt) && c != U {
+                    return Error(bad)
+                }
+            },
+            SubgroupAdd => {
+                if !compute || !valid_math(n) {
+                    return Error(
+                        if !compute {
+                            stage
+                        } else {
+                            bad
+                        },
+                    )
+                }
+            },
+            SubgroupBroadcast | SubgroupShuffle => {
+                if !compute || b != U || !valid_math(n) {
+                    return Error(
+                        if !compute {
+                            stage
+                        } else {
+                            bad
+                        },
+                    )
+                }
+            },
             BeginIf | BeginLoop => {
                 if n.code == BeginIf && a != B {
                     return Error(bad)
@@ -446,6 +554,8 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                         | shader.Sin
                         | shader.Cos
                         | shader.Exp
+                        | shader.Log
+                        | shader.Tanh
                         | shader.Sqrt
                         | shader.Rsqrt
                         | shader.Length
@@ -477,11 +587,18 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                 | shader.LocalGet
                 | shader.LocalSet
                 | shader.SharedVar
+                | shader.SharedArray(..)
                 | shader.SharedLoad
+                | shader.SharedLoadAt
                 | shader.SharedStore
+                | shader.SharedStoreAt
                 | shader.SharedAdd
+                | shader.SharedAddAt
                 | shader.AtomicAdd
                 | shader.Barrier
+                | shader.SubgroupAdd
+                | shader.SubgroupBroadcast
+                | shader.SubgroupShuffle
                 | shader.End => if !valid_math(n) {
                 return Error(bad)
             },

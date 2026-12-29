@@ -62,6 +62,8 @@ fn unary_op(op: Unary, kind: Scalar) -> Operation noalloc {
         Sin => glsl_op(13, "sin"),
         Cos => glsl_op(14, "cos"),
         Exp => glsl_op(27, "exp"),
+        Log => glsl_op(28, "log"),
+        Tanh => glsl_op(21, "tanh"),
         Sqrt => glsl_op(31, "sqrt"),
         Rsqrt => glsl_op(32, "rsqrt"),
         Length => glsl_op(66, "length"),

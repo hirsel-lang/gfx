@@ -8,7 +8,14 @@ pub type Adapter {
     device_id: u32,
     name: String,
     timestamp_valid_bits: u32,
-    timestamp_period_ns: f32
+    timestamp_period_ns: f32,
+    max_storage_buffer_bytes: u64,
+    max_push_constant_bytes: u32,
+    max_shared_memory_bytes: u32,
+    max_workgroup_count: Inline[u32, 3],
+    max_workgroup_invocations: u32,
+    max_workgroup_size: Inline[u32, 3],
+    subgroup_size: u32
 }
 
 fn empty_adapter() -> Adapter {
@@ -20,10 +27,17 @@ fn empty_adapter() -> Adapter {
         name: "",
         timestamp_valid_bits: 0,
         timestamp_period_ns: 0.0,
+        max_storage_buffer_bytes: 0,
+        max_push_constant_bytes: 0,
+        max_shared_memory_bytes: 0,
+        max_workgroup_count: [0, 0, 0],
+        max_workgroup_invocations: 0,
+        max_workgroup_size: [0, 0, 0],
+        subgroup_size: 0,
     )
 }
 
-fn adapter_properties(properties: Bytes, valid: u32) -> Adapter {
+fn adapter_properties(properties: Bytes, valid: u32, subgroup: u32) -> Adapter {
     let mut end = 20u64
     while end < 276 && properties[end] != 0 {
         end += 1
@@ -40,11 +54,30 @@ fn adapter_properties(properties: Bytes, valid: u32) -> Adapter {
         name: take name,
         timestamp_valid_bits: valid,
         timestamp_period_ns: real(properties, 720),
+        max_storage_buffer_bytes: u64_at(properties, 324),
+        max_push_constant_bytes: u32_at(properties, 328),
+        max_shared_memory_bytes: u32_at(properties, 512),
+        max_workgroup_count: [
+            u32_at(properties, 516),
+            u32_at(properties, 520),
+            u32_at(properties, 524),
+        ],
+        max_workgroup_invocations: u32_at(properties, 528),
+        max_workgroup_size: [
+            u32_at(properties, 532),
+            u32_at(properties, 536),
+            u32_at(properties, 540),
+        ],
+        subgroup_size: subgroup,
     )
 }
 
 pub fn adapter(c: Context) -> View[Adapter] in c {
     c.adapter
+}
+
+pub fn adapter_info(c: Context) -> Adapter {
+    clone(c.adapter)
 }
 
 pub fn supports_timestamps(a: Adapter) -> bool {

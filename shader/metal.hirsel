@@ -74,16 +74,26 @@ fn metal_signature(p: Program, r: Resources, mut out: String) {
                 | shader.LocalGet
                 | shader.LocalSet
                 | shader.SharedVar
+                | shader.SharedArray(..)
                 | shader.SharedLoad
+                | shader.SharedLoadAt
                 | shader.SharedStore
+                | shader.SharedStoreAt
                 | shader.SharedAdd
+                | shader.SharedAddAt
                 | shader.AtomicAdd
                 | shader.Barrier
+                | shader.SubgroupAdd
+                | shader.SubgroupBroadcast
+                | shader.SubgroupShuffle
                 | shader.End => (),
         }
     }
     let name = view p.name
     string.push(mut out, "#include <metal_stdlib>\nusing namespace metal;\n")
+    if p.strict {
+        string.push(mut out, "#pragma clang fp contract(off)\n")
+    }
     if !string.is_empty(inputs) {
         string.push(mut out, "struct In_\(name) {\n\(inputs)};\n")
         list.push(mut params, "In_\(name) src [[stage_in]]")
@@ -176,7 +186,12 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
         Load => "heap.buffers[v\(a)][v\(b)]",
         LocalVar | LocalGet => "v\(a)",
         SharedLoad => "atomic_load_explicit(&v\(a), memory_order_relaxed)",
+        SharedLoadAt => "atomic_load_explicit(&v\(a)[v\(b)], memory_order_relaxed)",
         SharedAdd => "atomic_fetch_add_explicit(&v\(a), v\(b), memory_order_relaxed)",
+        SharedAddAt => "atomic_fetch_add_explicit(&v\(a)[v\(b)], v\(c), memory_order_relaxed)",
+        SubgroupAdd => "simd_sum(v\(a))",
+        SubgroupBroadcast => "simd_broadcast(v\(a), v\(b))",
+        SubgroupShuffle => "simd_shuffle(v\(a), v\(b))",
         AtomicAdd => "atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(&heap.buffers[v\(a)][v\(b)]), v\(c), memory_order_relaxed)",
         Sample => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c))",
         SampleLod => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c), level(v\(d)))",
@@ -199,6 +214,8 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
                     | shader.Sin
                     | shader.Cos
                     | shader.Exp
+                    | shader.Log
+                    | shader.Tanh
                     | shader.Sqrt
                     | shader.Rsqrt
                     | shader.Length
@@ -230,11 +247,18 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
             | shader.LocalGet
             | shader.LocalSet
             | shader.SharedVar
+            | shader.SharedArray(..)
             | shader.SharedLoad
+            | shader.SharedLoadAt
             | shader.SharedStore
+            | shader.SharedStoreAt
             | shader.SharedAdd
+            | shader.SharedAddAt
             | shader.AtomicAdd
             | shader.Barrier
+            | shader.SubgroupAdd
+            | shader.SubgroupBroadcast
+            | shader.SubgroupShuffle
             | shader.End => fail("expected expression"),
     }
 }
@@ -258,8 +282,14 @@ fn metal_source(p: Program, r: Resources) -> String {
             Store => string.push(mut out, "heap.buffers[v\(a)][v\(b)] = v\(c);\n"),
             LocalSet => string.push(mut out, "v\(a) = v\(b);\n"),
             SharedVar => string.push(mut out, "threadgroup atomic_uint v\(id);\n"),
+            SharedArray(
+                count,
+            ) => string.push(mut out, "threadgroup atomic_uint v\(id)[\(count)];\n"),
             SharedStore => string.push(
                 mut out, "atomic_store_explicit(&v\(a), v\(b), memory_order_relaxed);\n",
+            ),
+            SharedStoreAt => string.push(
+                mut out, "atomic_store_explicit(&v\(a)[v\(b)], v\(c), memory_order_relaxed);\n",
             ),
             Barrier => string.push(mut out, "threadgroup_barrier(mem_flags::mem_threadgroup);\n"),
             BeginLoop => {
@@ -295,8 +325,13 @@ fn metal_source(p: Program, r: Resources) -> String {
                 | shader.LocalVar
                 | shader.LocalGet
                 | shader.SharedLoad
+                | shader.SharedLoadAt
                 | shader.SharedAdd
-                | shader.AtomicAdd => {
+                | shader.SharedAddAt
+                | shader.AtomicAdd
+                | shader.SubgroupAdd
+                | shader.SubgroupBroadcast
+                | shader.SubgroupShuffle => {
                 let expr = expression(n, id, p.stage)
                 string.push(mut out, "\(metal_type(n.ty)) v\(id) = \(expr);\n")
             },

@@ -45,7 +45,7 @@ fn timing_law() {
     assert(delayed.available == 1)
     wide(mut data, 1016, 1)
     let complete = unpack_queries(9, marks, data.data)
-    let no_gpu = adapter_properties(props.data, 0)
+    let no_gpu = adapter_properties(props.data, 0, 0)
     match duration(no_gpu, complete, 9, 0, 63) {
         NoTimestamps => (),
         vulkan.NotRequested
@@ -54,7 +54,7 @@ fn timing_law() {
             | vulkan.Nanoseconds(..) => fail("missing timestamp support reported as a measurement"),
     }
     for bits in 32u32 .. 65u32 {
-        let a = adapter_properties(props.data, bits)
+        let a = adapter_properties(props.data, bits, 0)
         assert(
             a.name == "Example adapter"
                 && a.device_type == 1

@@ -384,6 +384,9 @@ pub fn frame_latch_and_submit(
         return Error(Invalid)
     }
     if !list.is_empty(values) {
+        if camera == 0 {
+            return Error(Invalid)
+        }
         upload_f32(os, mut c, camera, offset, values)?
     }
     let f = c.frames[c.serial % 2]
@@ -421,4 +424,39 @@ pub fn frame_latch_and_submit(
         present_result(mut c, rc)?
     }
     Ok(())
+}
+
+/// Wait for one submitted frame without forcing a device-wide idle. A zero timeout is
+/// a poll, as specified by vkWaitForFences.
+pub fn wait_submitted(
+    os: Service,
+    mut c: Context,
+    frame_id: u64,
+    timeout_ns: u64,
+) -> Result[bool, Failure] waits {
+    if frame_id == 0 || frame_id > c.serial {
+        return Error(Invalid)
+    }
+    let slot = (frame_id - 1) % 2
+    let f = c.frames[slot]
+    if f.submitted != frame_id {
+        return Ok(true)
+    }
+    reset_block(mut c.scratch.packet, 8)
+    wide(mut c.scratch.packet, 0, f.fence)
+    let rc = frame_call(
+        os,
+        "vkWaitForFences",
+        inline.as_list([c.device, 1u64, 0u64, 1u64, timeout_ns]),
+        4,
+        mut c.scratch,
+    )?
+    if rc == 0 {
+        return Ok(true)
+    }
+    if rc == 2 {
+        return Ok(false)
+    }
+    check("vkWaitForFences", rc)?
+    Ok(false)
 }

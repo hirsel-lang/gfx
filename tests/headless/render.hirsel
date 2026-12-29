@@ -1346,6 +1346,132 @@ fn headless_draws_the_expected_image(
     Ok(())
 }
 
+@test
+fn headless_compute_dispatch(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.GfxError] waits {
+    let mut ctx = match gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", []) {
+        Ok(c) => c,
+        Error(_) => fail("create context"),
+    }
+    let blocks = match gpu.create_buffer(mut ctx, 48, gpu.USAGE_STORAGE) {
+        Ok(b) => b,
+        Error(_) => fail("blocks buffer"),
+    }
+    let cull = match gpu.create_buffer(mut ctx, 128, gpu.USAGE_STORAGE) {
+        Ok(b) => b,
+        Error(_) => fail("cull buffer"),
+    }
+    let visible = match gpu.create_buffer(mut ctx, 32, gpu.USAGE_STORAGE | gpu.USAGE_READBACK) {
+        Ok(b) => b,
+        Error(_) => fail("visible buffer"),
+    }
+    let indirect = match gpu.create_buffer(mut ctx, 20, gpu.USAGE_STORAGE | gpu.USAGE_READBACK) {
+        Ok(b) => b,
+        Error(_) => fail("indirect buffer"),
+    }
+    let mut block_data: Bytes = list.new()
+    for value in [
+        0u32,
+        0u32,
+        0u32,
+        0u32,
+        float.to_bits32(1.0),
+        float.to_bits32(1.0),
+        float.to_bits32(1.0),
+        1u32 | (6u32 << 8),
+        0u32,
+        0u32,
+        0u32,
+        0u32,
+    ] {
+        list.put_word_le(mut block_data, value)
+    }
+    let mut cull_data: Bytes = list.new()
+    for _ in 0u64 .. 6 {
+        for value in [0u32, 0u32, 0u32, float.to_bits32(1.0)] {
+            list.put_word_le(mut cull_data, value)
+        }
+    }
+    for value in [0u32, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 0u32] {
+        list.put_word_le(mut cull_data, value)
+    }
+    gpu.upload_u8(mut ctx, blocks, 0, block_data)?
+    gpu.upload_u8(mut ctx, cull, 0, cull_data)?
+    gpu.upload_u8(mut ctx, visible, 0, filled(32, 0))?
+    gpu.upload_u8(mut ctx, indirect, 0, filled(20, 0))?
+    let caps = match gpu.compute_capabilities(ctx) {
+        Ok(c) => c,
+        Error(_) => fail("compute capabilities"),
+    }
+    assert(caps.adapter_name != "" && caps.max_workgroup_invocations > 0)
+    let checked = match gpu.check_compute_capabilities(
+        ctx,
+        gpu.ComputeRequirements(
+            storage_buffer_bytes: 0,
+            push_constant_bytes: 32,
+            shared_memory_bytes: 0,
+            workgroup_invocations: 64,
+            subgroup_size: 0,
+            timestamps: false,
+            require_gpu: false,
+        ),
+    ) {
+        Ok(c) => c,
+        Error(_) => fail("capability check"),
+    }
+    assert(checked.adapter_name == caps.adapter_name)
+    let pipeline = match gpu.create_compute_pipeline(
+        mut ctx,
+        shader(shaders, "voxel_cull.spv"),
+        [],
+        32,
+    ) {
+        Ok(p) => p,
+        Error(_) => fail("compute pipeline"),
+    }
+    let mut enc = gpu.cmd.new_encoder(128)
+    gpu.cmd.bind_compute(mut enc, gpu.pipeline_id(pipeline))
+    let mut push: Bytes = list.with_capacity(32)
+    list.put_word_le(mut push, gpu.buffer_id(blocks))
+    list.put_word_le(mut push, gpu.buffer_id(cull))
+    list.put_word_le(mut push, gpu.buffer_id(visible))
+    list.put_word_le(mut push, gpu.buffer_id(indirect))
+    list.put_word_le(mut push, 1u32)
+    list.put_word_le(mut push, 0u32)
+    list.put_word_le(mut push, 0u32)
+    list.put_word_le(mut push, 0u32)
+    gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_COMPUTE, 0, push)?
+    gpu.cmd.dispatch_checked(
+        mut enc,
+        1,
+        1,
+        1,
+        gpu.cmd.DispatchLimits(
+            max_count: caps.max_workgroup_count,
+            max_invocations: caps.max_workgroup_invocations,
+            local_size: [64, 1, 1],
+        ),
+    )?
+    let submission = match gpu.compute_submit(mut ctx, gpu.cmd.finish(take enc)) {
+        Ok(s) => s,
+        Error(_) => fail("compute submit"),
+    }
+    assert(submission.adapter_name == caps.adapter_name)
+    let _ = gpu.compute_wait(mut ctx, submission, 0)?
+    match gpu.compute_wait(mut ctx, submission, 1000000000u64)? {
+        gpu.Completed => (),
+        gpu.TimedOut => fail("compute submission did not finish within one second"),
+    }
+    let mut got = filled(20, 0)
+    gpu.download_u8(mut ctx, indirect, 0, mut got)?
+    let got_index: u32 = list.word_le(got, 0)
+    let got_instances: u32 = list.word_le(got, 4)
+    if got_index != 6 || got_instances != 64 {
+        fail("indirect \(got_index) \(got_instances)")
+    }
+    assert_no_validation_errors(ctx)
+    Ok(())
+}
+
 fn shader(shaders: Dir, name: String) -> Bytes waits {
     let mut out: Bytes = list.new()
     match std.file.read(shaders, mut out, name) {

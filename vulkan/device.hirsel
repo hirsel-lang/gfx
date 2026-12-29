@@ -46,6 +46,7 @@ pub opaque type Context {
     polling: Cell[Option[PacketScratch]],
     layouts: List[u32],
     validation: Option[Validation]
+    gpu_required: bool
 }
 
 // Counters live in the context that owns the Vulkan instance. They never use
@@ -60,6 +61,8 @@ type Validation {
 const FLAG_VALIDATION: u32 = 4
 
 const FLAG_VALIDATION_INFO: u32 = 32
+
+const FLAG_GPU_REQUIRED: u32 = 64
 
 const VALIDATION_ERROR: u32 = 1
 
@@ -114,6 +117,7 @@ fn empty_context(width: u32, height: u32) -> Context {
         polling: cell.new(Some(packet_scratch(1024))),
         layouts: list.with_capacity(TEXTURE_SLOTS),
         validation: None,
+        gpu_required: false,
     )
 }
 
@@ -230,67 +234,87 @@ fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] waits {
     let mut devices = block(8 + 8 * 64)
     word(mut devices, 0, 64)
     issue(os, "vkEnumeratePhysicalDevices", [c.instance, 0, 8], 6, mut devices)?
-    for i in 0u64 .. arg(devices.data, 0) {
-        let gpu = u64_at(devices.data, 8 + i * 8)
-        let mut props = block(824)
-        issue(os, "vkGetPhysicalDeviceProperties", [gpu, 0], 2, mut props)?
-        if u32_at(props.data, 0) < 0x00403000 {
-            continue
-        }
-        let mut count = block(4)
-        issue(os, "vkGetPhysicalDeviceQueueFamilyProperties", [gpu, 0, 0], 2, mut count)?
-        let total = arg(count.data, 0)
-        if total == 0 {
-            continue
-        }
-        if total > 65536 {
-            return Error(Invalid)
-        }
-        let mut families = block(8 + total * 24)
-        word(mut families, 0, int.narrow(total))
-        issue(os, "vkGetPhysicalDeviceQueueFamilyProperties", [gpu, 0, 8], 6, mut families)?
-        for j in 0u64 .. arg(families.data, 0) {
-            if (u32_at(families.data, 8 + j * 24) & 3) != 3 {
+    let passes = if c.gpu_required {
+        1u32
+    } else {
+        2u32
+    }
+    for pass in 0u32 .. passes {
+        for i in 0u64 .. arg(devices.data, 0) {
+            let gpu = u64_at(devices.data, 8 + i * 8)
+            let mut props = block(824)
+            issue(os, "vkGetPhysicalDeviceProperties", [gpu, 0], 2, mut props)?
+            // The packet ABI currently exposes only the core physical-properties block.
+            let subgroup = 0u32
+            let device_type = u32_at(props.data, 16)
+            if (pass == 0 && device_type == 4) || (pass == 1 && device_type != 4) {
                 continue
             }
-            if c.surface != 0 {
-                let mut support = block(4)
-                issue(
-                    os,
-                    "vkGetPhysicalDeviceSurfaceSupportKHR",
-                    [gpu, j, c.surface, 0],
-                    8,
-                    mut support,
-                )?
-                if u32_at(support.data, 0) == 0 {
+            if u32_at(props.data, 0) < 0x00403000 {
+                continue
+            }
+            let mut count = block(4)
+            issue(os, "vkGetPhysicalDeviceQueueFamilyProperties", [gpu, 0, 0], 2, mut count)?
+            let total = arg(count.data, 0)
+            if total == 0 {
+                continue
+            }
+            if total > 65536 {
+                return Error(Invalid)
+            }
+            let mut families = block(8 + total * 24)
+            word(mut families, 0, int.narrow(total))
+            issue(os, "vkGetPhysicalDeviceQueueFamilyProperties", [gpu, 0, 8], 6, mut families)?
+            for j in 0u64 .. arg(families.data, 0) {
+                if (u32_at(families.data, 8 + j * 24) & 3) != 3 {
                     continue
                 }
-            }
-            let mut info = device_info(int.narrow(j), c.surface != 0)
-            match create_handle(os, "vkCreateDevice", gpu, mut info) {
-                Error(Native(_, _)) => continue,
-                Error(vulkan.Unavailable(name)) => return Error(vulkan.Unavailable(take name)),
-                Error(vulkan.Native(name, code)) => return Error(vulkan.Native(take name, code)),
-                Error(vulkan.InvalidCommand) => return Error(vulkan.InvalidCommand),
-                Error(vulkan.Invalid) => return Error(vulkan.Invalid),
-                Error(vulkan.Unsupported) => return Error(vulkan.Unsupported),
-                Error(vulkan.Busy) => return Error(vulkan.Busy),
-                Error(vulkan.Recreate) => return Error(vulkan.Recreate),
-                Error(vulkan.EventOverflow) => return Error(vulkan.EventOverflow),
-                Ok(dev) => {
-                    c.device = dev
-                    c.max_draws = arg(props.data, 560)
-                    c.physical = gpu
-                    c.family = int.narrow(j)
-                    c.adapter = adapter_properties(props.data, u32_at(families.data, 16 + j * 24))
-                    let mut queue = block(8)
-                    issue(os, "vkGetDeviceQueue", [dev, j, 0, 0], 8, mut queue)?
-                    c.queue = u64_at(queue.data, 0)
-                    let mut memory = block(520)
-                    issue(os, "vkGetPhysicalDeviceMemoryProperties", [gpu, 0], 2, mut memory)?
-                    c.memory = clone(memory.data)
-                    return Ok(())
-                },
+                if c.surface != 0 {
+                    let mut support = block(4)
+                    issue(
+                        os,
+                        "vkGetPhysicalDeviceSurfaceSupportKHR",
+                        [gpu, j, c.surface, 0],
+                        8,
+                        mut support,
+                    )?
+                    if u32_at(support.data, 0) == 0 {
+                        continue
+                    }
+                }
+                let mut info = device_info(int.narrow(j), c.surface != 0)
+                match create_handle(os, "vkCreateDevice", gpu, mut info) {
+                    Error(Native(_, _)) => continue,
+                    Error(vulkan.Unavailable(name)) => return Error(vulkan.Unavailable(take name)),
+                    Error(
+                        vulkan.Native(name, code),
+                    ) => return Error(vulkan.Native(take name, code)),
+                    Error(vulkan.InvalidCommand) => return Error(vulkan.InvalidCommand),
+                    Error(vulkan.Invalid) => return Error(vulkan.Invalid),
+                    Error(vulkan.Unsupported) => return Error(vulkan.Unsupported),
+                    Error(vulkan.Busy) => return Error(vulkan.Busy),
+                    Error(vulkan.Recreate) => return Error(vulkan.Recreate),
+                    Error(vulkan.EventOverflow) => return Error(vulkan.EventOverflow),
+                    Ok(dev) => {
+                        c.device = dev
+                        c.max_draws = arg(props.data, 560)
+                        c.physical = gpu
+                        c.family = int.narrow(j)
+                        c
+                            .adapter = adapter_properties(
+                            props.data,
+                            u32_at(families.data, 16 + j * 24),
+                            subgroup,
+                        )
+                        let mut queue = block(8)
+                        issue(os, "vkGetDeviceQueue", [dev, j, 0, 0], 8, mut queue)?
+                        c.queue = u64_at(queue.data, 0)
+                        let mut memory = block(520)
+                        issue(os, "vkGetPhysicalDeviceMemoryProperties", [gpu, 0], 2, mut memory)?
+                        c.memory = clone(memory.data)
+                        return Ok(())
+                    },
+                }
             }
         }
     }
@@ -465,6 +489,7 @@ fn create_on(
         return Error(Invalid)
     }
     let mut c = empty_context(width, height)
+    c.gpu_required = flags & FLAG_GPU_REQUIRED != 0
     let validation = flags & (FLAG_VALIDATION | FLAG_VALIDATION_INFO) != 0
     let info_enabled = flags & FLAG_VALIDATION_INFO != 0
     match bootstrap(os, mut c, surface, validation, info_enabled) {

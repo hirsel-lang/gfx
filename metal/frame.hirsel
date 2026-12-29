@@ -342,3 +342,41 @@ pub fn frame_latch_and_submit(
     }
     Ok(())
 }
+
+/// Submit an encoded headless command buffer without a late camera write or drawable.
+pub fn compute_submit(mut ctx: Context) -> Result[(), GfxError] waits {
+    let cb = ctx.d.encoded
+    if !ctx.d.active || cb == 0 || ctx.d.drawable != 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    if pending(ctx.d.counters, ctx.d.frame) {
+        ctx.d.counters.start = read_clocks(ctx.d.os, ctx.d.gpu, mut ctx.d.counters.clocks)?
+    }
+    send(ctx.d.os, cb, "commit", [])?
+    ctx.d.encoded = 0
+    ctx.d.submitted = cb
+    ctx.d.active = false
+    Ok(())
+}
+
+pub fn compute_wait(mut ctx: Context, timeout_ns: u64) -> Result[bool, GfxError] waits {
+    if ctx.d.submitted == 0 {
+        return Ok(true)
+    }
+    let start = now(ctx.d.os)?
+    loop {
+        let status = get(ctx.d.os, ctx.d.submitted, "status", [])?
+        if status >= 3 {
+            if status != 4 {
+                return Error(error_for_code(ERR_DEVICE_LOST))
+            }
+            resolve(ctx.d.os, ctx.d.gpu, mut ctx.d.counters, ctx.d.frame)?
+            release(ctx.d.os, ctx.d.submitted)
+            ctx.d.submitted = 0
+            return Ok(true)
+        }
+        if timeout_ns == 0 || now(ctx.d.os)? - start >= timeout_ns {
+            return Ok(false)
+        }
+    }
+}

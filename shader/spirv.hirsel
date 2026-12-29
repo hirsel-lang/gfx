@@ -53,6 +53,14 @@ const GROUP_SCOPE: u32 = 98
 
 const GROUP_ACQUIRE_RELEASE: u32 = 99
 
+const GROUP_ARRAY: u32 = 103
+
+const GROUP_ARRAY_COUNT: u32 = 104
+
+const GROUP_ARRAY_PTR: u32 = 105
+
+const SUBGROUP_SCOPE: u32 = 3
+
 const VALUE_BASE: u32 = 100
 
 type Branch {
@@ -234,6 +242,8 @@ type Resources {
     variables: u64,
     constants: u64,
     blocks: u64,
+    subgroup: bool,
+    shared_capacity: u32,
 }
 
 fn resources(p: Program) -> Resources noalloc {
@@ -248,6 +258,8 @@ fn resources(p: Program) -> Resources noalloc {
         variables: MAX_RESOURCE_VARIABLES,
         constants: 0,
         blocks: 0,
+        subgroup: false,
+        shared_capacity: p.shared_capacity,
     )
     for n in p.nodes {
         match n.code {
@@ -286,6 +298,13 @@ fn resources(p: Program) -> Resources noalloc {
             SharedVar => {
                 r.variables += 1
             },
+            SharedArray(..) => {
+                r.variables += 1
+            },
+            SubgroupAdd | SubgroupBroadcast | SubgroupShuffle => {
+                r.subgroup = true
+                r.body_words += 8
+            },
             BeginIf | BeginLoop => {
                 r.blocks += 1
                 r.body_words += 12
@@ -306,8 +325,11 @@ fn resources(p: Program) -> Resources noalloc {
                 | shader.LocalGet
                 | shader.LocalSet
                 | shader.SharedLoad
+                | shader.SharedLoadAt
                 | shader.SharedStore
+                | shader.SharedStoreAt
                 | shader.SharedAdd
+                | shader.SharedAddAt
                 | shader.Barrier
                 | shader.End => {
                 r.body_words += 8
@@ -341,6 +363,11 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
     inst3(mut m.globals, 43, tid(U), GROUP_SCOPE, 2)
     inst3(mut m.globals, 43, tid(U), GROUP_ACQUIRE_RELEASE, 0x108)
     inst3(mut m.globals, 32, GROUP_PTR, 4, tid(U))
+    if r.shared_capacity > 0 {
+        inst3(mut m.globals, 43, tid(U), GROUP_ARRAY_COUNT, r.shared_capacity)
+        inst3(mut m.globals, 28, GROUP_ARRAY, tid(U), GROUP_ARRAY_COUNT)
+        inst3(mut m.globals, 32, GROUP_ARRAY_PTR, 4, GROUP_ARRAY)
+    }
     inst3(mut m.globals, 43, tid(U), HEAP_LEN, HEAP_SLOTS)
     if r.buffers {
         inst2(mut m.globals, 29, BUFFER_WORDS, tid(U))
@@ -447,7 +474,55 @@ fn branch_to(mut m: Module, target: u32, label: u32) noalloc {
     inst1(mut m.body, 248, label)
 }
 
-fn lower(n: Node, id: u32, mut m: Module) noalloc {
+fn no_contraction(p: Program, n: Node, id: u32, mut m: Module) noalloc {
+    if !p.strict || n.ty.kind != Float {
+        return
+    }
+    match n.code {
+        Two(Add) | Two(Sub) | Two(Mul) | Two(Div) => inst2(mut m.annotations, 71, id, 42),
+        shader.Literal(..)
+            | shader.Invalid
+            | shader.Input(..)
+            | shader.Output(..)
+            | shader.Push(..)
+            | shader.One(..)
+            | shader.Two(..)
+            | shader.Three(..)
+            | shader.Cast
+            | shader.Reinterpret
+            | shader.Pack
+            | shader.Lane(..)
+            | shader.Load
+            | shader.Store
+            | shader.Sample
+            | shader.SampleLod
+            | shader.Fetch
+            | shader.BeginIf
+            | shader.Otherwise
+            | shader.BeginLoop
+            | shader.BreakIf
+            | shader.ContinueIf
+            | shader.LocalVar
+            | shader.LocalGet
+            | shader.LocalSet
+            | shader.SharedVar
+            | shader.SharedArray(..)
+            | shader.SharedLoad
+            | shader.SharedLoadAt
+            | shader.SharedStore
+            | shader.SharedStoreAt
+            | shader.SharedAdd
+            | shader.SharedAddAt
+            | shader.AtomicAdd
+            | shader.Barrier
+            | shader.SubgroupAdd
+            | shader.SubgroupBroadcast
+            | shader.SubgroupShuffle
+            | shader.End => (),
+    }
+}
+
+fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
     let a = n.args[0].id + VALUE_BASE
     let b = n.args[1].id + VALUE_BASE
     let c = n.args[2].id + VALUE_BASE
@@ -498,7 +573,10 @@ fn lower(n: Node, id: u32, mut m: Module) noalloc {
             inst3(mut m.body, op, ty, id, a)
         },
         One(op) => calc1(unary_op(op, kind), ty, id, a, mut m.body),
-        Two(op) => calc2(binary_op(op, kind), ty, id, a, b, mut m.body),
+        Two(op) => {
+            calc2(binary_op(op, kind), ty, id, a, b, mut m.body)
+            no_contraction(p, n, id, mut m)
+        },
         Three(op) => calc3(ternary_op(op, kind), ty, id, a, b, c, mut m.body),
         Load | Store | AtomicAdd => {
             let ptr = fresh(mut m)
@@ -517,9 +595,31 @@ fn lower(n: Node, id: u32, mut m: Module) noalloc {
         LocalGet => inst3(mut m.body, 61, ty, id, a),
         LocalSet => inst2(mut m.body, 62, a, b),
         SharedVar => variable(mut m, GROUP_PTR, id, 4),
+        SharedArray(_) => variable(mut m, GROUP_ARRAY_PTR, id, 4),
         SharedStore => inst4(mut m.body, 228, a, GROUP_SCOPE, ZERO_ID, b),
         SharedLoad => inst5(mut m.body, 227, ty, id, a, GROUP_SCOPE, ZERO_ID),
         SharedAdd => inst6(mut m.body, 234, ty, id, a, GROUP_SCOPE, ZERO_ID, b),
+        SharedLoadAt | SharedStoreAt | SharedAddAt => {
+            let ptr = fresh(mut m)
+            inst4(mut m.body, 65, GROUP_PTR, ptr, a, b)
+            if n.code == SharedLoadAt {
+                inst5(mut m.body, 227, ty, id, ptr, GROUP_SCOPE, ZERO_ID)
+            } else if n.code == SharedAddAt {
+                inst6(mut m.body, 234, ty, id, ptr, GROUP_SCOPE, ZERO_ID, c)
+            } else {
+                inst4(mut m.body, 228, ptr, GROUP_SCOPE, ZERO_ID, c)
+            }
+        },
+        SubgroupAdd => {
+            let op: u32 = if kind == Float {
+                350u32
+            } else {
+                349u32
+            }
+            inst5(mut m.body, op, ty, id, SUBGROUP_SCOPE, 0u32, a)
+        },
+        SubgroupBroadcast => inst5(mut m.body, 337, ty, id, SUBGROUP_SCOPE, a, b),
+        SubgroupShuffle => inst5(mut m.body, 345, ty, id, SUBGROUP_SCOPE, a, b),
         Barrier => inst3(mut m.body, 224, GROUP_SCOPE, GROUP_SCOPE, GROUP_ACQUIRE_RELEASE),
         BeginLoop => {
             let header = fresh(mut m)
@@ -606,7 +706,7 @@ fn spirv(p: Program, r: Resources) -> Words {
     }
     for i in 0u64 .. list.len(p.nodes) {
         let index: u32 = int.narrow(i)
-        lower(p.nodes[i], VALUE_BASE + index + 1, mut m)
+        lower(p.nodes[i], VALUE_BASE + index + 1, p, mut m)
     }
     inst0(mut m.body, 253)
     inst0(mut m.body, 56)
@@ -629,6 +729,9 @@ fn spirv(p: Program, r: Resources) -> Words {
     }
     if r.buffers {
         inst1(mut out, 17, 5308)
+    }
+    if r.subgroup {
+        inst1(mut out, 17, 61)
     }
     inst(mut out, 11, 5)
     put_word(mut out, GLSL)

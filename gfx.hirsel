@@ -59,6 +59,10 @@ pub const FLAG_HEADLESS: u32 = 16
 /// Enable Vulkan validation and subscribe to INFO messages as well as errors and warnings.
 pub const FLAG_VALIDATION_INFO: u32 = 32
 
+/// Require a non-CPU Vulkan adapter. Without this flag, a software Vulkan device may be used
+/// for correctness checks but is reported as a CPU adapter.
+pub const FLAG_GPU_REQUIRED: u32 = 64
+
 // Present modes
 pub const PRESENT_LOW_LATENCY_PACED: u32 = 0
 
@@ -283,6 +287,51 @@ pub type FrameTiming {
 }
 
 pub type FrameBegin = Ready(FrameTiming) | Occluded | Resized
+
+pub const DEVICE_OTHER: u32 = 0
+
+pub const DEVICE_INTEGRATED_GPU: u32 = 1
+
+pub const DEVICE_DISCRETE_GPU: u32 = 2
+
+pub const DEVICE_VIRTUAL_GPU: u32 = 3
+
+pub const DEVICE_CPU: u32 = 4
+
+pub type ComputeCapabilities {
+    backend_id: u32,
+    device_type: u32,
+    vendor_id: u32,
+    device_id: u32,
+    adapter_name: String,
+    max_storage_buffer_bytes: u64,
+    max_push_constant_bytes: u32,
+    max_shared_memory_bytes: u32,
+    max_workgroup_count: Inline[u32, 3],
+    max_workgroup_invocations: u32,
+    max_workgroup_size: Inline[u32, 3],
+    subgroup_size: u32,
+    timestamp_valid_bits: u32,
+    timestamp_period_ns: f32
+}
+
+pub type ComputeRequirements {
+    storage_buffer_bytes: u64,
+    push_constant_bytes: u32,
+    shared_memory_bytes: u32,
+    workgroup_invocations: u32,
+    subgroup_size: u32,
+    timestamps: bool,
+    require_gpu: bool
+}
+
+pub type ComputeSubmission {
+    owner_id: Unique,
+    frame_id: u64,
+    adapter_name: String
+}
+
+pub type ComputeWait = Completed | TimedOut
 
 pub type TryFrameBegin = Started(FrameBegin) | Busy | NeedsRecreate
 
@@ -732,6 +781,78 @@ fn wrap_context(take backend: Backend) -> Result[Context, GfxError] waits {
             Error(error_for_code(ERR_OOM))
         },
     }
+}
+
+fn compute_capabilities_for(ctx: Context) -> Result[ComputeCapabilities, GfxError] {
+    match ctx.backend {
+        Vk(v) => {
+            let a = vulkan.adapter_info(v.gpu)
+            Ok(ComputeCapabilities(
+                backend_id: a.backend_id,
+                device_type: a.device_type,
+                vendor_id: a.vendor_id,
+                device_id: a.device_id,
+                adapter_name: clone(a.name),
+                max_storage_buffer_bytes: a.max_storage_buffer_bytes,
+                max_push_constant_bytes: a.max_push_constant_bytes,
+                max_shared_memory_bytes: a.max_shared_memory_bytes,
+                max_workgroup_count: a.max_workgroup_count,
+                max_workgroup_invocations: a.max_workgroup_invocations,
+                max_workgroup_size: a.max_workgroup_size,
+                subgroup_size: a.subgroup_size,
+                timestamp_valid_bits: a.timestamp_valid_bits,
+                timestamp_period_ns: a.timestamp_period_ns,
+            ))
+        },
+        Mac(
+            _,
+        ) => Ok(ComputeCapabilities(
+            backend_id: BACKEND_METAL,
+            device_type: DEVICE_OTHER,
+            vendor_id: 0,
+            device_id: 0,
+            adapter_name: "Metal",
+            max_storage_buffer_bytes: 0,
+            max_push_constant_bytes: 128,
+            max_shared_memory_bytes: 0,
+            max_workgroup_count: [0, 0, 0],
+            max_workgroup_invocations: 0,
+            max_workgroup_size: [0, 0, 0],
+            subgroup_size: 0,
+            timestamp_valid_bits: 0,
+            timestamp_period_ns: 0.0,
+        )),
+        Closed => Error(invalid()),
+    }
+}
+
+pub fn compute_capabilities(ctx: Context) -> Result[ComputeCapabilities, GfxError] {
+    compute_capabilities_for(ctx)
+}
+
+pub fn check_compute_capabilities(
+    ctx: Context,
+    requirements: ComputeRequirements,
+) -> Result[ComputeCapabilities, GfxError] {
+    let caps = compute_capabilities_for(ctx)?
+    if requirements.require_gpu && caps.device_type == DEVICE_CPU {
+        return Error(GfxError(
+            code: ERR_UNSUPPORTED,
+            message: "gfx: GPU requested but the selected Vulkan adapter is a CPU device",
+        ))
+    }
+    if requirements.storage_buffer_bytes > caps.max_storage_buffer_bytes
+        || requirements.push_constant_bytes > caps.max_push_constant_bytes
+        || requirements.shared_memory_bytes > caps.max_shared_memory_bytes
+        || requirements.workgroup_invocations > caps.max_workgroup_invocations
+        || (requirements.subgroup_size != 0 && requirements.subgroup_size > caps.subgroup_size)
+        || (requirements.timestamps && caps.timestamp_valid_bits == 0) {
+        return Error(GfxError(
+            code: ERR_UNSUPPORTED,
+            message: "gfx: compute requirements exceed adapter capabilities",
+        ))
+    }
+    Ok(take caps)
 }
 
 pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
@@ -2008,6 +2129,63 @@ pub fn frame_latch_and_submit(
         Closed => return Error(invalid()),
     }
     Ok(())
+}
+
+/// Submit a compute-only command stream from a headless context. It does not acquire a
+/// drawable or perform a late uniform write, so buffers and pipelines remain valid for
+/// subsequent submissions.
+pub fn compute_submit(
+    mut ctx: Context,
+    cmd_bytes: Bytes,
+) -> Result[ComputeSubmission, GfxError] waits {
+    let frame = match frame_begin(mut ctx)? {
+        Ready(timing) => timing.frame_id,
+        Occluded | Resized => return Error(error_for_code(ERR_TIMEOUT)),
+    }
+    frame_encode(mut ctx, cmd_bytes)?
+    let adapter_name = match ctx.backend {
+        Mac(mut m) => {
+            metal.compute_submit(mut m) ?=> apple_error
+            "Metal"
+        },
+        Vk(mut v) => {
+            vulkan.frame_latch_and_submit(v.os, mut v.gpu, 0, 0, []) ?=> map_failure
+            clone(vulkan.adapter_info(v.gpu).name)
+        },
+        Closed => return Error(invalid()),
+    }
+    Ok(ComputeSubmission(owner_id: ctx.owner_id, frame_id: frame, adapter_name: take adapter_name))
+}
+
+pub fn compute_wait(
+    mut ctx: Context,
+    submission: ComputeSubmission,
+    timeout_ns: u64,
+) -> Result[ComputeWait, GfxError] waits {
+    if submission.owner_id != ctx.owner_id {
+        return Error(invalid())
+    }
+    let result = match ctx.backend {
+        Mac(mut m) => {
+            let done = metal.compute_wait(mut m, timeout_ns) ?=> apple_error
+            if done {
+                Completed
+            } else {
+                TimedOut
+            }
+        },
+        Vk(mut v) => {
+            let done = vulkan.wait_submitted(v.os, mut v.gpu, submission.frame_id, timeout_ns)
+                ?=> map_failure
+            if done {
+                Completed
+            } else {
+                TimedOut
+            }
+        },
+        Closed => return Error(invalid()),
+    }
+    Ok(result)
 }
 
 pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
