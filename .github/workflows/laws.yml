@@ -18,8 +18,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-ba8f7854
-      seed-sha256: aa1277b933d418d4d3a3e29e94cbe07bc89ad52e72c4f48778049714205d484b
+      seed: bootstrap-3da3a31e
+      seed-sha256: 38ce7ee2a841f5fd6c06a56ecbab89a44ad86c6f8722be8b5c1e13662b367252
       allow: '{".":"Foreign"}'
       tests: . --grant Fs --fixture package=.
       required: |

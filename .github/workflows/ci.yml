@@ -67,8 +67,8 @@ jobs:
 
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-ba8f7854
-          sha256: aa1277b933d418d4d3a3e29e94cbe07bc89ad52e72c4f48778049714205d484b
+          seed: bootstrap-3da3a31e
+          sha256: 38ce7ee2a841f5fd6c06a56ecbab89a44ad86c6f8722be8b5c1e13662b367252
 
       - name: Validate every generated module and run the headless laws on software Vulkan
         env:
@@ -259,24 +259,17 @@ jobs:
 
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-ba8f7854
-          sha256: 13baa262f3e148cbd36fe8e7557ecbef960a7db8c16c78ffa3288df53385bf80
+          seed: bootstrap-3da3a31e
+          sha256: 1743c2989ddb2b383bf70d79d6f17dccc65b1fb7aef7f6ea4e8ca0a2ad828de0
 
-      - name: Export the compute kernels and probe the Hirsel Metal service
+      - name: Run Metal compute and export the kernels
         timeout-minutes: 5
         env:
           GFX_COMPUTE_ONLY: '1'
           GFX_ADAPTER: gpu
           GFX_METAL_OUT: shaders/out/compute.metal
         run: |
-          status=0
-          tools/headless.sh hirsel > "$RUNNER_TEMP/compute.log" || status=$?
-          cat "$RUNNER_TEMP/compute.log"
-          if [ "$status" != 0 ]; then
-            test "$status" = 1
-            grep -Fxq 'compute failed: initWithBytes:length:encoding: (-6)' "$RUNNER_TEMP/compute.log"
-            echo '::warning::The seed cannot construct NSString. Testing these exact kernels through the Metal smoke suite.'
-          fi
+          tools/headless.sh hirsel
           test -s shaders/out/compute.metal
 
       - name: Compile the Metal shader library
@@ -409,8 +402,8 @@ jobs:
 
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-ba8f7854
-          sha256: aa1277b933d418d4d3a3e29e94cbe07bc89ad52e72c4f48778049714205d484b
+          seed: bootstrap-3da3a31e
+          sha256: 38ce7ee2a841f5fd6c06a56ecbab89a44ad86c6f8722be8b5c1e13662b367252
 
       - name: Build the law
         run: |

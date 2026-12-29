@@ -8,7 +8,16 @@ fn hid_and_w3c_normalize() {
 
 @test
 fn target_sizes_reject_invalid() {
-    assert(input.target_size(1280, 720, 1) != None)
-    assert(input.target_size(0, 720, 1) == None)
-    assert(input.target_size(1280, 720, 2) == None)
+    for samples in [1u32, 4u32] {
+        let Some(size) = input.target_size(1280, 720, samples) else {
+            fail("valid target refused")
+        }
+        assert(size.width == 1280 && size.height == 720 && size.samples == samples)
+    }
+    let invalid: List[(u32, u32, u32)] = [(0, 720, 1), (1280, 0, 4), (1280, 720, 2)]
+    for (width, height, samples) in invalid {
+        if let Some(_) = input.target_size(width, height, samples) {
+            fail("invalid target accepted")
+        }
+    }
 }
