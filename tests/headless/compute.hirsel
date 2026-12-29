@@ -153,8 +153,11 @@ fn run(
     limits(mut ctx, out, caps)
     let tile = module(out, tile_kernel())
     let math = module(out, math_kernel())
+    let source = "\(tile.metal)\n\(math.metal)"
+    let mut row = "metal "
+    string.push_base64(mut row, string.as_bytes(source))
+    report(out, row)
     if caps.backend_id == gpu.BACKEND_METAL {
-        let source = "\(tile.metal)\n\(math.metal)"
         gpu.load_shader_library(mut ctx, string.as_bytes(source))?
     }
     let rotate = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(tile))?

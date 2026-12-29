@@ -134,6 +134,76 @@ static void test_pipeline_cull_flags(HgfxContext *ctx) {
     printf("[darwin] pipeline cull flags passed\n");
 }
 
+static void copy_words(OracleCmdBuf *cb, uint32_t src, uint32_t dst, uint32_t words) {
+    cmd_u16(cb, HGFX_OP_COPY_BUFFER); cmd_u16(cb, 40);
+    cmd_u32(cb, src); cmd_u32(cb, dst); cmd_u32(cb, 0);
+    cmd_u64(cb, 0); cmd_u64(cb, 0); cmd_u64(cb, 4u * words);
+}
+
+/* The MSL in this library comes from tests/headless/compute.hirsel. */
+static void test_generated_compute(HgfxContext *ctx) {
+    enum { lanes = 64, words = 4096 * lanes };
+    const char *tile = "exchange", *math = "strict_math";
+    HgfxPipeline *exchange = hgfx_create_compute_pipeline(
+        ctx, (const uint8_t *)tile, strlen(tile), NULL, 0, 4);
+    HgfxPipeline *numbers = hgfx_create_compute_pipeline(
+        ctx, (const uint8_t *)math, strlen(math), NULL, 0, 20);
+    assert(exchange && numbers);
+    HgfxBuffer *state = hgfx_create_buffer(ctx, words * 4, HGFX_USAGE_STORAGE | HGFX_USAGE_DEVICE_ONLY);
+    HgfxBuffer *staging = hgfx_create_buffer(ctx, lanes * 4, HGFX_USAGE_HOST_RING);
+    HgfxBuffer *history = hgfx_create_buffer(ctx, words * 4, HGFX_USAGE_READBACK);
+    HgfxBuffer *results = hgfx_create_buffer(ctx, lanes * 12, HGFX_USAGE_STORAGE | HGFX_USAGE_READBACK);
+    assert(state && staging && history && results);
+    uint32_t seed[lanes];
+    for (uint32_t i = 0; i < lanes; ++i) seed[i] = 7 * i + 13;
+    assert(hgfx_upload_u32(ctx, staging, 0, seed, lanes) == HGFX_OK);
+    uint32_t slot = hgfx_buffer_bindless_id(ctx, state);
+    uint32_t args[] = {hgfx_buffer_bindless_id(ctx, results), 0x3f800001u, 0x3f800002u,
+                       0x3fc00000u, 0x3f800000u};
+    OracleCmdBuf cb;
+    cmd_init(&cb, 384);
+    for (unsigned step = 0; step < 3; ++step) {
+        cmd_reset(&cb);
+        assert(hgfx_frame_begin(ctx, NULL, 0) == HGFX_OK);
+        if (step == 0) {
+            copy_words(&cb, hgfx_buffer_bindless_id(ctx, staging), slot, lanes);
+            cmd_fill_zero(&cb, slot, lanes * 4, (words - lanes) * 4);
+            cmd_barrier(&cb, HGFX_BARRIER_TRANSFER_TO_SHADER);
+        }
+        cmd_bind_compute(&cb, hgfx_pipeline_id(exchange));
+        cmd_push_const(&cb, HGFX_STAGE_COMPUTE, 0, &slot, sizeof(slot));
+        cmd_dispatch(&cb, words / lanes, 1, 1);
+        if (step == 2) {
+            cmd_bind_compute(&cb, hgfx_pipeline_id(numbers));
+            cmd_push_const(&cb, HGFX_STAGE_COMPUTE, 0, args, sizeof(args));
+            cmd_dispatch(&cb, 1, 1, 1);
+            copy_words(&cb, slot, hgfx_buffer_bindless_id(ctx, history), words);
+        }
+        assert(hgfx_frame_encode(ctx, cb.buf, cb.len) == HGFX_OK);
+        assert(hgfx_frame_latch_and_submit(ctx, NULL, 0, NULL, 0) == HGFX_OK);
+        assert(hgfx_wait_idle(ctx) == HGFX_OK);
+    }
+    cmd_free(&cb);
+    uint32_t *actual = malloc(words * sizeof(*actual));
+    assert(actual && hgfx_download_u8(ctx, history, 0, (uint8_t *)actual, words * 4) == HGFX_OK);
+    for (uint32_t i = 0; i < words; ++i) {
+        uint32_t initial = i < lanes ? seed[i] : 0;
+        assert(actual[i] == initial + 3 * (i + 80 * (63 - i % lanes) + 360));
+    }
+    free(actual);
+    float values[3 * lanes];
+    assert(hgfx_download_u8(ctx, results, 0, (uint8_t *)values, sizeof(values)) == HGFX_OK);
+    for (unsigned i = 0; i < lanes; ++i) {
+        assert(fabs(values[i] - log(1.5)) < 0x1p-21);
+        assert(fabs(values[i + lanes] - tanh(1.0)) < 1.25e-6);
+        assert(values[i + 2 * lanes] == 1.0f);
+    }
+    hgfx_destroy_buffer(results); hgfx_destroy_buffer(history);
+    hgfx_destroy_buffer(staging); hgfx_destroy_buffer(state);
+    hgfx_destroy_pipeline(numbers); hgfx_destroy_pipeline(exchange);
+    printf("[darwin] generated exchange, Log, Tanh, strict and device-only state x3 passed\n");
+}
+
 /*
  * macOS Metal 3 smoke test:
  *   1. Verifies compile and link against the Metal and Cocoa source objects plus Apple frameworks.
@@ -310,6 +380,7 @@ int main(int argc, char **argv) {
 
         free(gpu_px); free(cpu_px); cmd_free(&cb);
         test_pipeline_cull_flags(ctx);
+        test_generated_compute(ctx);
         hgfx_destroy_texture(tex_c); hgfx_destroy_texture(tex_d);
         hgfx_destroy_buffer(buf_idx); hgfx_destroy_buffer(buf_quad); hgfx_destroy_buffer(buf_blk);
         hgfx_destroy_buffer(buf_cull); hgfx_destroy_buffer(buf_vis); hgfx_destroy_buffer(buf_ind);

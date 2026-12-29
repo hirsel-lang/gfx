@@ -126,8 +126,15 @@ On Linux, set `VK_DRIVER_FILES` to one driver manifest, `GFX_ADAPTER` to `gpu`
 or `software` and `GFX_VALIDATE_SPIRV=1` before running
 `tools/headless.sh hirsel --test-timeout 300 -j 2` with SPIRV-Tools installed.
 Use `GFX_COMPUTE_ONLY=1 tools/headless.sh hirsel` for the standalone GPU-required
-program on Linux or macOS. This runs the same kernels and readback checks
-without the Linux test fixture.
+program without the Linux test fixture. Set `GFX_METAL_OUT=compute.metal` to
+save both kernels as one Metal source file.
+
+On the macOS CI runner the pinned Hirsel seed reports `ERR_UNSUPPORTED` for
+`initWithBytes:length:encoding:` while constructing the shader source string.
+The standalone program reports this failure. CI also compiles its exact MSL
+with `xcrun metal` and requires both dispatches and readback through the
+[Metal smoke suite](tests/c/test_metal_smoke.m). This verifies the generated
+kernels independently of the Hirsel Metal service.
 
 ## Window and input
 

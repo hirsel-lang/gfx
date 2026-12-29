@@ -4,6 +4,11 @@
 set -eu
 hirsel=$1
 shift
+metal_out=${GFX_METAL_OUT:-}
+case "$metal_out" in
+    ""|/*) ;;
+    *) metal_out="$PWD/$metal_out" ;;
+esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
@@ -65,7 +70,12 @@ else
     done < "$root/tests/headless/required.txt"
 fi
 if [ -s "$receipt" ]; then
-    grep -v '^spirv ' "$receipt"
+    grep -Ev '^(spirv|metal) ' "$receipt"
+    if [ -n "$metal_out" ]; then
+        awk '$1 == "metal" {printf "%s", $2}' "$receipt" | openssl base64 -d -A > "$metal_out"
+        grep -q 'kernel void shader_exchange(' "$metal_out"
+        grep -q 'kernel void shader_strict_math(' "$metal_out"
+    fi
     if [ "${GFX_VALIDATE_SPIRV:-0}" = 1 ] && [ "$status" = 0 ]; then
         while read -r kind entry data; do
             if [ "$kind" = spirv ]; then
