@@ -250,7 +250,8 @@ fn draw(mut ctx: gpu.Context, shaders: Dir) -> Result[(), gpu.GfxError] waits {
         gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT,
         0,
         push,
-    )?
+    )
+        ?=> |_| gpu.error_for_code(gpu.ERR_INVALID_ARG)
     gpu.gfx_core_cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
     gpu.gfx_core_cmd.end_render(mut enc)
     gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)

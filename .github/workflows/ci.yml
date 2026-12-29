@@ -410,7 +410,6 @@ jobs:
           mkdir -p law/run
           cp -R gfx/tests/windows law/window
           cp -R gfx law/gfx
-          cp -R gfx/gfx_core law/gfx/gfx_core
           printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "window"])' > law/hirsel.hdata
           cd law
           hirsel lock .
