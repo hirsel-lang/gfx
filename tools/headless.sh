@@ -39,7 +39,10 @@ status=0
 law=local/gfx_headless_law@0/compute/bounded_compute
 if [ "${GFX_COMPUTE_ONLY:-0}" = 1 ]; then
     test "${GFX_ADAPTER:-gpu}" = gpu
-    "$hirsel" build headless --frozen -o compute > "$work/build.log" || { cat "$work/build.log"; exit 1; }
+    # Give the standalone build the same grants explicitly. The Darwin seed cannot
+    # resolve the runner's home directory when reviewing manifest grants.
+    "$hirsel" build headless --frozen -o compute --grant Stdout --grant Clock \
+        --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx > "$work/build.log" || { cat "$work/build.log"; exit 1; }
     receipt="$work/compute.log"
     ./compute > "$receipt" 2>&1 || status=$?
 else
