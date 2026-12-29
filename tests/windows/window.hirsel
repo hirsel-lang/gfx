@@ -98,13 +98,13 @@ fn present(mut ctx: gpu.Context, latch: gpu.Buffer) -> Result[bool, gpu.GfxError
             Resized => continue,
             Ready(_) => {
                 let info = gpu.get_surface_info(mut ctx)?
-                let mut enc = gpu.cmd.new_encoder(128)
-                gpu.cmd.begin_render(
+                let mut enc = gpu.gfx_core_cmd.new_encoder(128)
+                gpu.gfx_core_cmd.begin_render(
                     mut enc,
                     gpu.TEX_ID_SWAPCHAIN,
                     gpu.TEX_ID_NONE,
                     gpu.TEX_ID_NONE,
-                    gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+                    gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
                     1.0,
                     0.0,
                     1.0,
@@ -113,8 +113,8 @@ fn present(mut ctx: gpu.Context, latch: gpu.Buffer) -> Result[bool, gpu.GfxError
                     int.narrow(info.pixel_w),
                     int.narrow(info.pixel_h),
                 )
-                gpu.cmd.end_render(mut enc)
-                gpu.frame_encode(mut ctx, gpu.cmd.finish(take enc))?
+                gpu.gfx_core_cmd.end_render(mut enc)
+                gpu.frame_encode(mut ctx, gpu.gfx_core_cmd.finish(take enc))?
                 gpu.frame_latch_and_submit(mut ctx, latch, 0, [])?
                 return Ok(true)
             },
@@ -210,13 +210,13 @@ fn draw(mut ctx: gpu.Context, shaders: Dir) -> Result[(), gpu.GfxError] waits {
     let Ready(_) = gpu.frame_begin(mut ctx)? else {
         fail("the first frame did not begin")
     }
-    let mut enc = gpu.cmd.new_encoder(512)
-    gpu.cmd.begin_render(
+    let mut enc = gpu.gfx_core_cmd.new_encoder(512)
+    gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
         0.0,
         0.0,
         1.0,
@@ -225,20 +225,20 @@ fn draw(mut ctx: gpu.Context, shaders: Dir) -> Result[(), gpu.GfxError] waits {
         8,
         8,
     )
-    gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
-    gpu.cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.cmd.INDEX_U32)
+    gpu.gfx_core_cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
+    gpu.gfx_core_cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.gfx_core_cmd.INDEX_U32)
     let mut push: Bytes = []
     list.put_word_le(mut push, gpu.buffer_id(vertices))
     list.put_word_le(mut push, gpu.texture_id(white))
     list.put_word_le(mut push, 1u32)
     std.codec.put_f32(mut push, 0.125)
     std.codec.put_f32(mut push, 0.125)
-    gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_VERTEX | gpu.cmd.STAGE_FRAGMENT, 0, push)?
-    gpu.cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
-    gpu.cmd.end_render(mut enc)
-    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
-    gpu.cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
-    gpu.frame_encode(mut ctx, gpu.cmd.finish(take enc))?
+    gpu.gfx_core_cmd.push_const(mut enc, gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT, 0, push)?
+    gpu.gfx_core_cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
+    gpu.gfx_core_cmd.end_render(mut enc)
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
+    gpu.gfx_core_cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
+    gpu.frame_encode(mut ctx, gpu.gfx_core_cmd.finish(take enc))?
     gpu.frame_latch_and_submit(mut ctx, dst, 0, [])?
     let mut pixels = filled(256)
     gpu.download_u8(mut ctx, dst, 0, mut pixels)?

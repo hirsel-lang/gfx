@@ -15,10 +15,10 @@ thread and ship without native archives or a package build script.
 | `metal/` | Metal commands, counters, resources, AppKit windowing, and input |
 | `native.hirsel` | Target-specific System bindings |
 | `mesh.hirsel` | Vertex deduplication and vertex-fetch order on the CPU |
-| `meshlet.hirsel`, `simplify.hirsel`, `hiz.hirsel` | The rest of `gfx.mesh`: meshlets, simplification and occlusion tests |
+| `meshlet.hirsel`, `simplify.hirsel` | The rest of `gfx.mesh`: meshlets and simplification |
 | `frame_alloc.hirsel` | Aligned GPU memory ranges, reused once their last frame completes |
 | `graph.hirsel` | Render-graph planning: pass culling, batches and transient memory |
-| `cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel` | Command stream, pacing, and packed geometry helpers |
+| `gfx_core/cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel` | Canonical command stream, pacing, and packed geometry helpers |
 | `tests.hirsel`, `vulkan/laws.hirsel` | Pure package laws and packet-level checks |
 
 ## Client binding
@@ -100,7 +100,7 @@ Use `check_compute_capabilities` for plan requirements.
    and returns the binding. Check the entire address span of each strided view
    when building the plan. Vulkan [shader memory access rules](https://docs.vulkan.org/spec/latest/chapters/shaders.html#shaders-robust-buffer-access)
    require in-bounds access here. A dynamic index has no zero-fill guarantee.
-3. `cmd.dispatch_checked(mut enc, pipeline, gx, gy, gz, push)` checks group
+3. `gfx.dispatch_checked(mut enc, pipeline, gx, gy, gz, push)` checks group
    counts and the exact push size before writing a bind, push and dispatch.
    Vulkan checks use [physical device limits](https://docs.vulkan.org/spec/latest/chapters/limits.html#limits-maxComputeWorkGroupCount).
    The error names the exceeded limit. Insert `cmd.barrier` at dependencies.
@@ -271,10 +271,9 @@ change in units of the positions.
 `meshlet_bounds` gives each a sphere and a normal cone. `cone_culled` tells
 whether a camera sees only back faces.
 
-`depth_pyramid` keeps the farthest depth of ever larger squares of a depth image.
-`project_box` finds the pixels and the nearest depth of a box, and `occluded`
-whether all those pixels hold something nearer. Pass `GreaterIsNearer` for depth
-drawn with `PSO_REVERSE_Z`. Both answer "draw it" when unsure.
+Hierarchical depth and CPU occlusion are owned by `hirsel.ai/math3d`; this
+package keeps mesh construction and simplification independent of a graphics
+backend.
 
 ## Deterministic UI fixture
 

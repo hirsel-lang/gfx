@@ -1,6 +1,6 @@
 # Binary layouts
 
-Every byte layout shared by Hirsel (`cmd.hirsel`, hirsel.ai/ui_im, hirsel.ai/voxel), C
+Every byte layout shared by Hirsel (`gfx_core/cmd.hirsel`, hirsel.ai/ui_im, hirsel.ai/voxel), C
 (`c/hgfx_cmd.c`, `c/hgfx.h`) and the shaders (`shaders/*.slang`). All multi-byte fields are
 little-endian. Offsets and sizes are in bytes. RGBA8 means one u32 with R in the low byte
 (`unpack_rgba8` in `shaders/common.slang`).

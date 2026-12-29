@@ -51,9 +51,9 @@ fn headless_uploads_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
     let mut big = filled(18 * MIB, 0x20)
     big[18 * MIB - 1] = 0x21
     gpu.upload_u8(mut ctx, whole, 0, big)?
-    let mut enc = gpu.cmd.new_encoder(320)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(320)
     for part in 0u64 .. 5 {
-        gpu.cmd.copy_buffer(
+        gpu.gfx_core_cmd.copy_buffer(
             mut enc,
             gpu.buffer_id(parts),
             gpu.buffer_id(dst),
@@ -62,9 +62,9 @@ fn headless_uploads_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
             4,
         )
     }
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(whole), gpu.buffer_id(dst), 0, 20, 4)
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(whole), gpu.buffer_id(dst), 18 * MIB - 4, 24, 4)
-    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(whole), gpu.buffer_id(dst), 0, 20, 4)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(whole), gpu.buffer_id(dst), 18 * MIB - 4, 24, 4)
+    submit(mut ctx, dst, gpu.gfx_core_cmd.finish(take enc))?
     let mut got = filled(28, 0)
     gpu.download_u8(mut ctx, dst, 0, mut got)?
     let expected: List[
@@ -102,8 +102,8 @@ fn headless_texture_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
     gpu.upload_texture_u8(mut ctx, tex, 0, 0, texels)?
     let dst = gpu.create_buffer(mut ctx, 2112 * row, gpu.USAGE_READBACK)?
     begin(mut ctx)?
-    let mut enc = gpu.cmd.new_encoder(64)
-    gpu.cmd.copy_texture_to_buffer(
+    let mut enc = gpu.gfx_core_cmd.new_encoder(64)
+    gpu.gfx_core_cmd.copy_texture_to_buffer(
         mut enc,
         gpu.texture_id(tex),
         gpu.buffer_id(dst),
@@ -112,7 +112,7 @@ fn headless_texture_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
         2048,
         2112,
     )
-    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    submit(mut ctx, dst, gpu.gfx_core_cmd.finish(take enc))?
     let mut got = filled(2112 * row, 0)
     gpu.download_u8(mut ctx, dst, 0, mut got)?
     assert(got == texels)
@@ -136,9 +136,9 @@ fn headless_many_small_uploads(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] 
     let last: List[u32] = [0xabcd]
     gpu.upload_u32(mut ctx, src, 0, last)?
     begin(mut ctx)?
-    let mut enc = gpu.cmd.new_encoder(40)
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 1200)
-    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    let mut enc = gpu.gfx_core_cmd.new_encoder(40)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 1200)
+    submit(mut ctx, dst, gpu.gfx_core_cmd.finish(take enc))?
     let mut got = filled(1200, 0xff)
     gpu.download_u8(mut ctx, dst, 0, mut got)?
     assert(read_word(got, 0) == 0xabcd)
@@ -247,10 +247,10 @@ type Streams {
     history: gpu.Buffer
 }
 
-fn snapshot(mut enc: gpu.cmd.Encoder, buffers: Streams, base: u64) {
+fn snapshot(mut enc: gpu.gfx_core_cmd.Encoder, buffers: Streams, base: u64) {
     let history = gpu.buffer_id(buffers.history)
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.lights), history, 0, base, CARDS)
-    gpu.cmd.copy_buffer(
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.lights), history, 0, base, CARDS)
+    gpu.gfx_core_cmd.copy_buffer(
         mut enc,
         gpu.buffer_id(buffers.records),
         history,
@@ -258,8 +258,8 @@ fn snapshot(mut enc: gpu.cmd.Encoder, buffers: Streams, base: u64) {
         base + CARDS,
         SLOTS * 64,
     )
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.indices), history, 0, base + IDS, SLOTS * 4)
-    gpu.cmd.copy_buffer(
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(buffers.indices), history, 0, base + IDS, SLOTS * 4)
+    gpu.gfx_core_cmd.copy_buffer(
         mut enc,
         gpu.buffer_id(buffers.contacts),
         history,
@@ -283,7 +283,7 @@ fn stream_frames(
     mut ctx: gpu.Context,
     mut batch: gpu.UploadBatch,
     buffers: Streams,
-    mut enc: gpu.cmd.Encoder,
+    mut enc: gpu.gfx_core_cmd.Encoder,
     mut src: Bytes,
     mut indices: List[u32],
     mut expected: Bytes,
@@ -297,7 +297,7 @@ fn stream_frames(
         } else {
             refused(gpu.prepend_uploads(mut ctx, mut batch, mut enc.buf), gpu.ERR_INVALID_ARG)
         }
-        gpu.cmd.reset(mut enc)
+        gpu.gfx_core_cmd.reset(mut enc)
         snapshot(mut enc, buffers, base)
         gpu.begin_uploads(ctx, mut batch)?
         let count = counts[frame]
@@ -348,10 +348,10 @@ fn stream_frames(
         } else {
             264u64
         }
-        assert(gpu.cmd.byte_len(enc) == 160 + prefix)
+        assert(gpu.gfx_core_cmd.byte_len(enc) == 160 + prefix)
         if prefix != 0 {
             assert((list.word_le(enc.buf, 16) : u64) == ((frame + 1) % 2) * FRAME_BYTES)
-            assert((list.word_le(enc.buf, prefix - 24) : u16) == gpu.cmd.OP_BARRIER)
+            assert((list.word_le(enc.buf, prefix - 24) : u16) == gpu.gfx_core_cmd.OP_BARRIER)
             assert(read_word(enc.buf, prefix - 20) == 0)
         }
         submit(mut ctx, buffers.lights, enc.buf)?
@@ -380,7 +380,7 @@ fn headless_host_ring_batches(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
     let mut src = filled(SLOTS * 64, 0)
     let mut indices: List[u32] = list.with_capacity(SLOTS + 1)
     list.fill(mut indices, SLOTS + 1, 0)
-    let mut enc = gpu.cmd.new_encoder(424)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(424)
     let run = bound bytes 0 {
         stream_frames(mut ctx, mut batch, buffers, mut enc, mut src, mut indices, mut expected)
     }
@@ -537,7 +537,7 @@ fn scatter_frames(
     mut ctx: gpu.Context,
     mut writes: gpu.Scatter,
     ring: List[Streams],
-    mut enc: gpu.cmd.Encoder,
+    mut enc: gpu.gfx_core_cmd.Encoder,
     mut src: Bytes,
     mut ids: List[u32],
 ) -> Result[(), gpu.GfxError] waits {
@@ -594,7 +594,7 @@ fn scatter_frames(
             )?
         }
         gpu.upload_scatter(mut ctx, mut writes, lights, records, contacts, ids)?
-        gpu.cmd.reset(mut enc)
+        gpu.gfx_core_cmd.reset(mut enc)
         snapshot(mut enc, direct, (frame / 2) * FRAME_BYTES)
         snapshot(mut enc, target, (frame / 2) * FRAME_BYTES)
         submit(mut ctx, target.lights, enc.buf)?
@@ -607,20 +607,20 @@ fn reuse_packets(
     camera: gpu.Buffer,
     target: gpu.Texture,
     output: gpu.Buffer,
-    mut enc: gpu.cmd.Encoder,
+    mut enc: gpu.gfx_core_cmd.Encoder,
 ) -> Result[(), gpu.GfxError] waits {
     for frame in 0u64 .. 3 {
         let Ready(t) = gpu.frame_begin(mut ctx)? else {
             fail("missing frame")
         }
-        gpu.cmd.reset(mut enc)
-        gpu.cmd.timestamp(mut enc, 0)
-        gpu.cmd.begin_render(
+        gpu.gfx_core_cmd.reset(mut enc)
+        gpu.gfx_core_cmd.timestamp(mut enc, 0)
+        gpu.gfx_core_cmd.begin_render(
             mut enc,
             gpu.texture_id(target),
             gpu.TEX_ID_NONE,
             gpu.TEX_ID_NONE,
-            gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+            gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
             1.0,
             0.0,
             1.0,
@@ -629,9 +629,9 @@ fn reuse_packets(
             1,
             1,
         )
-        gpu.cmd.end_render(mut enc)
-        gpu.cmd.timestamp(mut enc, 63)
-        gpu.cmd.copy_texture_to_buffer(
+        gpu.gfx_core_cmd.end_render(mut enc)
+        gpu.gfx_core_cmd.timestamp(mut enc, 63)
+        gpu.gfx_core_cmd.copy_texture_to_buffer(
             mut enc,
             gpu.texture_id(target),
             gpu.buffer_id(output),
@@ -640,9 +640,9 @@ fn reuse_packets(
             1,
             1,
         )
-        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(camera), gpu.buffer_id(output), 0, 4, 4)
+        gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(camera), gpu.buffer_id(output), 0, 4, 4)
         let valid = list.len(enc.buf)
-        gpu.cmd.timestamp(mut enc, 63)
+        gpu.gfx_core_cmd.timestamp(mut enc, 63)
         refused(gpu.frame_encode(mut ctx, enc.buf), gpu.ERR_INVALID_ARG)
         list.truncate(mut enc.buf, valid)
         gpu.frame_encode(mut ctx, enc.buf)?
@@ -674,7 +674,7 @@ fn slot_submissions(
     mut ctx: gpu.Context,
     ring: List[SlotUploads],
     history: gpu.Buffer,
-    mut enc: gpu.cmd.Encoder,
+    mut enc: gpu.gfx_core_cmd.Encoder,
     mut batch: gpu.Scatter,
 ) -> Result[(), gpu.GfxError] waits {
     for frame in 0u64 .. 8 {
@@ -698,13 +698,13 @@ fn slot_submissions(
         gpu.upload_f32(mut ctx, active.camera, 4, inline.as_list([-1.0f32]))?
         let dst = gpu.buffer_id(history)
         let base = 16 * frame
-        gpu.cmd.reset(mut enc)
-        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(other.camera), dst, 4, base, 4)
+        gpu.gfx_core_cmd.reset(mut enc)
+        gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(other.camera), dst, 4, base, 4)
         refused(gpu.frame_encode(mut ctx, enc.buf), gpu.ERR_INVALID_ARG)
-        gpu.cmd.reset(mut enc)
-        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(active.camera), dst, 4, base, 4)
-        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(active.glass), dst, 0, base + 4, 4)
-        gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(active.records), dst, 0, base + 8, 8)
+        gpu.gfx_core_cmd.reset(mut enc)
+        gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(active.camera), dst, 4, base, 4)
+        gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(active.glass), dst, 0, base + 4, 4)
+        gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(active.records), dst, 0, base + 8, 8)
         gpu.frame_encode(mut ctx, enc.buf)?
         refused(
             gpu.frame_latch_and_submit(mut ctx, other.camera, 4, inline.as_list(late)),
@@ -731,7 +731,7 @@ fn headless_alternating_slot_late_camera_latch(
         list.push(mut ring, take uploads)
     }
     let history = gpu.create_buffer(mut ctx, 128, gpu.USAGE_READBACK)?
-    let mut enc = gpu.cmd.new_encoder(120)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(120)
     let mut batch = gpu.new_scatter(ctx, 2)?
     let result = bound bytes 0 {
         slot_submissions(mut ctx, ring, history, mut enc, mut batch)
@@ -767,7 +767,7 @@ fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
         }
     }
     let mut writes = gpu.new_scatter(ctx, 6)?
-    let mut enc = gpu.cmd.new_encoder(320)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(320)
     let mut src = filled(FRAME_BYTES, 0)
     let mut ids: List[u32] = list.with_capacity(SLOTS + 1)
     list.fill(mut ids, SLOTS + 1, 0)
@@ -851,13 +851,13 @@ fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), g
     gpu.upload_u32(mut ctx, src, 0, words)?
     gpu.upload_texture_u8(mut ctx, tex, 0, 0, filled(16, 0xee))?
     begin(mut ctx)?
-    let mut enc = gpu.cmd.new_encoder(128)
-    gpu.cmd.begin_render(
+    let mut enc = gpu.gfx_core_cmd.new_encoder(128)
+    gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
         1.0,
         0.0,
         1.0,
@@ -866,20 +866,20 @@ fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), g
         8,
         8,
     )
-    gpu.cmd.end_render(mut enc)
-    let mut malformed = gpu.cmd.finish(take enc)
+    gpu.gfx_core_cmd.end_render(mut enc)
+    let mut malformed = gpu.gfx_core_cmd.finish(take enc)
     list.fill(mut malformed, 8, 0xff)
     match gpu.frame_encode(mut ctx, malformed) {
         Error(err) => assert(err.code == gpu.ERR_INVALID_CMD),
         Ok(()) => fail("a malformed command stream was accepted"),
     }
-    let mut enc = gpu.cmd.new_encoder(128)
-    gpu.cmd.begin_render(
+    let mut enc = gpu.gfx_core_cmd.new_encoder(128)
+    gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
         1.0,
         0.0,
         1.0,
@@ -888,9 +888,9 @@ fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), g
         8,
         8,
     )
-    gpu.cmd.end_render(mut enc)
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 8)
-    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    gpu.gfx_core_cmd.end_render(mut enc)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 8)
+    submit(mut ctx, dst, gpu.gfx_core_cmd.finish(take enc))?
     let mut got = filled(8, 0)
     gpu.download_u8(mut ctx, dst, 0, mut got)?
     assert(read_word(got, 0) == 0x11223344 && read_word(got, 4) == 0x55667788)
@@ -921,13 +921,13 @@ fn submit_with_dropped_resources(
     let words: List[u32] = [value]
     gpu.upload_u32(mut ctx, src, 0, words)?
     begin(mut ctx)?
-    let mut enc = gpu.cmd.new_encoder(256)
-    gpu.cmd.begin_render(
+    let mut enc = gpu.gfx_core_cmd.new_encoder(256)
+    gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
         1.0,
         0.0,
         1.0,
@@ -936,9 +936,9 @@ fn submit_with_dropped_resources(
         64,
         64,
     )
-    gpu.cmd.end_render(mut enc)
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, at, 4)
-    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    gpu.gfx_core_cmd.end_render(mut enc)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, at, 4)
+    submit(mut ctx, dst, gpu.gfx_core_cmd.finish(take enc))?
     gpu.upload_u32(mut ctx, unused, 0, words)
 }
 
@@ -992,9 +992,9 @@ fn encode_copy_of_dropped_buffer(
     let src = gpu.create_buffer(mut ctx, 4, gpu.USAGE_HOST_RING | gpu.USAGE_STORAGE)?
     let words: List[u32] = [value]
     gpu.upload_u32(mut ctx, src, 0, words)?
-    let mut enc = gpu.cmd.new_encoder(40)
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 4)
-    gpu.frame_encode(mut ctx, gpu.cmd.finish(take enc))
+    let mut enc = gpu.gfx_core_cmd.new_encoder(40)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 4)
+    gpu.frame_encode(mut ctx, gpu.gfx_core_cmd.finish(take enc))
 }
 
 fn put_quad(mut out: Bytes, x0: f32, y0: f32, x1: f32, y1: f32, color: u32) {
@@ -1123,17 +1123,17 @@ fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.
             sample_count: 1,
         ),
     )?
-    let mut enc = gpu.cmd.new_encoder(1024)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(1024)
     let none = gpu.TEX_ID_NONE
-    let clear = gpu.cmd.pack_render_flags(
-        gpu.cmd.LOAD_CLEAR,
-        gpu.cmd.STORE_STORE,
-        gpu.cmd.LOAD_CLEAR,
+    let clear = gpu.gfx_core_cmd.pack_render_flags(
+        gpu.gfx_core_cmd.LOAD_CLEAR,
+        gpu.gfx_core_cmd.STORE_STORE,
+        gpu.gfx_core_cmd.LOAD_CLEAR,
         0,
         1,
     )
-    gpu.cmd.timestamp(mut enc, 0)
-    gpu.cmd.begin_render(
+    gpu.gfx_core_cmd.timestamp(mut enc, 0)
+    gpu.gfx_core_cmd.begin_render(
         mut enc,
         none,
         none,
@@ -1147,15 +1147,15 @@ fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.
         8,
         8,
     )
-    gpu.cmd.end_render(mut enc)
+    gpu.gfx_core_cmd.end_render(mut enc)
     let mut push: Bytes = list.with_capacity(20)
     list.put_word_le(mut push, gpu.buffer_id(vertices))
     list.put_word_le(mut push, gpu.texture_id(white))
     list.put_word_le(mut push, 1u32)
     std.codec.put_f32(mut push, 0.125)
     std.codec.put_f32(mut push, 0.125)
-    gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_VERTEX | gpu.cmd.STAGE_FRAGMENT, 0, push)?
-    gpu.cmd.begin_render(
+    gpu.gfx_core_cmd.push_const(mut enc, gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT, 0, push)?
+    gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(target),
         none,
@@ -1169,18 +1169,18 @@ fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.
         8,
         8,
     )
-    gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
-    gpu.cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.cmd.INDEX_U32)
-    gpu.cmd.set_dynamic_state(mut enc, 7, 0.0, 0.0, 8.0, 8.0, 0, 0, 8, 8, 0, 0.0)
+    gpu.gfx_core_cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
+    gpu.gfx_core_cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.gfx_core_cmd.INDEX_U32)
+    gpu.gfx_core_cmd.set_dynamic_state(mut enc, 7, 0.0, 0.0, 8.0, 8.0, 0, 0, 8, 8, 0, 0.0)
     for _ in 0u64 .. 12 {
-        gpu.cmd.draw_indexed(mut enc, 0, 1, 0, 0, 0)
+        gpu.gfx_core_cmd.draw_indexed(mut enc, 0, 1, 0, 0, 0)
     }
     let count_at = list.len(enc.buf) + 4
-    gpu.cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
-    gpu.cmd.end_render(mut enc)
-    gpu.cmd.timestamp(mut enc, 1)
-    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
-    gpu.cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
+    gpu.gfx_core_cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
+    gpu.gfx_core_cmd.end_render(mut enc)
+    gpu.gfx_core_cmd.timestamp(mut enc, 1)
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
+    gpu.gfx_core_cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
     let mut pixels = filled(256, 0)
     let visible: List[u32] = [0, 1, 2, 0, 2, 3]
     let hidden: List[u32] = [0, 0, 0, 0, 0, 0]
@@ -1294,13 +1294,13 @@ fn headless_draws_the_expected_image(
     gpu.upload_u32(mut ctx, indices, 0, index_words)?
     let dst = gpu.create_buffer(mut ctx, 256, gpu.USAGE_READBACK)?
     begin(mut ctx)?
-    let mut enc = gpu.cmd.new_encoder(512)
-    gpu.cmd.begin_render(
+    let mut enc = gpu.gfx_core_cmd.new_encoder(512)
+    gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
         0.0,
         0.0,
         0.0,
@@ -1309,13 +1309,13 @@ fn headless_draws_the_expected_image(
         8,
         8,
     )
-    gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
-    gpu.cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.cmd.INDEX_U32)
+    gpu.gfx_core_cmd.bind_graphics(mut enc, gpu.pipeline_id(pipeline))
+    gpu.gfx_core_cmd.bind_index(mut enc, gpu.buffer_id(indices), 0, gpu.gfx_core_cmd.INDEX_U32)
     let textures: List[u32] = [gpu.texture_id(white), gpu.texture_id(texels), gpu.texture_id(white)]
     let mut base = 0i32
     for quad in 0u64 .. 3 {
         if quad == 2 {
-            gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(culled))
+            gpu.gfx_core_cmd.bind_graphics(mut enc, gpu.pipeline_id(culled))
         }
         let mut push: Bytes = list.with_capacity(20)
         list.put_word_le(mut push, gpu.buffer_id(vertices))
@@ -1323,14 +1323,14 @@ fn headless_draws_the_expected_image(
         list.put_word_le(mut push, 1u32)
         std.codec.put_f32(mut push, 0.125)
         std.codec.put_f32(mut push, 0.125)
-        gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_VERTEX | gpu.cmd.STAGE_FRAGMENT, 0, push)?
-        gpu.cmd.draw_indexed(mut enc, 6, 1, 0, base, 0)
+        gpu.gfx_core_cmd.push_const(mut enc, gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT, 0, push)?
+        gpu.gfx_core_cmd.draw_indexed(mut enc, 6, 1, 0, base, 0)
         base += 4
     }
-    gpu.cmd.end_render(mut enc)
-    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
-    gpu.cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
-    submit(mut ctx, dst, gpu.cmd.finish(take enc))?
+    gpu.gfx_core_cmd.end_render(mut enc)
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
+    gpu.gfx_core_cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(target), gpu.buffer_id(dst), 0, 0, 8, 8)
+    submit(mut ctx, dst, gpu.gfx_core_cmd.finish(take enc))?
     let mut pixels = filled(256, 0)
     gpu.download_u8(mut ctx, dst, 0, mut pixels)?
     for y in 0u64 .. 8 {
@@ -1429,7 +1429,7 @@ fn headless_compute_dispatch(
         Ok(p) => p,
         Error(_) => fail("compute pipeline"),
     }
-    let mut enc = gpu.cmd.new_encoder(128)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(128)
     let mut push: Bytes = list.with_capacity(32)
     list.put_word_le(mut push, gpu.buffer_id(blocks))
     list.put_word_le(mut push, gpu.buffer_id(cull))
@@ -1439,8 +1439,8 @@ fn headless_compute_dispatch(
     list.put_word_le(mut push, 0u32)
     list.put_word_le(mut push, 0u32)
     list.put_word_le(mut push, 0u32)
-    gpu.cmd.dispatch_checked(mut enc, pipeline, 1, 1, 1, push)?
-    let submission = match gpu.compute_submit(mut ctx, gpu.cmd.finish(take enc)) {
+    gpu.dispatch_checked(mut enc, pipeline, 1, 1, 1, push)?
+    let submission = match gpu.compute_submit(mut ctx, gpu.gfx_core_cmd.finish(take enc)) {
         Ok(s) => s,
         Error(_) => fail("compute submit"),
     }

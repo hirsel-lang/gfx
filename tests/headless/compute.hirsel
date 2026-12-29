@@ -191,9 +191,9 @@ fn run(
     let mut quad_push: Bytes = []
     list.put_word_le(mut quad_push, gpu.storage_words(ctx, quad_in, 0, 256)?)
     list.put_word_le(mut quad_push, gpu.storage_words(ctx, quad_out, 0, 256)?)
-    let mut qbatch = gpu.cmd.new_encoder(256)
-    gpu.cmd.dispatch_checked(mut qbatch, quad_pipe, 1, 1, 1, quad_push)?
-    let qticket = gpu.compute_submit(mut ctx, gpu.cmd.finish(take qbatch))?
+    let mut qbatch = gpu.gfx_core_cmd.new_encoder(256)
+    gpu.dispatch_checked(mut qbatch, quad_pipe, 1, 1, 1, quad_push)?
+    let qticket = gpu.compute_submit(mut ctx, gpu.gfx_core_cmd.finish(take qbatch))?
     if let TimedOut = gpu.compute_wait(
         mut ctx,
         qticket,
@@ -238,10 +238,10 @@ fn run(
     for value in [dest, 0x3f800001u32, 0x3f800002u32, 0x3fc00000u32, 0x3f800000u32] {
         list.put_word_le(mut math_push, value)
     }
-    let mut enc = gpu.cmd.new_encoder(256)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(256)
     let Error(
         large,
-    ) = gpu.cmd.dispatch_checked(
+    ) = gpu.dispatch_checked(
         mut enc,
         rotate,
         1,
@@ -252,23 +252,23 @@ fn run(
         fail("accepted too many workgroups")
     }
     assert(large.message == "gfx: compute exceeds maxComputeWorkGroupCount[1]")
-    assert(gpu.cmd.byte_len(enc) == 0)
+    assert(gpu.gfx_core_cmd.byte_len(enc) == 0)
     let mut timed_out = false
     for step in 0u32 .. 3 {
-        let mut batch = gpu.cmd.new_encoder(384)
+        let mut batch = gpu.gfx_core_cmd.new_encoder(384)
         if step == 0 {
-            gpu.cmd.copy_buffer(mut batch, gpu.buffer_id(staging), slot, 0, 0, 256)
-            gpu.cmd.fill_zero(mut batch, slot, 256, 4 * words - 256)
+            gpu.gfx_core_cmd.copy_buffer(mut batch, gpu.buffer_id(staging), slot, 0, 0, 256)
+            gpu.gfx_core_cmd.fill_zero(mut batch, slot, 256, 4 * words - 256)
         }
-        gpu.cmd.barrier(mut batch, gpu.cmd.BARRIER_ALL, 0, 0, 0, 0)
-        gpu.cmd.dispatch_checked(mut batch, rotate, GROUPS, 1, 1, push)?
+        gpu.gfx_core_cmd.barrier(mut batch, gpu.gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
+        gpu.dispatch_checked(mut batch, rotate, GROUPS, 1, 1, push)?
         if step == 2 {
-            gpu.cmd.dispatch_checked(mut batch, numbers, 1, 1, 1, math_push)?
-            gpu.cmd.barrier(mut batch, gpu.cmd.BARRIER_ALL, 0, 0, 0, 0)
-            gpu.cmd.copy_buffer(mut batch, slot, dest, 0, 768, 256)
-            gpu.cmd.copy_buffer(mut batch, slot, dest, 4 * words - 256, 1024, 256)
+            gpu.dispatch_checked(mut batch, numbers, 1, 1, 1, math_push)?
+            gpu.gfx_core_cmd.barrier(mut batch, gpu.gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
+            gpu.gfx_core_cmd.copy_buffer(mut batch, slot, dest, 0, 768, 256)
+            gpu.gfx_core_cmd.copy_buffer(mut batch, slot, dest, 4 * words - 256, 1024, 256)
         }
-        let ticket = gpu.compute_submit(mut ctx, gpu.cmd.finish(take batch))?
+        let ticket = gpu.compute_submit(mut ctx, gpu.gfx_core_cmd.finish(take batch))?
         if let TimedOut = gpu.compute_wait(
             mut ctx,
             ticket,

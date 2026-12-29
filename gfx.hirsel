@@ -1425,6 +1425,28 @@ pub fn pipeline_id(pipeline: Pipeline) -> u32 {
     pipeline.id
 }
 
+/// Validate and encode a complete compute dispatch. Command bytes remain owned by gfx_core.
+pub fn dispatch_checked(
+    mut enc: gfx_core_cmd.Encoder,
+    pipeline: Pipeline,
+    gx: u32,
+    gy: u32,
+    gz: u32,
+    push: Bytes,
+) -> Result[(), GfxError] {
+    check_dispatch(pipeline, [gx, gy, gz], list.len(push))?
+    gfx_core_cmd.bind_compute(mut enc, pipeline_id(pipeline))
+    if !list.is_empty(push) {
+        gfx_core_cmd.push_const(mut enc, gfx_core_cmd.STAGE_COMPUTE, 0, push) ?=> command_error
+    }
+    gfx_core_cmd.dispatch(mut enc, gx, gy, gz)
+    Ok(())
+}
+
+fn command_error(take _: gfx_core_cmd.CmdError) -> GfxError {
+    invalid()
+}
+
 pub fn save_pso_cache(_ctx: Context, _out: Bytes) -> Result[u64, GfxError] waits {
     Error(unsupported())
 }
@@ -1854,7 +1876,7 @@ pub opaque type UploadBatch {
     slot_bytes: u64,
     copy_bytes: u64,
     payload: Bytes,
-    prefix: cmd.Encoder,
+    prefix: gfx_core_cmd.Encoder,
     state: UploadState
 }
 
@@ -1866,16 +1888,16 @@ pub fn create_upload_batch(
     if max_bytes == 0
         || max_bytes > int.U64_MAX / 2
         || max_writes == 0
-        || max_writes > (int.U64_MAX - cmd.BARRIER_BYTES) / cmd.COPY_BUFFER_BYTES {
+        || max_writes > (int.U64_MAX - gfx_core_cmd.BARRIER_BYTES) / gfx_core_cmd.COPY_BUFFER_BYTES {
         return Error(invalid())
     }
-    let copy_bytes = max_writes * cmd.COPY_BUFFER_BYTES
+    let copy_bytes = max_writes * gfx_core_cmd.COPY_BUFFER_BYTES
     let mut payload: Bytes = list.new()
     let mut packets: Bytes = list.new()
     if let Error(_) = list.try_reserve(mut payload, max_bytes) {
         return Error(error_for_code(ERR_OOM))
     }
-    if let Error(_) = list.try_reserve(mut packets, copy_bytes + cmd.BARRIER_BYTES) {
+    if let Error(_) = list.try_reserve(mut packets, copy_bytes + gfx_core_cmd.BARRIER_BYTES) {
         return Error(error_for_code(ERR_OOM))
     }
     let staging = create_buffer(mut ctx, max_bytes * 2, USAGE_HOST_RING)?
@@ -1885,7 +1907,7 @@ pub fn create_upload_batch(
         slot_bytes: max_bytes,
         copy_bytes,
         payload: take payload,
-        prefix: cmd.Encoder(buf: take packets),
+        prefix: gfx_core_cmd.Encoder(buf: take packets),
         state: Closed,
     ))
 }
@@ -1903,7 +1925,7 @@ pub fn begin_uploads(ctx: Context, mut batch: UploadBatch) -> Result[(), GfxErro
         }
     }
     list.clear(mut batch.payload)
-    cmd.reset(mut batch.prefix)
+    gfx_core_cmd.reset(mut batch.prefix)
     batch.state = Packing(frame)
     Ok(())
 }
@@ -1934,7 +1956,7 @@ fn prepare_write(
     }
     let used = list.len(batch.payload)
     let size = count * width
-    if size > batch.slot_bytes - used || cmd.byte_len(batch.prefix) == batch.copy_bytes {
+    if size > batch.slot_bytes - used || gfx_core_cmd.byte_len(batch.prefix) == batch.copy_bytes {
         batch.state = Closed
         return Error(error_for_code(ERR_OOM))
     }
@@ -1942,7 +1964,7 @@ fn prepare_write(
         return Error(invalid())
     }
     let src_off = slot_offset(batch, frame) + used
-    cmd.copy_buffer(mut batch.prefix, batch.staging.id, dst.id, src_off, dst_off, size)
+    gfx_core_cmd.copy_buffer(mut batch.prefix, batch.staging.id, dst.id, src_off, dst_off, size)
     Ok(())
 }
 
@@ -1985,14 +2007,14 @@ pub fn prepend_uploads(
         batch.state = Closed
         return Ok(())
     }
-    let size = cmd.byte_len(batch.prefix) + cmd.BARRIER_BYTES
+    let size = gfx_core_cmd.byte_len(batch.prefix) + gfx_core_cmd.BARRIER_BYTES
     let tail = list.len(commands)
     if tail > list.capacity(commands) || size > list.capacity(commands) - tail {
         return Error(error_for_code(ERR_OOM))
     }
     let off = slot_offset(batch, frame)
     upload_u8(mut ctx, batch.staging, off, batch.payload)?
-    cmd.barrier(mut batch.prefix, cmd.BARRIER_ALL, 0, 0, 0, 0)
+    gfx_core_cmd.barrier(mut batch.prefix, gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
     list.fill(mut commands, size, 0)
     list.copy_within(mut commands, 0, size, tail)
     list.copy_from_slice(mut commands, 0, batch.prefix.buf)

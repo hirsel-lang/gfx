@@ -88,7 +88,7 @@ pub const INDEX_U16: u32 = 0
 
 pub const INDEX_U32: u32 = 1
 
-pub type CmdError: key + cross = InvalidArg()
+pub type CmdError: key + cross = InvalidArg() | InvalidCmd()
 
 pub type Encoder {
     buf: Bytes
@@ -304,6 +304,7 @@ pub fn dispatch(mut enc: Encoder, gx: u32, gy: u32, gz: u32) {
     list.put_word_le(mut enc.buf, gy)
     list.put_word_le(mut enc.buf, gz)
 }
+
 
 pub fn dispatch_indirect(mut enc: Encoder, buf_id: u32, offset: u64) {
     list.put_word_le(mut enc.buf, OP_DISPATCH_INDIRECT)
@@ -614,4 +615,290 @@ pub fn draw_mesh_instances(
     std.codec.put_f32(mut enc.buf, ambient)
     bind_index(mut enc, index_buf_id, index_offset, index_type)
     draw_indexed(mut enc, index_count, instance_count, 0, 0, first_instance)
+}
+
+pub fn decode_all(stream: Bytes) -> Result[List[Packet], CmdError] {
+    let total = list.len(stream)
+    let mut off: u64 = 0
+    let mut out: List[Packet] = list.new()
+    while off < total {
+        if total - off < 8 {
+            return Error(InvalidCmd())
+        }
+        let op: u16 = list.word_le(stream, off)
+        let size: u16 = list.word_le(stream, off + 2)
+        let sz: u64 = int.widen(size)
+        if sz < 8 || (sz & 7) != 0 || sz > total - off {
+            return Error(InvalidCmd())
+        }
+        if op == OP_BARRIER {
+            if sz != 24 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                Barrier(
+                    flags: list.word_le(stream, off + 4),
+                    src_stage: list.word_le(stream, off + 8),
+                    dst_stage: list.word_le(stream, off + 12),
+                    src_access: list.word_le(stream, off + 16),
+                    dst_access: list.word_le(stream, off + 20),
+                ),
+            )
+        } else if op == OP_COPY_BUFFER {
+            if sz != 40 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                CopyBuffer(
+                    src_buf: list.word_le(stream, off + 4),
+                    dst_buf: list.word_le(stream, off + 8),
+                    src_off: list.word_le(stream, off + 16),
+                    dst_off: list.word_le(stream, off + 24),
+                    size: list.word_le(stream, off + 32),
+                ),
+            )
+        } else if op == OP_FILL_ZERO {
+            if sz != 24 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                FillZero(
+                    dst_buf: list.word_le(stream, off + 4),
+                    dst_off: list.word_le(stream, off + 8),
+                    size: list.word_le(stream, off + 16),
+                ),
+            )
+        } else if op == OP_BIND_COMPUTE {
+            if sz != 8 {
+                return Error(InvalidCmd())
+            }
+            list.push(mut out, BindCompute(pso_id: list.word_le(stream, off + 4)))
+        } else if op == OP_PUSH_CONST {
+            let stage_mask: u16 = list.word_le(stream, off + 4)
+            let p_off = stream[off + 6]
+            let p_len: u64 = int.widen(stream[off + 7])
+            let p_off_u64: u64 = int.widen(p_off)
+            if p_len > 128 || p_off_u64 + p_len > 128 || sz != push_size(p_len) {
+                return Error(InvalidCmd())
+            }
+            let mut payload: Bytes = list.with_capacity(p_len)
+            list.append(mut payload, list.slice(stream, off + 8, off + 8 + p_len))
+            list.push(mut out, PushConst(stage_mask: stage_mask, offset: p_off, data: take payload))
+        } else if op == OP_DISPATCH {
+            if sz != 16 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                Dispatch(
+                    gx: list.word_le(stream, off + 4),
+                    gy: list.word_le(stream, off + 8),
+                    gz: list.word_le(stream, off + 12),
+                ),
+            )
+        } else if op == OP_DISPATCH_INDIRECT {
+            if sz != 16 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                DispatchIndirect(
+                    buf_id: list.word_le(stream, off + 4),
+                    offset: list.word_le(stream, off + 8),
+                ),
+            )
+        } else if op == OP_BEGIN_RENDER {
+            if sz != 48 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                BeginRender(
+                    color_tex: list.word_le(stream, off + 4),
+                    resolve_tex: list.word_le(stream, off + 8),
+                    depth_tex: list.word_le(stream, off + 12),
+                    load_store_flags: list.word_le(stream, off + 16),
+                    clear_r: get_f32(stream, off + 20),
+                    clear_g: get_f32(stream, off + 24),
+                    clear_b: get_f32(stream, off + 28),
+                    clear_a: get_f32(stream, off + 32),
+                    clear_depth: get_f32(stream, off + 36),
+                    render_w: list.word_le(stream, off + 40),
+                    render_h: list.word_le(stream, off + 42),
+                ),
+            )
+        } else if op == OP_SET_DYNAMIC_STATE {
+            if sz != 48 && sz != 56 {
+                return Error(InvalidCmd())
+            }
+            let state_mask: u32 = list.word_le(stream, off + 4)
+            let vp_x = get_f32(stream, off + 8)
+            let vp_y = get_f32(stream, off + 12)
+            let vp_w = get_f32(stream, off + 16)
+            let vp_h = get_f32(stream, off + 20)
+            let sc_x: i32 = list.word_le(stream, off + 24)
+            let sc_y: i32 = list.word_le(stream, off + 28)
+            let sc_w: u32 = list.word_le(stream, off + 32)
+            let sc_h: u32 = list.word_le(stream, off + 36)
+            let cull_front_flags: u32 = list.word_le(stream, off + 40)
+            let depth_bias_const = get_f32(stream, off + 44)
+            if sz == 48 {
+                list.push(
+                    mut out,
+                    SetDynamicState(
+                        state_mask: state_mask,
+                        vp_x: vp_x,
+                        vp_y: vp_y,
+                        vp_w: vp_w,
+                        vp_h: vp_h,
+                        sc_x: sc_x,
+                        sc_y: sc_y,
+                        sc_w: sc_w,
+                        sc_h: sc_h,
+                        cull_front_flags: cull_front_flags,
+                        depth_bias_const: depth_bias_const,
+                    ),
+                )
+            } else {
+                let min_depth = get_f32(stream, off + 48)
+                let max_depth = get_f32(stream, off + 52)
+                if !valid_viewport_depth_range(state_mask, min_depth, max_depth) {
+                    return Error(InvalidCmd())
+                }
+                list.push(
+                    mut out,
+                    SetDynamicStateWithDepthRange(
+                        state_mask: state_mask,
+                        vp_x: vp_x,
+                        vp_y: vp_y,
+                        vp_w: vp_w,
+                        vp_h: vp_h,
+                        sc_x: sc_x,
+                        sc_y: sc_y,
+                        sc_w: sc_w,
+                        sc_h: sc_h,
+                        cull_front_flags: cull_front_flags,
+                        depth_bias_const: depth_bias_const,
+                        min_depth: min_depth,
+                        max_depth: max_depth,
+                    ),
+                )
+            }
+        } else if op == OP_BIND_GRAPHICS {
+            if sz != 8 {
+                return Error(InvalidCmd())
+            }
+            list.push(mut out, BindGraphics(pso_id: list.word_le(stream, off + 4)))
+        } else if op == OP_BIND_INDEX {
+            if sz != 24 {
+                return Error(InvalidCmd())
+            }
+            let index_type: u32 = list.word_le(stream, off + 16)
+            if index_type > INDEX_U32 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                BindIndex(
+                    buf_id: list.word_le(stream, off + 4),
+                    offset: list.word_le(stream, off + 8),
+                    index_type: index_type,
+                ),
+            )
+        } else if op == OP_DRAW_INDEXED {
+            if sz != 24 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                DrawIndexed(
+                    index_count: list.word_le(stream, off + 4),
+                    instance_count: list.word_le(stream, off + 8),
+                    first_index: list.word_le(stream, off + 12),
+                    vertex_offset: list.word_le(stream, off + 16),
+                    first_instance: list.word_le(stream, off + 20),
+                ),
+            )
+        } else if op == OP_DRAW_INDEXED_INDIRECT {
+            if sz != 24 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                DrawIndexedIndirect(
+                    buf_id: list.word_le(stream, off + 4),
+                    offset: list.word_le(stream, off + 8),
+                    draw_count: list.word_le(stream, off + 16),
+                    stride: list.word_le(stream, off + 20),
+                ),
+            )
+        } else if op == OP_DRAW_INDEXED_INDIRECT_COUNT {
+            if sz != 40 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                DrawIndexedIndirectCount(
+                    draw_buf: list.word_le(stream, off + 4),
+                    draw_off: list.word_le(stream, off + 8),
+                    count_buf: list.word_le(stream, off + 16),
+                    max_draws: list.word_le(stream, off + 20),
+                    count_off: list.word_le(stream, off + 24),
+                    stride: list.word_le(stream, off + 32),
+                ),
+            )
+        } else if op == OP_END_RENDER {
+            if sz != 8 {
+                return Error(InvalidCmd())
+            }
+            list.push(mut out, EndRender)
+        } else if op == OP_TIMESTAMP {
+            if sz != 8 {
+                return Error(InvalidCmd())
+            }
+            list.push(mut out, Timestamp(query_slot: list.word_le(stream, off + 4)))
+        } else if op == OP_COPY_TEXTURE_TO_BUFFER {
+            if sz != 32 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                CopyTextureToBuffer(
+                    src_tex: list.word_le(stream, off + 4),
+                    dst_buf: list.word_le(stream, off + 8),
+                    mip_layer: list.word_le(stream, off + 12),
+                    dst_off: list.word_le(stream, off + 16),
+                    width: list.word_le(stream, off + 24),
+                    height: list.word_le(stream, off + 28),
+                ),
+            )
+        } else if op == OP_DRAW_SDF_DECALS {
+            if sz != 48 {
+                return Error(InvalidCmd())
+            }
+            list.push(
+                mut out,
+                DrawSdfDecals(
+                    pso_id: list.word_le(stream, off + 4),
+                    decal_buf_id: list.word_le(stream, off + 8),
+                    atlas_tex_id: list.word_le(stream, off + 12),
+                    camera_ubo_id: list.word_le(stream, off + 16),
+                    camera_ubo_off: list.word_le(stream, off + 20),
+                    index_buf_id: list.word_le(stream, off + 24),
+                    first_decal: list.word_le(stream, off + 28),
+                    decal_count: list.word_le(stream, off + 32),
+                    depth_bias_const: get_f32(stream, off + 36),
+                    depth_bias_slope: get_f32(stream, off + 40),
+                    sampler_id: list.word_le(stream, off + 44),
+                ),
+            )
+        } else {
+            return Error(InvalidCmd())
+        }
+        off += sz
+    }
+    Ok(take out)
 }

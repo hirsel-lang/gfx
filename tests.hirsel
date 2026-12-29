@@ -1,4 +1,18 @@
 // Laws for hirsel.ai/gfx: SDF decal packing, malformed command streams, empty-queue
+fn invalid_cmd(e: gfx_core_cmd.CmdError) -> bool {
+    match e {
+        gfx_core_cmd.InvalidCmd() => true,
+        gfx_core_cmd.InvalidArg() => false,
+    }
+}
+
+fn invalid_arg(e: gfx_core_cmd.CmdError) -> bool {
+    match e {
+        gfx_core_cmd.InvalidArg() => true,
+        gfx_core_cmd.InvalidCmd() => false,
+    }
+}
+
 // pacer, and Quad8 bit-packing and AO flip.
 @test
 fn law_sdf_decal_80_byte_pack() -> Result[(), gfx.GfxError] {
@@ -62,13 +76,13 @@ fn law_decal_offsets_cover_exact_end_and_wrap() -> Result[(), gfx.GfxError] {
 }
 
 @test
-fn law_command_stream_rejects_malformed() -> Result[(), gfx.GfxError] {
+fn law_command_stream_rejects_malformed() -> Result[(), gfx_core_cmd.CmdError] {
     // Truncated header
     let mut short_buf: Bytes = list.new()
     list.push(mut short_buf, 1)
     list.push(mut short_buf, 0)
-    match cmd.decode_all(short_buf) {
-        Error(e) => if e.code != gfx.ERR_INVALID_CMD {
+    match gfx_core_cmd.decode_all(short_buf) {
+        Error(e) => if !invalid_cmd(e) {
             fail("expected ERR_INVALID_CMD for short packet")
         },
         Ok(_) => fail("short packet must fail"),
@@ -83,18 +97,18 @@ fn law_command_stream_rejects_malformed() -> Result[(), gfx.GfxError] {
     list.push(mut bad_op, 0)
     list.push(mut bad_op, 0)
     list.push(mut bad_op, 0)
-    match cmd.decode_all(bad_op) {
-        Error(e) => if e.code != gfx.ERR_INVALID_CMD {
+    match gfx_core_cmd.decode_all(bad_op) {
+        Error(e) => if !invalid_cmd(e) {
             fail("expected ERR_INVALID_CMD for unknown opcode")
         },
         Ok(_) => fail("unknown opcode must fail"),
     }
     // PushConst > 128 bytes rejected
-    let mut enc = cmd.new_encoder(256)
+    let mut enc = gfx_core_cmd.new_encoder(256)
     let mut big: Bytes = list.new()
     list.fill(mut big, 129, 1)
-    match cmd.push_const(mut enc, cmd.STAGE_COMPUTE, 0, big) {
-        Error(e) => if e.code != gfx.ERR_INVALID_ARG {
+    match gfx_core_cmd.push_const(mut enc, gfx_core_cmd.STAGE_COMPUTE, 0, big) {
+        Error(e) => if !invalid_arg(e) {
             fail("expected ERR_INVALID_ARG for oversized push constant")
         },
         Ok(_) => fail("oversized push constant must fail"),
@@ -103,81 +117,85 @@ fn law_command_stream_rejects_malformed() -> Result[(), gfx.GfxError] {
 }
 
 @test
-fn law_command_payload_boundaries() -> Result[(), gfx.GfxError] {
+fn law_command_payload_boundaries() -> Result[(), gfx_core_cmd.CmdError] {
     for len in 0u64 .. 129u64 {
         let mut data: Bytes = list.new()
         list.fill(mut data, len, 0xab)
         let offset: u8 = int.truncate(128 - len)
-        let mut enc = cmd.new_encoder(144)
-        cmd.push_const(mut enc, cmd.STAGE_VERTEX, offset, data)?
-        let mut wire = cmd.finish(take enc)
-        let packets = cmd.decode_all(wire)?
+        let mut enc = gfx_core_cmd.new_encoder(144)
+        gfx_core_cmd.push_const(mut enc, gfx_core_cmd.STAGE_VERTEX, offset, data)?
+        let mut wire = gfx_core_cmd.finish(take enc)
+        let packets = gfx_core_cmd.decode_all(wire)?
         assert(list.len(packets) == 1)
         match packets[0] {
-            PushConst(stage_mask: mask, offset: start, data: payload) => {
-                assert(mask == cmd.STAGE_VERTEX && start == offset && list.len(payload) == len)
+            gfx_core_cmd.PushConst(stage_mask: mask, offset: start, data: payload) => {
+                assert(
+                    mask == gfx_core_cmd.STAGE_VERTEX
+                        && start == offset
+                        && list.len(payload) == len,
+                )
                 for byte in payload {
                     assert(byte == 0xab)
                 }
             },
-            cmd.Barrier(..)
-                | cmd.CopyBuffer(..)
-                | cmd.FillZero(..)
-                | cmd.BindCompute(..)
-                | cmd.Dispatch(..)
-                | cmd.DispatchIndirect(..)
-                | cmd.BeginRender(..)
-                | cmd.SetDynamicState(..)
-                | cmd.SetDynamicStateWithDepthRange(..)
-                | cmd.BindGraphics(..)
-                | cmd.BindIndex(..)
-                | cmd.DrawIndexed(..)
-                | cmd.DrawIndexedIndirect(..)
-                | cmd.DrawIndexedIndirectCount(..)
-                | cmd.EndRender
-                | cmd.Timestamp(..)
-                | cmd.CopyTextureToBuffer(..)
-                | cmd.DrawSdfDecals(..) => fail("wrong command for push constant"),
+            gfx_core_cmd.Barrier(..)
+                | gfx_core_cmd.CopyBuffer(..)
+                | gfx_core_cmd.FillZero(..)
+                | gfx_core_cmd.BindCompute(..)
+                | gfx_core_cmd.Dispatch(..)
+                | gfx_core_cmd.DispatchIndirect(..)
+                | gfx_core_cmd.BeginRender(..)
+                | gfx_core_cmd.SetDynamicState(..)
+                | gfx_core_cmd.SetDynamicStateWithDepthRange(..)
+                | gfx_core_cmd.BindGraphics(..)
+                | gfx_core_cmd.BindIndex(..)
+                | gfx_core_cmd.DrawIndexed(..)
+                | gfx_core_cmd.DrawIndexedIndirect(..)
+                | gfx_core_cmd.DrawIndexedIndirectCount(..)
+                | gfx_core_cmd.EndRender
+                | gfx_core_cmd.Timestamp(..)
+                | gfx_core_cmd.CopyTextureToBuffer(..)
+                | gfx_core_cmd.DrawSdfDecals(..) => fail("wrong command for push constant"),
         }
         wire[6] = offset + 1
-        if let Ok(_) = cmd.decode_all(wire) {
+        if let Ok(_) = gfx_core_cmd.decode_all(wire) {
             fail("push constant crossed the 128-byte boundary")
         }
         wire[6] = offset
         wire[2] += 8
         list.fill(mut wire, 8, 0)
-        if let Ok(_) = cmd.decode_all(wire) {
+        if let Ok(_) = gfx_core_cmd.decode_all(wire) {
             fail("excess push constant padding accepted")
         }
     }
     for kind in [0u32, 1u32, 2u32, 0xffffffffu32] {
-        let mut enc = cmd.new_encoder(24)
-        cmd.bind_index(mut enc, 17, 0xffffffffffffffff, kind)
-        match cmd.decode_all(cmd.finish(take enc)) {
-            Error(e) => assert(kind > cmd.INDEX_U32 && e.code == gfx.ERR_INVALID_CMD),
+        let mut enc = gfx_core_cmd.new_encoder(24)
+        gfx_core_cmd.bind_index(mut enc, 17, 0xffffffffffffffff, kind)
+        match gfx_core_cmd.decode_all(gfx_core_cmd.finish(take enc)) {
+            Error(e) => assert(kind > gfx_core_cmd.INDEX_U32 && invalid_cmd(e)),
             Ok(packets) => match packets[0] {
-                BindIndex(buf_id: id, offset: off, index_type: index) => {
-                    assert(kind <= cmd.INDEX_U32 && index == kind)
+                gfx_core_cmd.BindIndex(buf_id: id, offset: off, index_type: index) => {
+                    assert(kind <= gfx_core_cmd.INDEX_U32 && index == kind)
                     assert(id == 17 && off == 0xffffffffffffffff)
                 },
-                cmd.Barrier(..)
-                    | cmd.CopyBuffer(..)
-                    | cmd.FillZero(..)
-                    | cmd.BindCompute(..)
-                    | cmd.PushConst(..)
-                    | cmd.Dispatch(..)
-                    | cmd.DispatchIndirect(..)
-                    | cmd.BeginRender(..)
-                    | cmd.SetDynamicState(..)
-                    | cmd.SetDynamicStateWithDepthRange(..)
-                    | cmd.BindGraphics(..)
-                    | cmd.DrawIndexed(..)
-                    | cmd.DrawIndexedIndirect(..)
-                    | cmd.DrawIndexedIndirectCount(..)
-                    | cmd.EndRender
-                    | cmd.Timestamp(..)
-                    | cmd.CopyTextureToBuffer(..)
-                    | cmd.DrawSdfDecals(..) => fail("wrong command for index binding"),
+                gfx_core_cmd.Barrier(..)
+                    | gfx_core_cmd.CopyBuffer(..)
+                    | gfx_core_cmd.FillZero(..)
+                    | gfx_core_cmd.BindCompute(..)
+                    | gfx_core_cmd.PushConst(..)
+                    | gfx_core_cmd.Dispatch(..)
+                    | gfx_core_cmd.DispatchIndirect(..)
+                    | gfx_core_cmd.BeginRender(..)
+                    | gfx_core_cmd.SetDynamicState(..)
+                    | gfx_core_cmd.SetDynamicStateWithDepthRange(..)
+                    | gfx_core_cmd.BindGraphics(..)
+                    | gfx_core_cmd.DrawIndexed(..)
+                    | gfx_core_cmd.DrawIndexedIndirect(..)
+                    | gfx_core_cmd.DrawIndexedIndirectCount(..)
+                    | gfx_core_cmd.EndRender
+                    | gfx_core_cmd.Timestamp(..)
+                    | gfx_core_cmd.CopyTextureToBuffer(..)
+                    | gfx_core_cmd.DrawSdfDecals(..) => fail("wrong command for index binding"),
             },
         }
     }
@@ -317,7 +335,7 @@ fn viewport_depth_packet(size: u16, mask: u32, min_bits: u32, max_bits: u32) -> 
 }
 
 @test
-fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
+fn law_viewport_depth_packet_validation() -> Result[(), gfx_core_cmd.CmdError] {
     let cases: List[
         (u16, u32, u32, u32, bool),
     ] = [
@@ -339,8 +357,8 @@ fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
         (64, 1, 0, 0, false),
     ]
     for (size, mask, min_bits, max_bits, valid) in cases {
-        match cmd.decode_all(viewport_depth_packet(size, mask, min_bits, max_bits)) {
-            Error(e) => if valid || e.code != gfx.ERR_INVALID_CMD {
+        match gfx_core_cmd.decode_all(viewport_depth_packet(size, mask, min_bits, max_bits)) {
+            Error(e) => if valid || !invalid_cmd(e) {
                 fail("viewport depth packet was refused unexpectedly")
             },
             Ok(packets) => {
@@ -348,7 +366,7 @@ fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
                     fail("invalid viewport depth packet was accepted")
                 }
                 match packets[0] {
-                    SetDynamicState(
+                    gfx_core_cmd.SetDynamicState(
                         state_mask: decoded_mask,
                         ..,
                     ) => if size != 48 || mask != decoded_mask {
@@ -365,29 +383,29 @@ fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
                         || float.to_bits32(high) != max_bits {
                         fail("wrong explicit viewport depth range")
                     },
-                    cmd.Barrier(..)
-                        | cmd.CopyBuffer(..)
-                        | cmd.FillZero(..)
-                        | cmd.BindCompute(..)
-                        | cmd.PushConst(..)
-                        | cmd.Dispatch(..)
-                        | cmd.DispatchIndirect(..)
-                        | cmd.BeginRender(..)
-                        | cmd.BindGraphics(..)
-                        | cmd.BindIndex(..)
-                        | cmd.DrawIndexed(..)
-                        | cmd.DrawIndexedIndirect(..)
-                        | cmd.DrawIndexedIndirectCount(..)
-                        | cmd.EndRender
-                        | cmd.Timestamp(..)
-                        | cmd.CopyTextureToBuffer(..)
-                        | cmd.DrawSdfDecals(..) => fail("wrong viewport opcode"),
+                    gfx_core_cmd.Barrier(..)
+                        | gfx_core_cmd.CopyBuffer(..)
+                        | gfx_core_cmd.FillZero(..)
+                        | gfx_core_cmd.BindCompute(..)
+                        | gfx_core_cmd.PushConst(..)
+                        | gfx_core_cmd.Dispatch(..)
+                        | gfx_core_cmd.DispatchIndirect(..)
+                        | gfx_core_cmd.BeginRender(..)
+                        | gfx_core_cmd.BindGraphics(..)
+                        | gfx_core_cmd.BindIndex(..)
+                        | gfx_core_cmd.DrawIndexed(..)
+                        | gfx_core_cmd.DrawIndexedIndirect(..)
+                        | gfx_core_cmd.DrawIndexedIndirectCount(..)
+                        | gfx_core_cmd.EndRender
+                        | gfx_core_cmd.Timestamp(..)
+                        | gfx_core_cmd.CopyTextureToBuffer(..)
+                        | gfx_core_cmd.DrawSdfDecals(..) => fail("wrong viewport opcode"),
                 }
             },
         }
         if size == 56 && !valid {
-            let mut enc = cmd.new_encoder(56)
-            match cmd.set_dynamic_state_with_depth_range(
+            let mut enc = gfx_core_cmd.new_encoder(56)
+            match gfx_core_cmd.set_dynamic_state_with_depth_range(
                 mut enc,
                 mask,
                 0.0,
@@ -403,7 +421,7 @@ fn law_viewport_depth_packet_validation() -> Result[(), gfx.GfxError] {
                 float.from_bits32(min_bits),
                 float.from_bits32(max_bits),
             ) {
-                Error(e) => if e.code != gfx.ERR_INVALID_ARG || cmd.byte_len(enc) != 0 {
+                Error(e) => if !invalid_arg(e) || gfx_core_cmd.byte_len(enc) != 0 {
                     fail("refusing the depth range must leave the encoder unchanged")
                 },
                 Ok(()) => fail("encoder accepted an invalid viewport depth range"),

@@ -21,9 +21,9 @@ fn headless_frame_readback(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] wait
         Ready(timing) => assert(timing.flags & int.widen(gpu.CAP_HEADLESS) != 0),
         gpu.Occluded | gpu.Resized => fail("headless frame did not begin"),
     }
-    let mut enc = gpu.cmd.new_encoder(40)
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 4, 16)
-    let commands = gpu.cmd.finish(take enc)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(40)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 4, 16)
+    let commands = gpu.gfx_core_cmd.finish(take enc)
     gpu.frame_encode(mut ctx, commands)?
     let latch: List[f32] = [-2.5]
     assert_invalid(gpu.frame_latch_and_submit(mut ctx, src, 18446744073709551615, latch))
@@ -89,9 +89,9 @@ fn headless_frame_loop_zero_bytes(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxErro
     let dst = gpu.create_buffer(mut ctx, 4, gpu.USAGE_READBACK)?
     let expected: Bytes = [0x12, 0x34, 0x56, 0x78]
     gpu.upload_u8(mut ctx, src, 0, expected)?
-    let mut enc = gpu.cmd.new_encoder(40)
-    gpu.cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 4)
-    let commands = gpu.cmd.finish(take enc)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(40)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, gpu.buffer_id(src), gpu.buffer_id(dst), 0, 0, 4)
+    let commands = gpu.gfx_core_cmd.finish(take enc)
     let camera: List[f32] = list.new()
     let mut events: Bytes = list.with_capacity(32)
     list.fill(mut events, 32, 0xff)

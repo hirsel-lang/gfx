@@ -2,44 +2,44 @@
 // order, then one instanced-mesh draw and extended viewport packet. Every
 // u64 field has a non-zero high word. tests/c/test_cmd_stream.c decodes these bytes with the C
 // decoder and checks each field against the same hand-placed values (docs/layouts.md is the
-// layout both sides follow). tools/cmd-stream.sh builds this beside gfx.hirsel and cmd.hirsel.
+// layout both sides follow). tools/cmd-stream.sh builds this beside gfx.hirsel and gfx_core_cmd.hirsel.
 const DIGITS: Inline[
     char,
     16,
 ] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
 
 pub fn main(out: Stdout) -> Result[(), Exit] waits {
-    let mut enc = cmd.new_encoder(1024)
-    cmd.barrier(
+    let mut enc = gfx_core_cmd.new_encoder(1024)
+    gfx_core_cmd.barrier(
         mut enc,
-        cmd.BARRIER_COMPUTE_TO_DRAW | cmd.BARRIER_RENDER_TO_SAMPLED,
+        gfx_core_cmd.BARRIER_COMPUTE_TO_DRAW | gfx_core_cmd.BARRIER_RENDER_TO_SAMPLED,
         0x101,
         0x102,
         0x103,
         0x104,
     )
-    cmd.copy_buffer(mut enc, 0x201, 0x202, 0x100000203, 0x200000204, 0x300000205)
-    cmd.fill_zero(mut enc, 0x301, 0x400000302, 0x500000303)
-    cmd.bind_compute(mut enc, 0x401)
+    gfx_core_cmd.copy_buffer(mut enc, 0x201, 0x202, 0x100000203, 0x200000204, 0x300000205)
+    gfx_core_cmd.fill_zero(mut enc, 0x301, 0x400000302, 0x500000303)
+    gfx_core_cmd.bind_compute(mut enc, 0x401)
     let mut pc_data: Bytes = list.new()
     list.push(mut pc_data, 0x51)
     list.push(mut pc_data, 0x52)
     list.push(mut pc_data, 0x53)
     list.push(mut pc_data, 0x54)
     list.push(mut pc_data, 0x55)
-    if let Error(_) = cmd.push_const(mut enc, cmd.STAGE_COMPUTE | cmd.STAGE_FRAGMENT, 12, pc_data) {
+    if let Error(_) = gfx_core_cmd.push_const(mut enc, gfx_core_cmd.STAGE_COMPUTE | gfx_core_cmd.STAGE_FRAGMENT, 12, pc_data) {
         return Error(Exit(status: 1))
     }
-    cmd.dispatch(mut enc, 0x601, 0x602, 0x603)
-    cmd.dispatch_indirect(mut enc, 0x701, 0x600000702)
-    let rflags = cmd.pack_render_flags(
-        cmd.LOAD_CLEAR,
-        cmd.STORE_RESOLVE,
-        cmd.LOAD_LOAD,
-        cmd.STORE_STORE,
+    gfx_core_cmd.dispatch(mut enc, 0x601, 0x602, 0x603)
+    gfx_core_cmd.dispatch_indirect(mut enc, 0x701, 0x600000702)
+    let rflags = gfx_core_cmd.pack_render_flags(
+        gfx_core_cmd.LOAD_CLEAR,
+        gfx_core_cmd.STORE_RESOLVE,
+        gfx_core_cmd.LOAD_LOAD,
+        gfx_core_cmd.STORE_STORE,
         4,
     )
-    cmd.begin_render(
+    gfx_core_cmd.begin_render(
         mut enc,
         0x801,
         0x802,
@@ -53,9 +53,9 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
         1281,
         719,
     )
-    cmd.set_dynamic_state(
+    gfx_core_cmd.set_dynamic_state(
         mut enc,
-        cmd.DYN_VIEWPORT | cmd.DYN_SCISSOR | cmd.DYN_CULL_MODE | cmd.DYN_DEPTH_BIAS,
+        gfx_core_cmd.DYN_VIEWPORT | gfx_core_cmd.DYN_SCISSOR | gfx_core_cmd.DYN_CULL_MODE | gfx_core_cmd.DYN_DEPTH_BIAS,
         1.5,
         2.5,
         1280.5,
@@ -67,15 +67,15 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
         6,
         -0.75,
     )
-    cmd.bind_graphics(mut enc, 0xa01)
-    cmd.bind_index(mut enc, 0xb01, 0x700000b02, cmd.INDEX_U32)
-    cmd.draw_indexed(mut enc, 0xc01, 0xc02, 0xc03, -3076, 0xc05)
-    cmd.draw_indexed_indirect(mut enc, 0xd01, 0x800000d02, 0xd03, 0xd04)
-    cmd.draw_indexed_indirect_count(mut enc, 0xe01, 0x900000e02, 0xe03, 0xe04, 0xa00000e05, 0xe06)
-    cmd.end_render(mut enc)
-    cmd.timestamp(mut enc, 0x1001)
-    cmd.copy_texture_to_buffer(mut enc, 0x1101, 0x1102, 0x1103, 0xb00001104, 0x1105, 0x1106)
-    cmd.draw_sdf_decals(
+    gfx_core_cmd.bind_graphics(mut enc, 0xa01)
+    gfx_core_cmd.bind_index(mut enc, 0xb01, 0x700000b02, gfx_core_cmd.INDEX_U32)
+    gfx_core_cmd.draw_indexed(mut enc, 0xc01, 0xc02, 0xc03, -3076, 0xc05)
+    gfx_core_cmd.draw_indexed_indirect(mut enc, 0xd01, 0x800000d02, 0xd03, 0xd04)
+    gfx_core_cmd.draw_indexed_indirect_count(mut enc, 0xe01, 0x900000e02, 0xe03, 0xe04, 0xa00000e05, 0xe06)
+    gfx_core_cmd.end_render(mut enc)
+    gfx_core_cmd.timestamp(mut enc, 0x1001)
+    gfx_core_cmd.copy_texture_to_buffer(mut enc, 0x1101, 0x1102, 0x1103, 0xb00001104, 0x1105, 0x1106)
+    gfx_core_cmd.draw_sdf_decals(
         mut enc,
         0x1201,
         0x1202,
@@ -89,7 +89,7 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
         -1.25,
         0x1209,
     )
-    cmd.draw_mesh_instances(
+    gfx_core_cmd.draw_mesh_instances(
         mut enc,
         0x1301,
         0x1302,
@@ -98,7 +98,7 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
         0x1305,
         0x1306,
         0xc00001307,
-        cmd.INDEX_U16,
+        gfx_core_cmd.INDEX_U16,
         0x1308,
         0x1309,
         0x130a,
@@ -109,9 +109,9 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     )
     if let Error(
         _,
-    ) = cmd.set_dynamic_state_with_depth_range(
+    ) = gfx_core_cmd.set_dynamic_state_with_depth_range(
         mut enc,
-        cmd.DYN_VIEWPORT | cmd.DYN_SCISSOR,
+        gfx_core_cmd.DYN_VIEWPORT | gfx_core_cmd.DYN_SCISSOR,
         2.0,
         4.0,
         64.0,
@@ -127,7 +127,7 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     ) {
         return Error(Exit(status: 1))
     }
-    let wire = cmd.finish(take enc)
+    let wire = gfx_core_cmd.finish(take enc)
     let mut text = string.new()
     for b in wire {
         string.push_char(mut text, DIGITS[int.widen(b >> 4)])

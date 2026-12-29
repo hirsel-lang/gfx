@@ -64,24 +64,24 @@ fn scene(mut ctx: gpu.Context) -> Result[Scene, gpu.GfxError] waits {
     ))
 }
 
-fn packet(mut enc: gpu.cmd.Encoder, s: Scene, src: u32, at: u64) -> Result[(), gpu.GfxError] {
+fn packet(mut enc: gpu.gfx_core_cmd.Encoder, s: Scene, src: u32, at: u64) -> Result[(), gpu.GfxError] {
     let dst = gpu.buffer_id(s.history)
-    gpu.cmd.reset(mut enc)
-    gpu.cmd.timestamp(mut enc, 0)
-    gpu.cmd.fill_zero(mut enc, src, 160, 20)
-    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
-    gpu.cmd.bind_compute(mut enc, gpu.pipeline_id(s.compute))
+    gpu.gfx_core_cmd.reset(mut enc)
+    gpu.gfx_core_cmd.timestamp(mut enc, 0)
+    gpu.gfx_core_cmd.fill_zero(mut enc, src, 160, 20)
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
+    gpu.gfx_core_cmd.bind_compute(mut enc, gpu.pipeline_id(s.compute))
     let mut push = [0u8; 32]
-    gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_COMPUTE, 0, inline.as_list(push))?
-    gpu.cmd.dispatch(mut enc, 1, 1, 1)
-    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_COMPUTE_TO_DRAW, 0, 0, 0, 0)
-    gpu.cmd.timestamp(mut enc, 1)
-    gpu.cmd.begin_render(
+    gpu.gfx_core_cmd.push_const(mut enc, gpu.gfx_core_cmd.STAGE_COMPUTE, 0, inline.as_list(push))?
+    gpu.gfx_core_cmd.dispatch(mut enc, 1, 1, 1)
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_COMPUTE_TO_DRAW, 0, 0, 0, 0)
+    gpu.gfx_core_cmd.timestamp(mut enc, 1)
+    gpu.gfx_core_cmd.begin_render(
         mut enc,
         gpu.texture_id(s.target),
         gpu.TEX_ID_NONE,
         gpu.TEX_ID_NONE,
-        gpu.cmd.pack_render_flags(gpu.cmd.LOAD_CLEAR, gpu.cmd.STORE_STORE, 0, 0, 1),
+        gpu.gfx_core_cmd.pack_render_flags(gpu.gfx_core_cmd.LOAD_CLEAR, gpu.gfx_core_cmd.STORE_STORE, 0, 0, 1),
         0.0,
         0.0,
         0.0,
@@ -90,7 +90,7 @@ fn packet(mut enc: gpu.cmd.Encoder, s: Scene, src: u32, at: u64) -> Result[(), g
         64,
         1,
     )
-    gpu.cmd.set_dynamic_state_with_depth_range(
+    gpu.gfx_core_cmd.set_dynamic_state_with_depth_range(
         mut enc,
         15,
         0.0,
@@ -106,20 +106,20 @@ fn packet(mut enc: gpu.cmd.Encoder, s: Scene, src: u32, at: u64) -> Result[(), g
         0.25,
         0.75,
     )?
-    gpu.cmd.bind_graphics(mut enc, gpu.pipeline_id(s.ui))
-    gpu.cmd.bind_index(mut enc, src, 96, gpu.cmd.INDEX_U32)
+    gpu.gfx_core_cmd.bind_graphics(mut enc, gpu.pipeline_id(s.ui))
+    gpu.gfx_core_cmd.bind_index(mut enc, src, 96, gpu.gfx_core_cmd.INDEX_U32)
     inline.set_word_le(mut push, 0, src)
     inline.set_word_le(mut push, 4, gpu.texture_id(s.white))
     inline.set_word_le(mut push, 8, 1u32)
     inline.set_word_le(mut push, 12, float.to_bits32(1.0 / 64.0))
     inline.set_word_le(mut push, 16, float.to_bits32(1.0))
-    let stages = gpu.cmd.STAGE_VERTEX | gpu.cmd.STAGE_FRAGMENT
-    gpu.cmd.push_const(mut enc, stages, 0, list.slice(inline.as_list(push), 0, 12))?
-    gpu.cmd.push_const(mut enc, stages, 12, list.slice(inline.as_list(push), 12, 20))?
-    gpu.cmd.draw_indexed_indirect(mut enc, src, 120, 1, 20)
-    gpu.cmd.set_dynamic_state(
+    let stages = gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT
+    gpu.gfx_core_cmd.push_const(mut enc, stages, 0, list.slice(inline.as_list(push), 0, 12))?
+    gpu.gfx_core_cmd.push_const(mut enc, stages, 12, list.slice(inline.as_list(push), 12, 20))?
+    gpu.gfx_core_cmd.draw_indexed_indirect(mut enc, src, 120, 1, 20)
+    gpu.gfx_core_cmd.set_dynamic_state(
         mut enc,
-        gpu.cmd.DYN_SCISSOR,
+        gpu.gfx_core_cmd.DYN_SCISSOR,
         0.0,
         0.0,
         64.0,
@@ -131,22 +131,22 @@ fn packet(mut enc: gpu.cmd.Encoder, s: Scene, src: u32, at: u64) -> Result[(), g
         0,
         0.0,
     )
-    gpu.cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
-    gpu.cmd.end_render(mut enc)
-    gpu.cmd.timestamp(mut enc, 2)
-    gpu.cmd.barrier(mut enc, gpu.cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
-    gpu.cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(s.target), dst, 0, at, 64, 1)
-    gpu.cmd.copy_buffer(mut enc, src, dst, 256, at + 256, 4)
-    gpu.cmd.copy_buffer(mut enc, src, dst, 256 + 4096, at + 260, 4)
-    gpu.cmd.copy_buffer(mut enc, src, dst, 4608 + 4096, at + 264, 4)
-    gpu.cmd.timestamp(mut enc, 63)
+    gpu.gfx_core_cmd.draw_indexed(mut enc, 6, 1, 0, 0, 0)
+    gpu.gfx_core_cmd.end_render(mut enc)
+    gpu.gfx_core_cmd.timestamp(mut enc, 2)
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_RENDER_TO_TRANSFER, 0, 0, 0, 0)
+    gpu.gfx_core_cmd.copy_texture_to_buffer(mut enc, gpu.texture_id(s.target), dst, 0, at, 64, 1)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, src, dst, 256, at + 256, 4)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, src, dst, 256 + 4096, at + 260, 4)
+    gpu.gfx_core_cmd.copy_buffer(mut enc, src, dst, 4608 + 4096, at + 264, 4)
+    gpu.gfx_core_cmd.timestamp(mut enc, 63)
     Ok(())
 }
 
 fn frames(
     mut ctx: gpu.Context,
     s: Scene,
-    mut enc: gpu.cmd.Encoder,
+    mut enc: gpu.gfx_core_cmd.Encoder,
     mut batch: gpu.Scatter,
 ) -> Result[(), gpu.GfxError] waits {
     let mut vertices = [0u8; 96]
@@ -198,7 +198,7 @@ fn metal_frame_zero_bytes(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.G
     }
     gpu.load_shader_library(mut ctx, lib)?
     let s = scene(mut ctx)?
-    let mut enc = gpu.cmd.new_encoder(1024)
+    let mut enc = gpu.gfx_core_cmd.new_encoder(1024)
     let mut batch = gpu.new_scatter(ctx, 5)?
     let run = bound bytes 0 {
         frames(mut ctx, s, mut enc, mut batch)
