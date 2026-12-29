@@ -71,6 +71,8 @@ fn headless_frame_readback(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] wait
     let mut other = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
     assert_invalid(gpu.download_u8(mut other, dst, 0, mut slice))
     assert(list.compare_bytes(slice, expected_slice) == Equal)
+    gpu.destroy(take other)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -106,6 +108,7 @@ fn headless_frame_loop_zero_bytes(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxErro
     let mut readback: Bytes = [0, 0, 0, 0]
     gpu.download_u8(mut ctx, dst, 0, mut readback)?
     assert(list.compare_bytes(readback, expected) == Equal)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -126,6 +129,7 @@ fn headless_surface_info_is_allocation_free(f: Foreign[gpu.Gfx]) -> Result[(), g
             Ok(()) => (),
             Error(_) => fail("surface info allocated in a headless context"),
         }
+        gpu.destroy(take ctx)
     }
     Ok(())
 }
@@ -185,15 +189,18 @@ fn headless_nonblocking_begin_and_pointer_poll(
     }
     gpu.frame_encode(mut ctx, empty)?
     gpu.frame_latch_and_submit(mut ctx, camera, 0, list.new())?
-    gpu.wait_idle(mut ctx)
+    gpu.wait_idle(mut ctx)?
+    gpu.destroy(take ctx)
+    Ok(())
 }
 
 @test
 fn initial_thread_query(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
     assert(gpu.is_initial_thread(f))
     let empty: Bytes = list.new()
-    let _ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", empty)?
+    let ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", empty)?
     assert(gpu.is_initial_thread(f))
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -201,7 +208,10 @@ fn initial_thread_query(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
 fn missing_wayland_display_error_message(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
     let empty: Bytes = list.new()
     match gpu.create(f, 32, 32, 0, "", empty) {
-        Ok(_) => Ok(()),
+        Ok(take ctx) => {
+            gpu.destroy(take ctx)
+            Ok(())
+        },
         Error(err) => {
             assert(err.code == gpu.ERR_UNSUPPORTED)
             assert(

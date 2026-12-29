@@ -56,7 +56,9 @@ Between frames, including after `Resized`, call `gfx.destroy_texture(mut ctx, ta
 and `gfx.destroy_pipeline(mut ctx, take old)` for superseded targets and pipelines.
 These calls consume the handle, wait for prior GPU use and free the slot for reuse.
 Discard command streams containing the old IDs. Dropping a handle alone leaves
-the backend allocation in its context until shutdown.
+the backend allocation in its context until shutdown. Call `gfx.destroy(take ctx)`
+to drain pending GPU work and shut down the context and window cleanly; dropping
+`Context` without `destroy` releases its session handles non-allocatingly.
 
 Use `create_frame_buffer` for direct writes or `create_scatter_buffer` for a
 buffer that also accepts scatter spans. Allocate one per slot and select

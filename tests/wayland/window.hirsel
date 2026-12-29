@@ -83,6 +83,7 @@ fn repeated_placement(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
     gpu.wait_idle(mut ctx)?
     let counts = gpu.present_counts(ctx)?
     assert(counts.queued >= 10)
+    gpu.destroy(take ctx)
     Ok(())
 }
 

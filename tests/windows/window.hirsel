@@ -516,6 +516,7 @@ fn prove(f: Foreign[gpu.Gfx], io: Io) -> Result[(), gpu.GfxError] waits {
         Ok(_) => say(io, "validated"),
         Error(e) => assert(e.code == gpu.ERR_UNSUPPORTED),
     }
+    gpu.destroy(take ctx)
     Ok(())
 }
 

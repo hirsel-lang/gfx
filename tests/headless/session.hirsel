@@ -132,5 +132,6 @@ fn session_stage(f: Foreign[gpu.Gfx], stage: u32) -> Result[gpu.GpuTime, gpu.Gfx
         gpu.Unsupported => (),
         gpu.Expired | gpu.NotReady => fail("missing retired timestamps"),
     }
+    gpu.destroy(take ctx)
     Ok(timing)
 }

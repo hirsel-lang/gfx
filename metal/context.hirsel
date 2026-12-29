@@ -78,10 +78,19 @@ type Device {
     last_gpu_ns: u64
 }
 
-pub opaque resource type Context grant bytes 4096 {
+pub opaque resource type Context {
     d: Device
-} drop(c) {
-    shutdown(c.d)
+} drop(_c) noalloc {
+    // Abandoning the context releases `d.os`, whose mechanical session release
+    // drains pending GPU work and releases every surviving Metal/Cocoa object
+    // through prepared, non-allocating runtime calls. Call `destroy(take ctx)`
+    // for full graceful window, display and GPU shutdown.
+}
+
+/// Drains pending GPU work and shuts down the Metal context and its window.
+pub fn destroy(take ctx: Context) waits {
+    let Context(d: take d) = take ctx
+    shutdown(d)
 }
 
 fn shutdown(d: Device) waits {
@@ -183,7 +192,10 @@ pub fn create(
         return Error(error_for_code(ERR_OOM))
     }
     let mut ctx = take made
-    bootstrap(mut ctx.d, flags, title)?
+    if let Error(take err) = bootstrap(mut ctx.d, flags, title) {
+        destroy(take ctx)
+        return Error(take err)
+    }
     Ok(take ctx)
 }
 

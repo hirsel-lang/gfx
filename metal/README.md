@@ -48,7 +48,9 @@ let first = gfx.poll_timestamp(mut ctx, timing.frame_id, 0)?
   Indirect-count draws and binary pipeline caches return `ERR_UNSUPPORTED`.
 * The context owns all resources. Explicitly call `destroy_texture`,
   `destroy_buffer` or `destroy_pipeline` between frames when replacing a resource.
-  Context drop drains the last submission and releases surviving objects. The
+  Call `destroy(take ctx)` for graceful GPU, window and display shutdown;
+  dropping `Context` without `destroy` releases its session handles
+  non-allocatingly, draining pending submissions and releasing surviving objects. The
   previous submission retires before the next Ready frame. Call `wait_idle` before overwriting
   world data outside a frame.
 * For sparse uploads, allocate mapped destinations with `create_scatter_buffer`

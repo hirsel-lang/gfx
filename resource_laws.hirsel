@@ -89,5 +89,7 @@ fn resize_resource_reuse() -> Result[(), GfxError] waits {
         assert(pipeline_id(compute) == 1)
         destroy_pipeline(mut ctx, take compute)?
     }
+    destroy(take ctx)
+    destroy(take other)
     Ok(())
 }

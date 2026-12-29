@@ -152,7 +152,9 @@ fn timed_input_law() -> Result[(), GfxError] waits {
     let empty = poll_input(mut ctx, mut keys)?
     let depleted = poll_pointer_samples(mut ctx, mut samples, mut meta)?
     assert(empty.event_count == 0 && depleted.count == 0)
-    overflow_law(mut ctx)
+    overflow_law(mut ctx)?
+    destroy(take ctx)
+    Ok(())
 }
 
 fn overflow_law(mut ctx: Context) -> Result[(), GfxError] waits {
@@ -259,5 +261,6 @@ fn window_lifetime_law() -> Result[(), GfxError] waits {
             && last.sample.dy_fp16 == 32768,
     )
     set_cursor_locked(mut ctx, false)?
+    destroy(take ctx)
     Ok(())
 }

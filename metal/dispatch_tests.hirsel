@@ -299,6 +299,7 @@ fn dispatch_law() -> Result[(), GfxError] waits {
     }
     assert(start.ticks == 0 && stop.ticks == 64 && float.eq(ns, 160.0))
     assert(retire(mut ctx.d, true)?)
+    destroy(take ctx)
     Ok(())
 }
 

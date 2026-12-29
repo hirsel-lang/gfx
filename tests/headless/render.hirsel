@@ -81,6 +81,7 @@ fn headless_uploads_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
         assert(read_word(got, i * 4) == expected[i])
     }
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -124,6 +125,7 @@ fn headless_texture_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
     gpu.download_u8(mut ctx, dst, 0, mut got)?
     assert(got == texels)
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -155,6 +157,7 @@ fn headless_many_small_uploads(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] 
         expected += 1
     }
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -233,6 +236,7 @@ fn batch_boundaries(
     gpu.download_u8(mut ctx, dst, 0, mut got)?
     let expected: Bytes = [0x55, 0x55, 0x55, 1, 2, 0xfe, 0, 0xff, 0x81, 0x55, 0x55, 0x55]
     assert(list.compare_bytes(got, expected) == Equal)
+    gpu.destroy(take other)
     Ok(())
 }
 
@@ -406,6 +410,7 @@ fn headless_host_ring_batches(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
     gpu.download_u8(mut ctx, buffers.history, 0, mut got)?
     assert(list.compare_bytes(got, expected) == Equal)
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -524,6 +529,7 @@ fn scatter_boundaries(f: Foreign[gpu.Gfx], mut ctx: gpu.Context) -> Result[(), g
     gpu.frame_latch_and_submit(mut ctx, dst, 0, list.new())?
     begin(mut ctx)?
     refused(gpu.upload_scatter(mut ctx, mut writes, src, empty, empty, words), gpu.ERR_INVALID_ARG)
+    gpu.destroy(take other)
     submit(mut ctx, next, empty)
 }
 
@@ -771,6 +777,7 @@ fn headless_alternating_slot_late_camera_latch(
         assert(read_word(got, base + 8) == 0x44332200 + tag)
         assert(read_word(got, base + 12) == 0xabcdef00 + tag)
     }
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -832,6 +839,7 @@ fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
     assert((list.word_le(result, 0) : u32) == 0xffff00ff)
     assert((list.word_le(result, 4) : u32) == float.to_bits32(3.0))
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -927,6 +935,7 @@ fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), g
     gpu.download_u8(mut ctx, dst, 0, mut got)?
     assert(read_word(got, 0) == 0x11223344 && read_word(got, 4) == 0x55667788)
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -1000,6 +1009,7 @@ fn headless_resources_dropped_in_flight(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
         expected += 1
     }
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -1019,6 +1029,7 @@ fn headless_resources_dropped_before_submit(f: Foreign[gpu.Gfx]) -> Result[(), g
     gpu.download_u8(mut ctx, dst, 0, mut got)?
     assert(read_word(got, 0) == 0x51525354)
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -1274,6 +1285,7 @@ fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.
             assert(read_word(pixels, i * 4) == expected)
         }
     }
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -1415,6 +1427,7 @@ fn headless_draws_the_expected_image(
         }
     }
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -1543,6 +1556,7 @@ fn headless_compute_dispatch(
         fail("indirect \(got_index) \(got_instances)")
     }
     assert_no_validation_errors(ctx)
+    gpu.destroy(take ctx)
     Ok(())
 }
 

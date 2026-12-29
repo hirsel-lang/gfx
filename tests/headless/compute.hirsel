@@ -353,6 +353,7 @@ fn exercise(
             if required {
                 let fallback = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
                 adapter(out, gpu.compute_capabilities(fallback)?)
+                gpu.destroy(take fallback)
             }
             fail("create: \(e.message)")
         },
@@ -365,5 +366,7 @@ fn exercise(
     if mode == b"software" {
         assert(caps.device_type == gpu.DEVICE_CPU)
     }
-    run(mut ctx, clock, out, caps)
+    run(mut ctx, clock, out, caps)?
+    gpu.destroy(take ctx)
+    Ok(())
 }

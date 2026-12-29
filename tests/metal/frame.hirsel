@@ -232,6 +232,7 @@ fn metal_frame_zero_bytes(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.G
         assert((list.word_le(got, at + 260) : u32) == float.to_bits32(-value))
         assert((list.word_le(got, at + 264) : u32) == 0xabcdef00u32 + tag)
     }
+    gpu.destroy(take ctx)
     Ok(())
 }
 
@@ -267,8 +268,10 @@ fn metal_window_poll_lifetime(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
     let run = bound bytes 0 {
         poll_window(mut ctx, mut events, mut samples, mut meta)
     }
-    match take run {
+    let outcome = match take run {
         Ok(take result) => take result,
         Error(_) => fail("Metal window polling allocated"),
     }
+    gpu.destroy(take ctx)
+    take outcome
 }

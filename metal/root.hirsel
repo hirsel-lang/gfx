@@ -2,10 +2,10 @@ pub opaque resource type Gfx {
     scratch: Cell[CallScratch],
     grant: Foreign[gfx.Gfx],
     handle: foreign.Ptr[vulkan.SessionKind]
-} drop(s) {
-    if target.os == (Macos : target.Os) {
-        native.vk_close(s.grant, s.handle)
-    }
+} drop(_s) noalloc {
+    // FFI-6 mechanical release calls `native.vk_close` (`objc.session.release`)
+    // non-allocatingly after this empty finalizer, draining pending GPU work
+    // and releasing any surviving Metal/Cocoa objects.
 }
 
 pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Gfx, GfxError] waits {

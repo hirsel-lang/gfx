@@ -3,10 +3,10 @@ pub opaque type MetalService
 pub opaque resource type Session {
     grant: Foreign[MetalService],
     handle: foreign.Ptr[SessionKind]
-} drop(s) {
-    if target.os == (Macos : target.Os) {
-        platform.session_release(s.grant, s.handle)
-    }
+} drop(_s) noalloc {
+    // FFI-6 mechanical release calls `platform.session_release` (`objc.session.release`)
+    // non-allocatingly after this empty finalizer, draining pending GPU work
+    // and releasing any surviving Metal/Cocoa objects.
 }
 
 pub opaque type Gfx {

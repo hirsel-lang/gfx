@@ -11,10 +11,10 @@ pub type Wayland {
 pub opaque resource type Session {
     grant: Foreign[gfx.Gfx],
     handle: foreign.Ptr[SessionKind]
-} drop(s) {
-    if target.os != (Macos : target.Os) {
-        native.vk_close(s.grant, s.handle)
-    }
+} drop(_s) noalloc {
+    // FFI-6 mechanical release calls `native.vk_close` (`vulkan.session.release`)
+    // non-allocatingly after this empty finalizer, draining and tearing down any
+    // surviving Vulkan, Wayland or Win32 objects in dependency order.
 }
 
 pub type Service =

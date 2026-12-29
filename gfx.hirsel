@@ -465,24 +465,35 @@ type VkState {
     desktop: Desktop
 }
 
-type Backend = Vk(VkState) | Mac(metal.Context) | Closed
+type Backend = Vk(VkState) | Mac(metal.Context)
 
-pub opaque resource type Context grant bytes 65536 {
+pub opaque resource type Context {
     backend: Backend,
     owner_id: Unique,
     upload_frame: Option[u64],
     destinations: List[Destination]
-} drop(c) {
-    shutdown(replace(mut c.backend, Closed))
+} drop(_c) noalloc {
+    // Abandoning the context releases `backend`'s session handle through
+    // FFI-6 mechanical release, which runs the prepared, non-allocating
+    // Vulkan/Wayland/Win32/Metal teardown. Call `destroy(take ctx)` for full
+    // graceful GPU and window shutdown.
+}
+
+/// Drains pending GPU work and shuts down the graphics context and its window.
+pub fn destroy(take ctx: Context) waits {
+    let Context(backend: take backend, owner_id: _, upload_frame: _, destinations: _) = take ctx
+    shutdown(take backend)
 }
 
 fn shutdown(take backend: Backend) waits {
-    let Vk(take state) = take backend else {
-        return
+    match take backend {
+        Vk(take state) => {
+            let VkState(os: take os, gpu: take gpu, desktop: take desktop) = take state
+            vulkan.destroy(os, take gpu)
+            close_desktop(os, take desktop)
+        },
+        Mac(take mac) => metal.destroy(take mac),
     }
-    let VkState(os: take os, gpu: take gpu, desktop: take desktop) = take state
-    vulkan.destroy(os, take gpu)
-    close_desktop(os, take desktop)
 }
 
 fn close_desktop(os: vulkan.Service, take desktop: Desktop) waits {
@@ -829,7 +840,6 @@ pub fn compute_capabilities(ctx: Context) -> Result[ComputeCapabilities, GfxErro
                 },
             ))
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -874,7 +884,6 @@ pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
             let p = metal.present_counts(m) ?=> apple_error
             Ok(PresentCounts(queued: p.queued, rejected: p.rejected))
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -889,7 +898,7 @@ pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] wai
             ) = vulkan.validation_counts(v.gpu) ?=> map_failure
             Ok(ValidationCounts(errors, warnings, info, info_enabled))
         },
-        Mac(_) | Closed => Error(unsupported()),
+        Mac(_) => Error(unsupported()),
     }
 }
 
@@ -900,7 +909,6 @@ pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] wai
     match ctx.backend {
         Mac(mut m) => metal.set_present_mode(mut m, mode) ?=> apple_error,
         Vk(mut v) => vulkan.set_present_mode(v.os, mut v.gpu, mode) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -961,7 +969,6 @@ pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
             }
             Ok(take result)
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -994,7 +1001,6 @@ pub fn display_modes(
             }
             Ok(take result)
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -1038,7 +1044,6 @@ pub fn place_window(
                 vulkan.place_window(v.os, mut w, mut v.gpu, display_id, size) ?=> map_failure
             },
         },
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -1055,7 +1060,6 @@ pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError
         Mac(mut m) => {
             Ok(metal.set_clipboard_text(mut m, text) ?=> apple_error)
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -1082,7 +1086,6 @@ pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxE
         Mac(mut m) => {
             Ok(metal.get_clipboard_text(mut m, mut out) ?=> apple_error)
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -1094,7 +1097,6 @@ pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError]
             Win32(mut w) => vulkan.win32_lock(v.os, mut w, locked) ?=> map_failure,
             Wayland(mut w) => vulkan.set_cursor_locked(v.os, mut w, locked, 0) ?=> map_failure,
         },
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -1126,7 +1128,6 @@ pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] waits
                 caps_bits: s[5],
             ))
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -1227,7 +1228,6 @@ fn poll_events(
             }
             Ok(InputPoll(event_count: count, mouse: mouse(raw)))
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -1290,7 +1290,6 @@ fn poll_pointer(
             meta[2] = int.widen(flags)
             Ok(PointerPoll(count, dropped_total: dropped, epoch, flags))
         },
-        Closed => Error(invalid()),
     }
 }
 
@@ -1325,7 +1324,6 @@ fn release_pipeline(
     match ctx.backend {
         Mac(mut m) => metal.destroy_pipeline(mut m, option.unwrap(mac)) ?=> apple_error,
         Vk(mut v) => vulkan.destroy_pipeline(v.os, mut v.gpu, id) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -1379,7 +1377,6 @@ pub fn create_compute_pipeline(
                 ?=> map_failure
             (id, None)
         },
-        Closed => return Error(invalid()),
     }
     wrap_pipeline(mut ctx, id, mac)
 }
@@ -1416,7 +1413,6 @@ pub fn create_graphics_pipeline(
                 ?=> map_failure
             (id, None)
         },
-        Closed => return Error(invalid()),
     }
     wrap_pipeline(mut ctx, id, mac)
 }
@@ -1479,7 +1475,6 @@ fn make_buffer(
             vulkan.create_buffer(v.os, mut v.gpu, size_bytes, usage, frame_slot) ?=> map_failure,
             None,
         ),
-        Closed => return Error(invalid()),
     }
     match Buffer(owner_id: ctx.owner_id, id, size_bytes, usage, mac, destination: None) {
         Ok(take b) => Ok(take b),
@@ -1530,7 +1525,6 @@ pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, Gf
             vulkan.create_texture(v.os, mut v.gpu, encode_texture_desc(desc)) ?=> map_failure,
             None,
         ),
-        Closed => return Error(invalid()),
     }
     match Texture(owner_id: ctx.owner_id, id, mac) {
         Ok(take t) => Ok(take t),
@@ -1549,7 +1543,6 @@ fn release_texture(
     match ctx.backend {
         Mac(mut m) => metal.destroy_texture(mut m, option.unwrap(mac)) ?=> apple_error,
         Vk(mut v) => vulkan.destroy_texture(v.os, mut v.gpu, id) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -1585,7 +1578,6 @@ fn write_u8(
     match ctx.backend {
         Mac(mut m) => metal.upload_u8(mut m, option.unwrap(mac), off, src) ?=> apple_error,
         Vk(mut v) => vulkan.upload_u8(v.os, mut v.gpu, id, off, src) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -1614,7 +1606,6 @@ fn write_u32(
     match ctx.backend {
         Mac(mut m) => metal.upload_u32(mut m, option.unwrap(mac), off, src) ?=> apple_error,
         Vk(mut v) => vulkan.upload_u32(v.os, mut v.gpu, id, off, src) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -1643,7 +1634,6 @@ fn write_f32(
     match ctx.backend {
         Mac(mut m) => metal.upload_f32(mut m, option.unwrap(mac), off, src) ?=> apple_error,
         Vk(mut v) => vulkan.upload_f32(v.os, mut v.gpu, id, off, src) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -1665,7 +1655,6 @@ pub fn download_u8(
             mut m,
         ) => metal.download_u8(mut m, option.unwrap(src.mac), src_off, mut dst) ?=> apple_error,
         Vk(mut v) => vulkan.download_u8(v.os, mut v.gpu, src.id, src_off, mut dst) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -1688,7 +1677,6 @@ pub fn upload_texture_u8(
         Vk(
             mut v,
         ) => vulkan.upload_texture_u8(v.os, mut v.gpu, dst.id, mip, layer, src) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -2104,7 +2092,6 @@ fn acquire(mut ctx: Context, attempt: bool) -> Result[TryFrameBegin, GfxError] w
                 Error(vulkan.EventOverflow) => return Error(map_failure(vulkan.EventOverflow)),
             }
         },
-        Closed => return Error(invalid()),
     }
     if let Started(Ready(t)) = result {
         ctx.upload_frame = Some(t.frame_id)
@@ -2127,7 +2114,6 @@ pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] 
     match ctx.backend {
         Mac(mut m) => metal.frame_encode(mut m, cmd_bytes) ?=> apple_error,
         Vk(mut v) => vulkan.frame_encode(v.os, mut v.gpu, cmd_bytes) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     ctx.upload_frame = None
     Ok(())
@@ -2158,7 +2144,6 @@ pub fn frame_latch_and_submit(
             mut v,
         ) => vulkan.frame_latch_and_submit(v.os, mut v.gpu, camera_ubo.id, camera_off, camera_f32)
             ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -2182,7 +2167,6 @@ pub fn compute_submit(
     match ctx.backend {
         Mac(mut m) => metal.compute_submit(mut m) ?=> apple_error,
         Vk(mut v) => vulkan.frame_latch_and_submit(v.os, mut v.gpu, 0, 0, []) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(ComputeSubmission(owner_id: ctx.owner_id, frame_id: frame))
 }
@@ -2215,7 +2199,6 @@ pub fn compute_wait(
                 TimedOut
             }
         },
-        Closed => return Error(invalid()),
     }
     Ok(result)
 }
@@ -2224,7 +2207,6 @@ pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
     match ctx.backend {
         Mac(mut m) => metal.wait_idle(mut m) ?=> apple_error,
         Vk(mut v) => vulkan.wait_idle(v.os, mut v.gpu) ?=> map_failure,
-        Closed => return Error(invalid()),
     }
     Ok(())
 }
@@ -2234,7 +2216,6 @@ pub fn idle_wait_count(ctx: Context) -> Result[u64, GfxError] {
     match ctx.backend {
         Mac(_) => Error(unsupported()),
         Vk(v) => Ok(vulkan.idle_wait_count(v.gpu)),
-        Closed => return Error(invalid()),
     }
 }
 
@@ -2276,6 +2257,5 @@ pub fn gpu_time(
             vulkan.NotReady => Ok(NotReady),
             vulkan.Nanoseconds(ns) => Ok(Nanoseconds(ns)),
         },
-        Closed => Error(invalid()),
     }
 }
