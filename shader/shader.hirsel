@@ -115,7 +115,6 @@ pub opaque type Program {
     stage: Stage,
     push_words: u32,
     strict: bool,
-    shared_capacity: u32,
     nodes: List[Node],
 }
 
@@ -152,12 +151,8 @@ type Code: key =
     | SharedStore
     | SharedStoreAt
     | SharedAdd
-    | SharedAddAt
     | AtomicAdd
     | Barrier
-    | SubgroupAdd
-    | SubgroupBroadcast
-    | SubgroupShuffle
     | End
 
 type Node {
@@ -169,14 +164,7 @@ type Node {
 const NONE: Value = Value(id: 0, ty: U)
 
 pub fn program(name: String, stage: Stage, push_words: u32) -> Program {
-    Program(
-        name: string.from(name),
-        stage,
-        push_words,
-        strict: false,
-        shared_capacity: 0,
-        nodes: list.new(),
-    )
+    Program(name: string.from(name), stage, push_words, strict: false, nodes: list.new())
 }
 
 /// Select fast floating-point contraction for this program.
@@ -186,7 +174,7 @@ pub fn fast(p: Program) -> Program {
     take out
 }
 
-/// Restore strict floating-point evaluation, with no contraction or reassociation.
+/// Protect basic float arithmetic with SPIR-V NoContraction or Metal FP_CONTRACT OFF.
 pub fn strict(p: Program) -> Program {
     let mut out = clone(p)
     out.strict = true
@@ -431,6 +419,10 @@ pub opaque type Local {
     slot: Value
 }
 
+pub opaque type Tile {
+    slot: Value
+}
+
 pub opaque type Shared {
     slot: Value
 }
@@ -465,52 +457,29 @@ pub fn shared_word(mut p: Program) -> Shared {
     Shared(slot: leaf(SharedVar, U, mut p))
 }
 
-/// Allocate a workgroup array of atomic words. The requested count is checked by the
-/// validator and the generated module reserves exactly that many words.
-pub fn shared_array(count: u32, mut p: Program) -> Shared {
-    if count == 0 || count > 4096 {
-        return Shared(slot: leaf(Invalid, U, mut p))
-    }
-    if count > p.shared_capacity {
-        p.shared_capacity = count
-    }
-    Shared(slot: leaf(SharedArray(count), U, mut p))
+/// Plain per-workgroup storage. All invocations share one array, including across loop iterations.
+pub fn shared_array(element: Ty, count: u32, mut p: Program) -> Tile {
+    Tile(slot: leaf(SharedArray(count), element, mut p))
 }
 
 pub fn shared_load(word: Shared, mut p: Program) -> Value {
     emit(SharedLoad, U, word.slot, NONE, NONE, NONE, mut p)
 }
 
-pub fn shared_load_at(word: Shared, index: Value, mut p: Program) -> Value {
-    emit(SharedLoadAt, U, word.slot, index, NONE, NONE, mut p)
+pub fn shared_load_at(array: Tile, index: Value, mut p: Program) -> Value {
+    emit(SharedLoadAt, array.slot.ty, array.slot, index, NONE, NONE, mut p)
 }
 
 pub fn shared_store(word: Shared, value: Value, mut p: Program) {
     let _ = emit(SharedStore, U, word.slot, value, NONE, NONE, mut p)
 }
 
-pub fn shared_store_at(word: Shared, index: Value, value: Value, mut p: Program) {
-    let _ = emit(SharedStoreAt, U, word.slot, index, value, NONE, mut p)
+pub fn shared_store_at(array: Tile, index: Value, value: Value, mut p: Program) {
+    let _ = emit(SharedStoreAt, array.slot.ty, array.slot, index, value, NONE, mut p)
 }
 
 pub fn shared_add(word: Shared, delta: Value, mut p: Program) -> Value {
     emit(SharedAdd, U, word.slot, delta, NONE, NONE, mut p)
-}
-
-pub fn shared_add_at(word: Shared, index: Value, delta: Value, mut p: Program) -> Value {
-    emit(SharedAddAt, U, word.slot, index, delta, NONE, mut p)
-}
-
-pub fn subgroup_add(value: Value, mut p: Program) -> Value {
-    emit(SubgroupAdd, value.ty, value, NONE, NONE, NONE, mut p)
-}
-
-pub fn subgroup_broadcast(value: Value, index: Value, mut p: Program) -> Value {
-    emit(SubgroupBroadcast, value.ty, value, index, NONE, NONE, mut p)
-}
-
-pub fn subgroup_shuffle(value: Value, index: Value, mut p: Program) -> Value {
-    emit(SubgroupShuffle, value.ty, value, index, NONE, NONE, mut p)
 }
 
 pub fn atomic_add(buffer: Value, word: Value, delta: Value, mut p: Program) -> Value {

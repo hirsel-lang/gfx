@@ -176,12 +176,8 @@ fn valid_math(n: Node) -> bool {
             | shader.SharedStore
             | shader.SharedStoreAt
             | shader.SharedAdd
-            | shader.SharedAddAt
             | shader.AtomicAdd
             | shader.Barrier
-            | shader.SubgroupAdd
-            | shader.SubgroupBroadcast
-            | shader.SubgroupShuffle
             | shader.End => true,
     }
 }
@@ -198,7 +194,7 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
         match use_code {
             LocalGet | LocalSet => return definition == LocalVar,
             SharedStore | SharedAdd | SharedLoad => return definition == SharedVar,
-            SharedStoreAt | SharedAddAt | SharedLoadAt => match definition {
+            SharedStoreAt | SharedLoadAt => match definition {
                 SharedArray(_) => return true,
                 shader.Literal(..)
                     | shader.Invalid
@@ -231,12 +227,8 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
                     | shader.SharedStore
                     | shader.SharedStoreAt
                     | shader.SharedAdd
-                    | shader.SharedAddAt
                     | shader.AtomicAdd
                     | shader.Barrier
-                    | shader.SubgroupAdd
-                    | shader.SubgroupBroadcast
-                    | shader.SubgroupShuffle
                     | shader.End => return false,
             },
             shader.Literal(..)
@@ -266,9 +258,6 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
                 | shader.SharedArray(..)
                 | shader.AtomicAdd
                 | shader.Barrier
-                | shader.SubgroupAdd
-                | shader.SubgroupBroadcast
-                | shader.SubgroupShuffle
                 | shader.End => (),
         }
     }
@@ -307,11 +296,7 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
             | shader.SharedLoad
             | shader.SharedLoadAt
             | shader.SharedAdd
-            | shader.SharedAddAt
-            | shader.AtomicAdd
-            | shader.SubgroupAdd
-            | shader.SubgroupBroadcast
-            | shader.SubgroupShuffle => true,
+            | shader.AtomicAdd => true,
     }
 }
 
@@ -330,7 +315,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
         return Error(layout)
     }
     let compute = if let Compute(x, y, z) = p.stage {
-        if x == 0 || y == 0 || z == 0 || x > 1024 || y > 1024 || z > 64 || x * y * z > 1024 {
+        if x == 0 || y == 0 || z == 0 {
             return Error(layout)
         }
         true
@@ -338,7 +323,6 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
         false
     }
     let mut complete = compute
-    let mut shared_count = 0u32
     let mut ports: List[Port] = list.new()
     let mut live: List[bool] = list.new()
     let mut scopes: List[Scope] = list.new()
@@ -418,13 +402,14 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                 if !compute {
                     return Error(stage)
                 }
-                if (n.code == Barrier || n.code == SharedVar) && depth != 0 {
+                if n.code == SharedVar && depth != 0 {
                     return Error(control)
                 }
-                if n.code == SharedVar {
-                    shared_count += 1
-                    if shared_count > 4096 {
-                        return Error(layout)
+                if n.code == Barrier {
+                    for scope in scopes {
+                        if !scope.looping {
+                            return Error(control)
+                        }
                     }
                 }
                 if (n.code == SharedStore || n.code == SharedAdd) && b != U {
@@ -432,50 +417,30 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                 }
             },
             SharedArray(count) => {
-                if !compute || depth != 0 || count == 0 || count > 4096 {
-                    return Error(
-                        if count == 0 || count > 4096 {
-                            layout
-                        } else {
-                            stage
-                        },
-                    )
+                if !compute {
+                    return Error(stage)
                 }
-            },
-            SharedLoadAt | SharedStoreAt | SharedAddAt => {
-                if !compute || depth != 0 || a != U || b != U {
-                    return Error(
-                        if depth != 0 {
-                            control
-                        } else {
-                            bad
-                        },
-                    )
+                if count == 0 {
+                    return Error(layout)
                 }
-                if (n.code == SharedStoreAt || n.code == SharedAddAt) && c != U {
+                if n.ty.kind == Truth {
                     return Error(bad)
                 }
             },
-            SubgroupAdd => {
-                if !compute || !valid_math(n) {
-                    return Error(
-                        if !compute {
-                            stage
-                        } else {
-                            bad
-                        },
-                    )
+            SharedLoadAt | SharedStoreAt => {
+                if !compute {
+                    return Error(stage)
                 }
-            },
-            SubgroupBroadcast | SubgroupShuffle => {
-                if !compute || b != U || !valid_math(n) {
-                    return Error(
-                        if !compute {
-                            stage
-                        } else {
-                            bad
-                        },
-                    )
+                if b != U || n.ty != a || (n.code == SharedStoreAt && c != a) {
+                    return Error(bad)
+                }
+                let SharedArray(count) = p.nodes[n.args[0].id - 1].code else {
+                    return Error(bad)
+                }
+                if let Literal(index) = p.nodes[n.args[1].id - 1].code {
+                    if index >= count {
+                        return Error(layout)
+                    }
                 }
             },
             BeginIf | BeginLoop => {
@@ -593,12 +558,8 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                 | shader.SharedStore
                 | shader.SharedStoreAt
                 | shader.SharedAdd
-                | shader.SharedAddAt
                 | shader.AtomicAdd
                 | shader.Barrier
-                | shader.SubgroupAdd
-                | shader.SubgroupBroadcast
-                | shader.SubgroupShuffle
                 | shader.End => if !valid_math(n) {
                 return Error(bad)
             },

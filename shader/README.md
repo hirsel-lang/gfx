@@ -55,7 +55,20 @@ The `hirsel` field contains a complete module with the stage accessors and a `me
 
 * `Compute(x: 64, y: 1, z: 1)` matches the gfx Metal dispatch size. SPIR-V records the local size in the entry execution mode. Metal dispatch dimensions come from the host. Read `GridId` as `shader.U3` and `LocalIndex` as `shader.U`.
 * Use `local` with an initial value and `get` and `set` to carry values across branches and loop iterations. `begin_loop` repeats through `end`. Include a `break_if` for the innermost loop. `continue_if` jumps to its next iteration. A value defined in a branch or loop expires at its end.
-* `shared_word` allocates an uninitialized atomic uint. Initialize it with `shared_store` from a designated invocation, then call `group_barrier` at entry scope before other invocations read it. The barrier synchronizes workgroup memory. `shared_add` and storage-buffer `atomic_add` are relaxed and return the previous value.
+* In 1.1, `shared_array(element, count, mut p)` declares a plain workgroup array of numeric scalars or vectors. Each has its own length. Use `shared_store_at(array, index, value, mut p)` and `shared_load_at(array, index, mut p)` in any block. Indices must be unsigned scalar words. Literal bounds are checked. The caller proves dynamic bounds.
+* `shared_word` declares an independent atomic uint at entry. Initialize it with `shared_store` from one invocation before other invocations read it. `shared_add` and storage-buffer `atomic_add` are relaxed and return the previous value.
+* `group_barrier` synchronizes workgroup memory. Place one after filling a tile and another before overwriting it. Every invocation must reach the same barriers in the same order. The builder rejects barriers inside branches. In loops the caller must ensure uniform iteration and exit.
+
+## Floating point
+
+`unary(Log, x, mut p)` computes the natural logarithm. `Tanh` computes hyperbolic tangent. Both accept float scalars and vectors. `fast(p)` permits contraction and is the default. `strict(p)` changes code generation for basic arithmetic.
+
+* SPIR-V decorates float add, subtract, multiply and divide with `NoContraction`. The [Vulkan SPIR-V environment](https://docs.vulkan.org/spec/latest/appendices/spirvenv.html) says “If the NoContraction decoration is applied then operations may not be rearranged”. This covers the decorated operations, including the multiply and add of a possible fused operation. No rounding, denormal-preservation or signed-zero/infinity/NaN mode is requested. The device may flush denormals.
+* Metal emits `#pragma STDC FP_CONTRACT OFF` at the start of the function. The [Metal Shading Language specification](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf), section 1.6.3, says “Using off disables contractions”. Reassociation is a separate optimization. This API makes no Metal reassociation or cross-device bit identity guarantee.
+
+The Vulkan single-precision tables give “Correctly rounded” for add, subtract and multiply, 2.5 ULP for division with a nonzero divisor magnitude in [2⁻¹²⁶, 2¹²⁶], 3 + 2|x| ULP for exp and 2 ULP for inverse square root. Log has “3 ULP outside the range [0.5, 2.0]” and absolute error below 2⁻²¹ inside it. Tanh inherits sinh/cosh using (exp(x) ± exp(−x))/2.
+
+The [dispatch law](../tests/headless/compute.hirsel) checks log(1.5) against 2⁻²¹ and tanh(1) against a conservative absolute bound of 1.25 × 10⁻⁶. At ±1 the two exponential errors are bounded by 5 × 2⁻²² and 5 × 2⁻²⁵. Half their sum plus 2⁻²³ for rounding bounds each half-sum or half-difference. Propagating both errors through the ratio and adding 2.5 × 2⁻²⁴ for division gives less than the chosen bound. The strict test squares 1 + 2⁻²³ then subtracts 1 + 2⁻²². Separate rounding to nearest leaves zero, while a fused operation retains 2⁻⁴⁶. Scaling that residue and iterating an exact recurrence makes the readback distinguish the two paths.
 
 ## Backend law
 
