@@ -254,13 +254,10 @@ fn check_indices(
     Ok(())
 }
 
-// Writes to `out`, for each checked index of a draw, the number of its vertex in first-use order.
-// `target` has a number for each vertex of the mesh, at first UNUSED. `source` gets the old vertex of
-// each new one from `kept` on. Returns the new end of `source`. The index is moved with a subtraction:
-// after an addition, the test before the loop wants room in `target` for every 16-bit index, and a
-// smaller mesh takes the slow loop.
+// Rewrite only this draw's slots, in place. Its table is exactly one draw long, so looking up
+// an old index also checks it. An index below the base wraps past the end of the table.
+// `source` holds absolute vertex numbers, even when the draw uses relative indices.
 fn number[I: integer](
-    indices: Bytes,
     mut out: Bytes,
     draw: DrawRange,
     old_base: u64,
@@ -268,26 +265,27 @@ fn number[I: integer](
     mut target: List[u32],
     mut source: List[u32],
     kept: u64,
-) -> u64 noalloc {
-    let mut at = draw.first_index * bytes[I]
-    let end = at + draw.index_count * bytes[I]
-    let to_new = int.wrapping_sub(new_base, kept)
-    let shift = int.wrapping_sub(old_base, draw.first_vertex)
+) -> Result[u64, MeshError] noalloc {
+    let first = draw.first_vertex
+    let offset = kept - new_base
     let mut next = kept
-    while at < end {
-        let index: u64 = int.narrow(list.word_le::[I](indices, at))
-        let old = int.wrapping_sub(index, shift)
-        let mut new = target[old]
+    for k in draw.first_index .. draw.first_index + draw.index_count {
+        let at = int.wrapping_mul(k, bytes[I])
+        let index: u64 = int.narrow(list.word_le::[I](out, at))
+        let old = int.wrapping_sub(index, old_base)
+        let Some(known) = list.get(target, old) else {
+            return Error(IndexOutOfRange(k))
+        }
+        let mut new = known
         if new == UNUSED {
-            new = int.truncate(int.wrapping_add(next, to_new))
+            new = int.truncate(int.wrapping_sub(next, offset))
             target[old] = new
-            source[next] = int.truncate(old)
+            source[next] = int.truncate(int.wrapping_add(first, old))
             next += 1
         }
         list.set_word_le(mut out, at, (int.truncate((int.widen(new) : u64)) : I))
-        at += bytes[I]
     }
-    next
+    Ok(next)
 }
 
 // Hashes the rows that a block of indices sees first and prefetches their slots. The 32-byte hash is
@@ -542,9 +540,9 @@ fn number_as(
     Ok((take target, end))
 }
 
-// Numbers one draw without merging. Returns the new end of `source`.
+// Reuse the table's storage across disjoint draws, resetting even previously numbered slots.
+// Returns the new end of `source`.
 fn order_as(
-    indices: Bytes,
     format: IndexFormat,
     mut out: Bytes,
     draw: DrawRange,
@@ -554,31 +552,12 @@ fn order_as(
     mut source: List[u32],
     kept: u64,
 ) -> Result[u64, MeshError] {
-    check_indices(indices, format, draw, old_base)?
-    Ok(
-        match format {
-            U16 => number::[u16](
-                indices,
-                mut out,
-                draw,
-                old_base,
-                new_base,
-                mut target,
-                mut source,
-                kept,
-            ),
-            U32 => number::[u32](
-                indices,
-                mut out,
-                draw,
-                old_base,
-                new_base,
-                mut target,
-                mut source,
-                kept,
-            ),
-        },
-    )
+    list.truncate(mut target, 0)
+    list.fill(mut target, draw.vertex_count, UNUSED)
+    match format {
+        U16 => number::[u16](mut out, draw, old_base, new_base, mut target, mut source, kept),
+        U32 => number::[u32](mut out, draw, old_base, new_base, mut target, mut source, kept),
+    }
 }
 
 // Appends the rows that `source` names. 32-byte rows are written over a block of zeros, which costs
@@ -629,15 +608,8 @@ fn rewrite_draws(
         indices: copy_of(indices),
         draws: list.with_capacity(list.len(draws)),
     )
-    let mut source: List[u32] = list.filled(count, 0)
-    let mut target: List[u32] = list.filled(
-        if merge {
-            0
-        } else {
-            count
-        },
-        UNUSED,
-    )
+    let mut source: List[u32] = list.filled(order.min(count, slots), 0)
+    let mut target: List[u32] = []
     let mut kept: u64 = 0
     let mut vertex_end: u64 = 0
     let mut index_end: u64 = 0
@@ -658,8 +630,8 @@ fn rewrite_draws(
             Buffer => (draw.first_vertex, first),
             Draw => (0, 0),
         }
-        let rows = list.slice(vertices, draw.first_vertex * stride, vertex_end * stride)
         if merge {
+            let rows = list.slice(vertices, draw.first_vertex * stride, vertex_end * stride)
             let (
                 _,
                 end,
@@ -678,7 +650,6 @@ fn rewrite_draws(
             kept = end
         } else {
             kept = order_as(
-                indices,
                 format,
                 mut mesh.indices,
                 draw,
@@ -766,8 +737,8 @@ pub fn order_remap(
     let draw = whole(index_count(indices, format)?, vertex_count)
     let mut out = copy_of(indices)
     let mut source: List[u32] = list.filled(draw.vertex_count, 0)
-    let mut target: List[u32] = list.filled(vertex_count, UNUSED)
-    let end = order_as(indices, format, mut out, draw, 0, 0, mut target, mut source, 0)?
+    let mut target: List[u32] = []
+    let end = order_as(format, mut out, draw, 0, 0, mut target, mut source, 0)?
     list.truncate(mut source, end)
     Ok(VertexRemap(target: take target, source: take source))
 }
