@@ -56,6 +56,7 @@ jobs:
         hirsel.ai/gfx@1/vulkan/native_frame
         hirsel.ai/gfx@1/vulkan/win32_events_scale_and_report_loss
         hirsel.ai/gfx@1/mesh_laws/matching_tags_still_compare_full_vertices
+      floors: '{". --grant Fs --fixture package=.": 33}'
       setup: sudo apt-get update && sudo apt-get install -y libvulkan-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
       # The frame loop recovers after Vulkan and Wayland pressure.
       checks: |
