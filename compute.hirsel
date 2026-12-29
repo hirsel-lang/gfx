@@ -1,0 +1,216 @@
+//! Checked dispatch accepts the shader builder's single-entry, fixed-size compute modules.
+type Dispatch {
+    max_count: Inline[u32, 3],
+    push_bytes: u32
+}
+
+type Kernel {
+    local_size: Inline[u32, 3],
+    shared_bytes: u64,
+    push_bytes: u64
+}
+
+fn word_at(code: Bytes, i: u64) -> u32 {
+    list.word_le(code, 4 * i)
+}
+
+// The builder emits types and constants before their uses. Each id denotes a byte
+// size or a literal array length. Before OpTypeStruct, count its packed word offsets.
+fn kernel_layout(code: Bytes) -> Result[Kernel, GfxError] {
+    let n = list.len(code) / 4
+    if n < 5 || list.len(code) % 4 != 0 || word_at(code, 0) != 0x07230203 {
+        return Error(invalid())
+    }
+    let bound = word_at(code, 3)
+    if bound == 0 || (int.widen(bound) : u64) > n {
+        return Error(invalid())
+    }
+    let mut sizes: List[u64] = []
+    list.fill(mut sizes, int.widen(bound), 0)
+    let mut kernel = Kernel(local_size: [0, 0, 0], shared_bytes: 0, push_bytes: 0)
+    let mut entry = 0u32
+    let mut i = 5u64
+    while i < n {
+        let header = word_at(code, i)
+        let count: u64 = int.widen(header >> 16)
+        let op = header & 65535
+        if count == 0 || count > n - i {
+            return Error(invalid())
+        }
+        if op == 54 {
+            break
+        }
+        if count >= 3 {
+            let a = word_at(code, i + 1)
+            let b = word_at(code, i + 2)
+            if op == 15 {
+                if entry != 0 || a != 5 {
+                    return Error(unsupported())
+                }
+                entry = b
+            } else if op == 16 && count == 6 && a == entry && b == 17 {
+                kernel
+                    .local_size = [word_at(code, i + 3), word_at(code, i + 4), word_at(code, i + 5)]
+            } else if (op == 21 || op == 22) && b == 32 && a < bound {
+                sizes[a] = 4
+            } else if op == 72 && count == 5 && a < bound && word_at(code, i + 3) == 35 {
+                if int.widen(word_at(code, i + 4)) == 4u64 * int.widen(b) {
+                    sizes[a] += 1
+                }
+            } else if op == 30 && a < bound {
+                let packed = sizes[a] == count - 2
+                sizes[a] = 0
+                if packed && count == 3 && b < bound {
+                    sizes[a] = sizes[b]
+                } else if packed {
+                    for j in i + 2 .. i + count {
+                        let member = word_at(code, j)
+                        if member >= bound || sizes[member] != 4 {
+                            sizes[a] = 0
+                            break
+                        }
+                        sizes[a] += 4
+                    }
+                }
+            } else if count == 4 {
+                let c = word_at(code, i + 3)
+                if op == 43 && b < bound {
+                    sizes[b] = int.widen(c)
+                } else if op == 23 && a < bound && b < bound && c >= 2 && c <= 4 {
+                    sizes[a] = if c == 2 {
+                        8
+                    } else {
+                        16
+                    }
+                } else if op == 28 && a < bound && b < bound && c < bound {
+                    let Some(byte_count) = int.checked_mul(sizes[b], sizes[c]) else {
+                        return Error(invalid())
+                    }
+                    sizes[a] = byte_count
+                } else if op == 32 && a < bound && c < bound {
+                    sizes[a] = sizes[c]
+                } else if op == 59 && (c == 4 || c == 9) {
+                    if a >= bound || sizes[a] == 0 {
+                        return Error(unsupported())
+                    }
+                    if c == 4 {
+                        let Some(byte_count) = int.checked_add(kernel.shared_bytes, sizes[a]) else {
+                            return Error(limit("maxComputeSharedMemorySize"))
+                        }
+                        kernel.shared_bytes = byte_count
+                    } else {
+                        kernel.push_bytes = sizes[a]
+                    }
+                }
+            }
+        }
+        i += count
+    }
+    if entry == 0
+        || kernel.local_size[0] == 0
+        || kernel.local_size[1] == 0
+        || kernel.local_size[2] == 0 {
+        return Error(unsupported())
+    }
+    Ok(kernel)
+}
+
+fn dispatch_limits(kernel: Kernel, caps: ComputeCapabilities) -> Result[Dispatch, GfxError] {
+    let mut remaining = caps.max_workgroup_invocations
+    for axis in 0u64 .. 3 {
+        let size = kernel.local_size[axis]
+        if size > caps.max_workgroup_size[axis] {
+            return Error(limit("maxComputeWorkGroupSize[\(axis)]"))
+        }
+        remaining /= size
+    }
+    if remaining == 0 {
+        return Error(limit("maxComputeWorkGroupInvocations"))
+    }
+    if kernel.shared_bytes > int.widen(caps.max_shared_memory_bytes) {
+        return Error(limit("maxComputeSharedMemorySize"))
+    }
+    if kernel.push_bytes > int.widen(caps.max_push_constant_bytes) || kernel.push_bytes > 128 {
+        return Error(limit("maxPushConstantsSize"))
+    }
+    if caps.backend_id == BACKEND_METAL && kernel.local_size != [64, 1, 1] {
+        return Error(GfxError(code: ERR_UNSUPPORTED, message: "gfx: Metal requires 64x1x1"))
+    }
+    Ok(Dispatch(max_count: caps.max_workgroup_count, push_bytes: int.narrow(kernel.push_bytes)))
+}
+
+/// Pass shader.bytes_le(compiled) on both backends. On Metal first load the matching MSL library.
+pub fn create_checked_compute_pipeline(
+    mut ctx: Context,
+    code: Bytes,
+) -> Result[Pipeline, GfxError] waits {
+    let caps = compute_capabilities(ctx)?
+    let limits = dispatch_limits(kernel_layout(code)?, caps)?
+    let mut pipeline = if caps.backend_id == BACKEND_METAL {
+        let entry = vulkan.entry(code, 5) ?=> map_failure
+        create_compute_pipeline(
+            mut ctx,
+            list.slice(entry, 0, list.len(entry) - 1),
+            [],
+            limits.push_bytes,
+        )?
+    } else {
+        create_compute_pipeline(mut ctx, code, [], limits.push_bytes)?
+    }
+    pipeline.dispatch = Some(limits)
+    Ok(take pipeline)
+}
+
+pub fn check_dispatch(
+    pipeline: Pipeline,
+    groups: Inline[u32, 3],
+    push_bytes: u64,
+) -> Result[(), GfxError] {
+    let Some(limits) = pipeline.dispatch else {
+        return Error(GfxError(
+            code: ERR_INVALID_ARG,
+            message: "gfx: expected a checked compute pipeline",
+        ))
+    }
+    for axis in 0u64 .. 3 {
+        if groups[axis] == 0 || groups[axis] > limits.max_count[axis] {
+            return Error(limit("maxComputeWorkGroupCount[\(axis)]"))
+        }
+    }
+    if push_bytes != int.widen(limits.push_bytes) {
+        return Error(GfxError(code: ERR_INVALID_ARG, message: "gfx: wrong compute push size"))
+    }
+    Ok(())
+}
+
+/// Allocate device-local state without a host mapping. Upload and download via copy_buffer.
+pub fn create_compute_storage(mut ctx: Context, words: u64) -> Result[Buffer, GfxError] waits {
+    let caps = compute_capabilities(ctx)?
+    if words > caps.max_storage_buffer_bytes / 4 {
+        return Error(limit("maxStorageBufferRange"))
+    }
+    make_buffer(mut ctx, 4 * words, USAGE_STORAGE | USAGE_DEVICE_ONLY | vulkan.UNMAPPED, None)
+}
+
+/// Check a plan's half-open range of 32-bit words and obtain the storage binding.
+pub fn storage_words(
+    ctx: Context,
+    buffer: Buffer,
+    first: u64,
+    count: u64,
+) -> Result[u32, GfxError] waits {
+    if buffer.owner_id != ctx.owner_id || buffer.usage & USAGE_STORAGE == 0 {
+        return Error(invalid())
+    }
+    let words = buffer.size_bytes / 4
+    if first > words || count > words - first {
+        return Error(GfxError(
+            code: ERR_INVALID_ARG,
+            message: "gfx: storage word range outside buffer",
+        ))
+    }
+    if buffer.size_bytes > compute_capabilities(ctx)?.max_storage_buffer_bytes {
+        return Error(limit("maxStorageBufferRange"))
+    }
+    Ok(buffer.id)
+}

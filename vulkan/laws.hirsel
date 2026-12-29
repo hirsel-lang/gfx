@@ -31,7 +31,9 @@ fn reference_abi() {
 
 fn timing_law() {
     let mut props = block(824)
-    words(mut props, 8, [0x1002, 0x150e, 1])
+    words(mut props, 4, [731, 0x1002, 0x150e, 1])
+    words(mut props, 324, [134217728, 256])
+    words(mut props, 512, [32768, 65535, 65536, 65537, 512, 512, 256, 64])
     list.copy_from_slice(mut props.data, 20, string.as_bytes("Example adapter"))
     word(mut props, 720, 0x3f000000)
     let mut data = block(1024)
@@ -45,7 +47,7 @@ fn timing_law() {
     assert(delayed.available == 1)
     wide(mut data, 1016, 1)
     let complete = unpack_queries(9, marks, data.data)
-    let no_gpu = adapter_properties(props.data, 0, 0)
+    let no_gpu = adapter_properties(props.data, 0)
     match duration(no_gpu, complete, 9, 0, 63) {
         NoTimestamps => (),
         vulkan.NotRequested
@@ -54,11 +56,19 @@ fn timing_law() {
             | vulkan.Nanoseconds(..) => fail("missing timestamp support reported as a measurement"),
     }
     for bits in 32u32 .. 65u32 {
-        let a = adapter_properties(props.data, bits, 0)
+        let a = adapter_properties(props.data, bits)
         assert(
             a.name == "Example adapter"
                 && a.device_type == 1
                 && a.vendor_id == 0x1002
+                && a.driver_version == 731
+                && a.device_id == 0x150e
+                && a.max_storage_buffer_bytes == 134217728
+                && a.max_push_constant_bytes == 256
+                && a.max_shared_memory_bytes == 32768
+                && a.max_workgroup_count == [65535, 65536, 65537]
+                && a.max_workgroup_invocations == 512
+                && a.max_workgroup_size == [512, 256, 64]
                 && a.backend_id == 2,
         )
         match duration(a, delayed, 9, 0, 63) {

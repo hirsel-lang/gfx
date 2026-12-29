@@ -10,6 +10,7 @@ thread and ship without native archives or a package build script.
 | Path | Description |
 | --- | --- |
 | `gfx.hirsel` | Public context, resources, frame, input, and upload API |
+| `compute.hirsel`, [shader](shader/README.md) | Checked headless dispatch and typed shader builder |
 | `vulkan/` | Vulkan packet projection, device, frame, pipeline, Wayland, Win32, and input implementation |
 | `metal/` | Metal commands, counters, resources, AppKit windowing, and input |
 | `native.hirsel` | Target-specific System bindings |
@@ -76,6 +77,54 @@ preserves list order and rejects stale or wrong-slot destinations.
 Use `gpu_time(mut ctx, frame_id, first, last)` to read elapsed time between
 two timestamp commands. Handle `NotReady` before completion, `Expired` after
 slot reuse and `Unsupported` on devices without the required counters.
+
+## Headless compute in 1.8
+
+Create a context with `FLAG_HEADLESS`. Add `FLAG_GPU_REQUIRED` to exclude CPU
+and unknown Vulkan devices. `compute_capabilities(ctx)` reports the adapter,
+driver version (raw Vulkan word), workgroup limits, storage range and timestamp
+support. Metal reports its device name and conservative backend limits. Its
+vendor, device and driver numbers are unavailable and reported as zero.
+Use `check_compute_capabilities` for plan requirements.
+
+1. Compile a [shader](shader/README.md). On Metal first call `load_shader_library`
+   with the matching MSL. Pass `shader.bytes_le(compiled)` to
+   `create_checked_compute_pipeline(mut ctx, code)` on both platforms. It reads
+   the builder's single compute entry, fixed local size, workgroup arrays, atomic
+   words and push block. Three-lane vectors reserve four lanes. The Metal encoder
+   dispatches 64×1×1 and requires that shape. Other shader layouts, including
+   specialization-dependent sizes, are outside this API.
+2. Allocate unmapped state with `create_compute_storage(mut ctx, words)`. Use
+   `cmd.copy_buffer` to transfer to or from staging and readback buffers.
+   `storage_words(ctx, buffer, first, count)` checks the buffer and word range
+   and returns the binding. Check the entire address span of each strided view
+   when building the plan. Vulkan [shader memory access rules](https://docs.vulkan.org/spec/latest/chapters/shaders.html#shaders-robust-buffer-access)
+   require in-bounds access here. A dynamic index has no zero-fill guarantee.
+3. `cmd.dispatch_checked(mut enc, pipeline, gx, gy, gz, push)` checks group
+   counts and the exact push size before writing a bind, push and dispatch.
+   Vulkan checks use [physical device limits](https://docs.vulkan.org/spec/latest/chapters/limits.html#limits-maxComputeWorkGroupCount).
+   The error names the exceeded limit. Insert `cmd.barrier` at dependencies.
+4. `compute_submit(mut ctx, cmd.finish(take enc))` returns a ticket, or
+   `STATUS_BUSY` when the next frame slot is occupied. Call
+   `compute_wait(mut ctx, ticket, timeout_ns, pause)` with a scoped callback
+   such as `scoped fn(ns: u64) waits { std.clock.sleep_ns(clock, ns) }`.
+   Metal uses it between status checks. Vulkan waits on a fence. Zero polls.
+   `TimedOut` preserves the ticket for a second wait. Reuse resources after
+   `Completed`. A timeout does not cancel work.
+
+The caller splits long kernels into bounded tiles and batches, passing the tile
+base through push constants. Only the plan knows which reductions, memory
+dependencies and loop bounds permit a split. Keep buffers and pipelines across
+submissions, and measure completed batches when choosing the tile budget.
+The [Linux i915 heartbeat](https://github.com/torvalds/linux/blob/v7.0/drivers/gpu/drm/i915/gt/intel_engine_heartbeat.c)
+detects stalled progress and failed preemption. It specifies no wall-clock
+deadline for an individual submission. A legal workgroup count alone gives no
+duration guarantee.
+
+See [the headless law](tests/headless/compute.hirsel) for a complete example.
+On Linux, set `VK_DRIVER_FILES` to one driver manifest, `GFX_ADAPTER` to `gpu`
+or `software` and `GFX_VALIDATE_SPIRV=1` before running
+`tools/headless.sh hirsel --test-timeout 300 -j 2` with SPIRV-Tools installed.
 
 ## Window and input
 

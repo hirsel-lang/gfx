@@ -92,12 +92,6 @@ pub type Encoder {
     buf: Bytes
 }
 
-pub type DispatchLimits {
-    max_count: Inline[u32, 3],
-    max_invocations: u32,
-    local_size: Inline[u32, 3]
-}
-
 pub type Packet =
     Barrier(flags: u32, src_stage: u32, dst_stage: u32, src_access: u32, dst_access: u32)
     | CopyBuffer(src_buf: u32, dst_buf: u32, src_off: u64, dst_off: u64, size: u64)
@@ -309,28 +303,19 @@ pub fn dispatch(mut enc: Encoder, gx: u32, gy: u32, gz: u32) {
     list.put_word_le(mut enc.buf, gz)
 }
 
+/// Validate the whole dispatch before emitting any commands, including the pipeline bind.
 pub fn dispatch_checked(
     mut enc: Encoder,
+    pipeline: gfx.Pipeline,
     gx: u32,
     gy: u32,
     gz: u32,
-    limits: DispatchLimits,
+    push: Bytes,
 ) -> Result[(), gfx.GfxError] {
-    if gx == 0
-        || gy == 0
-        || gz == 0
-        || gx > limits.max_count[0]
-        || gy > limits.max_count[1]
-        || gz > limits.max_count[2]
-        || limits.local_size[0] == 0
-        || limits.local_size[1] == 0
-        || limits.local_size[2] == 0
-        || limits.local_size[0] > 1024
-        || limits.local_size[1] > 1024
-        || limits.local_size[2] > 64
-        || limits.local_size[0] * limits.local_size[1] * limits.local_size[2]
-            > limits.max_invocations {
-        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    gfx.check_dispatch(pipeline, [gx, gy, gz], list.len(push))?
+    bind_compute(mut enc, gfx.pipeline_id(pipeline))
+    if !list.is_empty(push) {
+        push_const(mut enc, STAGE_COMPUTE, 0, push)?
     }
     dispatch(mut enc, gx, gy, gz)
     Ok(())

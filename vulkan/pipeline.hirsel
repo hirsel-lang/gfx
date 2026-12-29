@@ -32,7 +32,7 @@ fn pipeline_slot(mut c: Context, requested: u32) -> Result[u64, Failure] {
     Ok(slot)
 }
 
-fn entry(spv: Bytes, model: u32) -> Result[Bytes, Failure] {
+pub fn entry(spv: Bytes, model: u32) -> Result[Bytes, Failure] {
     let n = list.len(spv)
     if n < 20 || n % 4 != 0 || u32_at(spv, 0) != 0x07230203 {
         return Error(Invalid)

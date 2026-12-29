@@ -1347,7 +1347,11 @@ fn headless_draws_the_expected_image(
 }
 
 @test
-fn headless_compute_dispatch(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.GfxError] waits {
+fn headless_compute_dispatch(
+    f: Foreign[gpu.Gfx],
+    shaders: Dir,
+    clock: Clock,
+) -> Result[(), gpu.GfxError] waits {
     let mut ctx = match gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", []) {
         Ok(c) => c,
         Error(_) => fail("create context"),
@@ -1410,7 +1414,6 @@ fn headless_compute_dispatch(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gp
             push_constant_bytes: 32,
             shared_memory_bytes: 0,
             workgroup_invocations: 64,
-            subgroup_size: 0,
             timestamps: false,
             require_gpu: false,
         ),
@@ -1419,17 +1422,14 @@ fn headless_compute_dispatch(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gp
         Error(_) => fail("capability check"),
     }
     assert(checked.adapter_name == caps.adapter_name)
-    let pipeline = match gpu.create_compute_pipeline(
+    let pipeline = match gpu.create_checked_compute_pipeline(
         mut ctx,
         shader(shaders, "voxel_cull.spv"),
-        [],
-        32,
     ) {
         Ok(p) => p,
         Error(_) => fail("compute pipeline"),
     }
     let mut enc = gpu.cmd.new_encoder(128)
-    gpu.cmd.bind_compute(mut enc, gpu.pipeline_id(pipeline))
     let mut push: Bytes = list.with_capacity(32)
     list.put_word_le(mut push, gpu.buffer_id(blocks))
     list.put_word_le(mut push, gpu.buffer_id(cull))
@@ -1439,25 +1439,27 @@ fn headless_compute_dispatch(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gp
     list.put_word_le(mut push, 0u32)
     list.put_word_le(mut push, 0u32)
     list.put_word_le(mut push, 0u32)
-    gpu.cmd.push_const(mut enc, gpu.cmd.STAGE_COMPUTE, 0, push)?
-    gpu.cmd.dispatch_checked(
-        mut enc,
-        1,
-        1,
-        1,
-        gpu.cmd.DispatchLimits(
-            max_count: caps.max_workgroup_count,
-            max_invocations: caps.max_workgroup_invocations,
-            local_size: [64, 1, 1],
-        ),
-    )?
+    gpu.cmd.dispatch_checked(mut enc, pipeline, 1, 1, 1, push)?
     let submission = match gpu.compute_submit(mut ctx, gpu.cmd.finish(take enc)) {
         Ok(s) => s,
         Error(_) => fail("compute submit"),
     }
-    assert(submission.adapter_name == caps.adapter_name)
-    let _ = gpu.compute_wait(mut ctx, submission, 0)?
-    match gpu.compute_wait(mut ctx, submission, 1000000000u64)? {
+    let _ = gpu.compute_wait(
+        mut ctx,
+        submission,
+        0,
+        scoped fn(ns: u64) waits {
+            std.clock.sleep_ns(clock, ns)
+        },
+    )?
+    match gpu.compute_wait(
+        mut ctx,
+        submission,
+        1000000000u64,
+        scoped fn(ns: u64) waits {
+            std.clock.sleep_ns(clock, ns)
+        },
+    )? {
         gpu.Completed => (),
         gpu.TimedOut => fail("compute submission did not finish within one second"),
     }

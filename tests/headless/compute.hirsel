@@ -1,0 +1,301 @@
+type P = shader.Program
+
+type V = shader.Value
+
+fn add(x: V, y: V, mut p: P) -> V {
+    shader.binary(Add, x, y, mut p)
+}
+
+fn tile_kernel() -> P {
+    let mut p = shader.program("exchange", Compute(x: 64, y: 1, z: 1), 1)
+    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let id = shader.lane(shader.input(GridId, shader.U3, mut p), 0, mut p)
+    let buffer = shader.push(0, mut p)
+    let initial = shader.load(buffer, id, mut p)
+    let sum = shader.local(add(initial, id, mut p), mut p)
+    let zero = shader.uint(0, mut p)
+    let one = shader.uint(1, mut p)
+    let two = shader.uint(2, mut p)
+    let last = shader.uint(63, mut p)
+    let peer = shader.binary(Sub, last, lane, mut p)
+    let iteration = shader.local(zero, mut p)
+    let a = shader.shared_array(shader.F, 64, mut p)
+    let b = shader.shared_array(shader.U, 65, mut p)
+    shader.begin_loop(mut p)
+    let pairs = shader.shared_array(shader.F2, 66, mut p)
+    let t = shader.get(iteration, mut p)
+    let x = shader.cast(Float, lane, mut p)
+    let y = shader.cast(Float, t, mut p)
+    shader.begin_if(shader.binary(Le, lane, last, mut p), mut p)
+    shader.shared_store_at(a, lane, add(x, y, mut p), mut p)
+    shader.shared_store_at(b, add(lane, one, mut p), add(add(lane, lane, mut p), t, mut p), mut p)
+    shader.shared_store_at(pairs, add(lane, two, mut p), shader.vec2(x, y, mut p), mut p)
+    shader.end(mut p)
+    shader.group_barrier(mut p)
+    let v = shader.shared_load_at(pairs, add(peer, two, mut p), mut p)
+    let va = shader.shared_load_at(a, peer, mut p)
+    let vb = shader.shared_load_at(b, add(peer, one, mut p), mut p)
+    let first = shader.lane(v, 0, mut p)
+    let pair_sum = add(add(first, first, mut p), shader.lane(v, 1, mut p), mut p)
+    let delta = add(vb, shader.cast(Uint, add(va, pair_sum, mut p), mut p), mut p)
+    shader.set(sum, add(shader.get(sum, mut p), delta, mut p), mut p)
+    shader.group_barrier(mut p)
+    let next = add(t, one, mut p)
+    shader.set(iteration, next, mut p)
+    shader.break_if(shader.binary(Eq, next, shader.uint(16, mut p), mut p), mut p)
+    shader.end(mut p)
+    shader.store(buffer, id, shader.get(sum, mut p), mut p)
+    take p
+}
+
+fn math_kernel() -> P {
+    let mut p = shader.program("strict_math", Compute(x: 64, y: 1, z: 1), 5)
+    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let buffer = shader.push(0, mut p)
+    let x = shader.bits(Float, shader.push(1, mut p), mut p)
+    let rounded = shader.bits(Float, shader.push(2, mut p), mut p)
+    let log_x = shader.bits(Float, shader.push(3, mut p), mut p)
+    let tanh_x = shader.bits(Float, shader.push(4, mut p), mut p)
+    let log = shader.unary(Log, log_x, mut p)
+    let tanh = shader.unary(Tanh, tanh_x, mut p)
+    let residue = shader.binary(Sub, shader.binary(Mul, x, x, mut p), rounded, mut p)
+    let scale = shader.real(70368744177664.0, mut p)
+    let one = shader.real(1.0, mut p)
+    let two = shader.real(2.0, mut p)
+    let mut z = add(one, shader.binary(Mul, residue, scale, mut p), mut p)
+    for _ in 0u64 .. 40 {
+        z = shader.binary(Sub, shader.binary(Mul, z, two, mut p), one, mut p)
+    }
+    for (offset, value) in [(0u32, log), (64u32, tanh), (128u32, z)] {
+        let index = add(lane, shader.uint(offset, mut p), mut p)
+        shader.store(buffer, index, shader.bits(Uint, value, mut p), mut p)
+    }
+    shader.strict(p)
+}
+
+fn report(out: Stdout, text: String) waits {
+    if let Error(_) = stdout.write_line(out, text) {
+        fail("writing compute receipt")
+    }
+}
+
+fn module(out: Stdout, p: P) -> shader.Compiled waits {
+    let c = result.unwrap(shader.compile(p))
+    let mut row = "spirv \(c.entry) "
+    string.push_base64(mut row, shader.bytes_le(c))
+    report(out, row)
+    take c
+}
+
+fn adapter(out: Stdout, caps: gpu.ComputeCapabilities) waits {
+    let kind = if caps.device_type == gpu.DEVICE_CPU {
+        "software device"
+    } else if caps.device_type == gpu.DEVICE_OTHER {
+        "other device"
+    } else {
+        "GPU"
+    }
+    report(
+        out, "adapter=\(caps.adapter_name) vendor_id=\(caps.vendor_id) device_type=\(caps.device_type) driver_version=\(caps.driver_version) \(kind)",
+    )
+    report(
+        out, "maxStorageBufferRange=\(caps.max_storage_buffer_bytes) shared=\(caps.max_shared_memory_bytes) invocations=\(caps.max_workgroup_invocations) timestamp_bits=\(caps.timestamp_valid_bits)",
+    )
+}
+
+fn check_numbers(raw: Bytes) {
+    for lane in 0u64 .. 64 {
+        let log = float.widen(float.from_bits32(list.word_le(raw, 4 * lane)))
+        let tanh = float.widen(float.from_bits32(list.word_le(raw, 256 + 4 * lane)))
+        let strict: u32 = list.word_le(raw, 512 + 4 * lane)
+        assert(float.lt(float.abs(log - 0.40546510810816438), 0.000000476837158203125))
+        assert(float.lt(float.abs(tanh - 0.76159415595576489), 0.00000125))
+        assert(strict == 0x3f800000)
+    }
+}
+
+const GROUPS: u32 = 4096
+
+fn refuses(mut ctx: gpu.Context, out: Stdout, p: P, name: String) waits {
+    let kernel = module(out, p)
+    let Error(e) = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(kernel)) else {
+        fail("pipeline exceeded \(name)")
+    }
+    assert(e.message == "gfx: compute exceeds \(name)")
+}
+
+fn limits(mut ctx: gpu.Context, out: Stdout, caps: gpu.ComputeCapabilities) waits {
+    let stage: shader.Stage = Compute(x: 64, y: 1, z: 1)
+    let mut big = shader.program("too_much_shared", stage, 0)
+    let _ = shader.shared_array(shader.F4, caps.max_shared_memory_bytes / 16, mut big)
+    let _ = shader.shared_word(mut big)
+    refuses(mut ctx, out, big, "maxComputeSharedMemorySize")
+    let width = caps.max_workgroup_size[0]
+    let wide = shader.program("too_wide", Compute(x: width + 1, y: 1, z: 1), 0)
+    refuses(mut ctx, out, wide, "maxComputeWorkGroupSize[0]")
+    let height = caps.max_workgroup_invocations / width + 1
+    if height <= caps.max_workgroup_size[1] {
+        let many = shader.program("too_many", Compute(x: width, y: height, z: 1), 0)
+        refuses(mut ctx, out, many, "maxComputeWorkGroupInvocations")
+    }
+    let Error(e) = gpu.create_compute_storage(mut ctx, caps.max_storage_buffer_bytes / 4 + 1) else {
+        fail("oversized buffer accepted")
+    }
+    assert(e.message == "gfx: compute exceeds maxStorageBufferRange")
+}
+
+fn run(
+    mut ctx: gpu.Context,
+    clock: Clock,
+    out: Stdout,
+    caps: gpu.ComputeCapabilities,
+) -> Result[(), gpu.GfxError] waits {
+    limits(mut ctx, out, caps)
+    let tile = module(out, tile_kernel())
+    let math = module(out, math_kernel())
+    if caps.backend_id == gpu.BACKEND_METAL {
+        let source = "\(tile.metal)\n\(math.metal)"
+        gpu.load_shader_library(mut ctx, string.as_bytes(source))?
+    }
+    let rotate = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(tile))?
+    let numbers = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(math))?
+    let words: u64 = int.widen(GROUPS * 64)
+    let state = gpu.create_compute_storage(mut ctx, words)?
+    assert(!result.is_ok(gpu.upload_u32(mut ctx, state, 0, [1u32])))
+    let result_buffer = gpu.create_buffer(mut ctx, 1280, gpu.USAGE_STORAGE | gpu.USAGE_READBACK)?
+    let staging = gpu.create_buffer(mut ctx, 256, gpu.USAGE_HOST_RING)?
+    let mut seed: List[u32] = []
+    for i in 0u32 .. 64 {
+        list.push(mut seed, 7 * i + 13)
+    }
+    gpu.upload_u32(mut ctx, staging, 0, seed)?
+    let slot = gpu.storage_words(ctx, state, 0, words)?
+    let dest = gpu.storage_words(ctx, result_buffer, 0, 320)?
+    let Error(range) = gpu.storage_words(ctx, state, 1, words) else {
+        fail("accepted a range beyond the device buffer")
+    }
+    assert(range.code == gpu.ERR_INVALID_ARG)
+    assert(!result.is_ok(gpu.storage_words(ctx, state, words, 0xffffffffffffffff)))
+    let mut push: Bytes = []
+    list.put_word_le(mut push, slot)
+    let mut math_push: Bytes = []
+    for value in [dest, 0x3f800001u32, 0x3f800002u32, 0x3fc00000u32, 0x3f800000u32] {
+        list.put_word_le(mut math_push, value)
+    }
+    let mut enc = gpu.cmd.new_encoder(256)
+    let Error(
+        large,
+    ) = gpu.cmd.dispatch_checked(
+        mut enc,
+        rotate,
+        1,
+        caps.max_workgroup_count[1] + 1,
+        1,
+        push,
+    ) else {
+        fail("accepted too many workgroups")
+    }
+    assert(large.message == "gfx: compute exceeds maxComputeWorkGroupCount[1]")
+    assert(gpu.cmd.byte_len(enc) == 0)
+    let mut timed_out = false
+    for step in 0u32 .. 3 {
+        let mut batch = gpu.cmd.new_encoder(384)
+        if step == 0 {
+            gpu.cmd.copy_buffer(mut batch, gpu.buffer_id(staging), slot, 0, 0, 256)
+            gpu.cmd.fill_zero(mut batch, slot, 256, 4 * words - 256)
+        }
+        gpu.cmd.barrier(mut batch, gpu.cmd.BARRIER_ALL, 0, 0, 0, 0)
+        gpu.cmd.dispatch_checked(mut batch, rotate, GROUPS, 1, 1, push)?
+        if step == 2 {
+            gpu.cmd.dispatch_checked(mut batch, numbers, 1, 1, 1, math_push)?
+            gpu.cmd.barrier(mut batch, gpu.cmd.BARRIER_ALL, 0, 0, 0, 0)
+            gpu.cmd.copy_buffer(mut batch, slot, dest, 0, 768, 256)
+            gpu.cmd.copy_buffer(mut batch, slot, dest, 4 * words - 256, 1024, 256)
+        }
+        let ticket = gpu.compute_submit(mut ctx, gpu.cmd.finish(take batch))?
+        if let TimedOut = gpu.compute_wait(
+            mut ctx,
+            ticket,
+            0,
+            scoped fn(ns: u64) waits {
+                std.clock.sleep_ns(clock, ns)
+            },
+        )? {
+            timed_out = true
+        }
+        if let TimedOut = gpu.compute_wait(
+            mut ctx,
+            ticket,
+            5000000000,
+            scoped fn(ns: u64) waits {
+                std.clock.sleep_ns(clock, ns)
+            },
+        )? {
+            fail("second wait timed out")
+        }
+    }
+    assert(timed_out)
+    let mut raw: Bytes = []
+    list.fill(mut raw, 1280, 0)
+    gpu.download_u8(mut ctx, result_buffer, 0, mut raw)?
+    check_numbers(raw)
+    for i in 0u32 .. 128 {
+        let id = if i < 64 {
+            i
+        } else {
+            GROUPS * 64 - 128 + i
+        }
+        let initial = if id < 64 {
+            7 * id + 13
+        } else {
+            0u32
+        }
+        let expected = initial + 3 * (id + 80 * (63 - id % 64) + 360)
+        let actual: u32 = list.word_le(raw, 768 + 4 * int.widen(i))
+        if actual != expected {
+            fail("lane \(id): expected \(expected), got \(actual)")
+        }
+    }
+    report(
+        out,
+        "typed exchange, Log, Tanh, strict, device state x3, limits, range and TimedOut -> Completed passed",
+    )
+    Ok(())
+}
+
+@test
+fn bounded_compute(
+    f: Foreign[gpu.Gfx],
+    clock: Clock,
+    shaders: Dir,
+    out: Stdout,
+) -> Result[(), gpu.GfxError] waits {
+    let mut mode: Bytes = []
+    let _ = result.unwrap(std.file.read(shaders, mut mode, "mode"))
+    let required = mode == b"gpu"
+    assert(required || mode == b"software" || mode == b"any")
+    let flags = if required {
+        gpu.FLAG_HEADLESS | gpu.FLAG_GPU_REQUIRED
+    } else {
+        gpu.FLAG_HEADLESS
+    }
+    let mut ctx = match gpu.create(f, 8, 8, flags, "", []) {
+        Ok(take c) => take c,
+        Error(e) => {
+            if required {
+                let fallback = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
+                adapter(out, gpu.compute_capabilities(fallback)?)
+            }
+            fail("create: \(e.message)")
+        },
+    }
+    let caps = gpu.compute_capabilities(ctx)?
+    adapter(out, caps)
+    if required {
+        assert(caps.device_type >= 1 && caps.device_type <= 3)
+    }
+    if mode == b"software" {
+        assert(caps.device_type == gpu.DEVICE_CPU)
+    }
+    run(mut ctx, clock, out, caps)
+}

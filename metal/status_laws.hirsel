@@ -1,0 +1,11 @@
+@test
+fn command_buffer_lifecycle() {
+    for pending in [0u64, 1u64, 2u64, 3u64] {
+        assert(!result.unwrap(command_completed(pending)))
+    }
+    assert(result.unwrap(command_completed(4)))
+    let Error(e) = command_completed(5) else {
+        fail("failed command buffer reported as pending or complete")
+    }
+    assert(e.code == ERR_DEVICE_LOST)
+}

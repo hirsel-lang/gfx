@@ -1,3 +1,5 @@
+pub const UNMAPPED: u32 = 128
+
 const TEXTURE_SLOTS: u64 = 4096
 
 type Buffer {
@@ -85,6 +87,7 @@ fn allocate(
     c: Context,
     handle: u64,
     image: bool,
+    device_local: bool,
     cached: bool,
 ) -> Result[u64, Failure] waits {
     let mut req = block(24)
@@ -97,7 +100,7 @@ fn allocate(
     let kind = memory_type(
         c.memory,
         u32_at(req.data, 16),
-        if image {
+        if device_local {
             1
         } else {
             6
@@ -157,11 +160,14 @@ fn init_buffer(os: Service, c: Context, mut b: Buffer, slot: u32) -> Result[(), 
     }
     word(mut info, 32, flags)
     b.handle = create_handle(os, "vkCreateBuffer", c.device, mut info)?
-    b.memory = allocate(os, c, b.handle, false, b.usage & 64 != 0)?
-    let mut mapped = block(8)
-    issue(os, "vkMapMemory", [c.device, b.memory, 0, b.size, 0, 0], 32, mut mapped)?
-    b.mapped = u64_at(mapped.data, 0)
-    let _ = checked_range(b.mapped, b.size, 0, b.size)?
+    let resident = b.usage & UNMAPPED != 0
+    b.memory = allocate(os, c, b.handle, false, resident, b.usage & 64 != 0)?
+    if !resident {
+        let mut mapped = block(8)
+        issue(os, "vkMapMemory", [c.device, b.memory, 0, b.size, 0, 0], 32, mut mapped)?
+        b.mapped = u64_at(mapped.data, 0)
+        let _ = checked_range(b.mapped, b.size, 0, b.size)?
+    }
     if slot != 0 {
         descriptor(os, c, 0, slot, b.handle, b.size)?
     }
@@ -527,7 +533,7 @@ fn texture_info(t: Texture) -> Packet {
 fn init_texture(os: Service, c: Context, mut t: Texture, id: u32) -> Result[(), Failure] waits {
     let mut info = texture_info(t)
     t.image = create_handle(os, "vkCreateImage", c.device, mut info)?
-    t.memory = allocate(os, c, t.image, true, false)?
+    t.memory = allocate(os, c, t.image, true, true, false)?
     t.view = image_view(os, c.device, t)?
     if t.usage & 1 != 0 {
         descriptor(os, c, 1, id, t.view, 0)?

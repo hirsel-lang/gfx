@@ -244,10 +244,9 @@ fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] waits {
             let gpu = u64_at(devices.data, 8 + i * 8)
             let mut props = block(824)
             issue(os, "vkGetPhysicalDeviceProperties", [gpu, 0], 2, mut props)?
-            // The packet ABI currently exposes only the core physical-properties block.
-            let subgroup = 0u32
             let device_type = u32_at(props.data, 16)
-            if (pass == 0 && device_type == 4) || (pass == 1 && device_type != 4) {
+            let hardware = device_type >= 1 && device_type <= 3
+            if (pass == 0) != hardware {
                 continue
             }
             if u32_at(props.data, 0) < 0x00403000 {
@@ -304,7 +303,6 @@ fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] waits {
                             .adapter = adapter_properties(
                             props.data,
                             u32_at(families.data, 16 + j * 24),
-                            subgroup,
                         )
                         let mut queue = block(8)
                         issue(os, "vkGetDeviceQueue", [dev, j, 0, 0], 8, mut queue)?
@@ -317,6 +315,9 @@ fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] waits {
                 }
             }
         }
+    }
+    if c.gpu_required {
+        return Error(Unavailable("gfx: GPU required but no compatible Vulkan GPU was found"))
     }
     Error(Unsupported)
 }

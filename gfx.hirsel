@@ -310,7 +310,7 @@ pub type ComputeCapabilities {
     max_workgroup_count: Inline[u32, 3],
     max_workgroup_invocations: u32,
     max_workgroup_size: Inline[u32, 3],
-    subgroup_size: u32,
+    driver_version: u32,
     timestamp_valid_bits: u32,
     timestamp_period_ns: f32
 }
@@ -320,15 +320,13 @@ pub type ComputeRequirements {
     push_constant_bytes: u32,
     shared_memory_bytes: u32,
     workgroup_invocations: u32,
-    subgroup_size: u32,
     timestamps: bool,
     require_gpu: bool
 }
 
-pub type ComputeSubmission {
+pub opaque type ComputeSubmission {
     owner_id: Unique,
-    frame_id: u64,
-    adapter_name: String
+    frame_id: u64
 }
 
 pub type ComputeWait = Completed | TimedOut
@@ -513,7 +511,8 @@ pub opaque resource type Texture {
 pub opaque resource type Pipeline {
     owner_id: Unique,
     id: u32,
-    mac: Option[metal.Pipeline]
+    mac: Option[metal.Pipeline],
+    dispatch: Option[Dispatch]
 }
 
 pub fn error_for_code(code: i32) -> GfxError {
@@ -783,7 +782,7 @@ fn wrap_context(take backend: Backend) -> Result[Context, GfxError] waits {
     }
 }
 
-fn compute_capabilities_for(ctx: Context) -> Result[ComputeCapabilities, GfxError] {
+pub fn compute_capabilities(ctx: Context) -> Result[ComputeCapabilities, GfxError] waits {
     match ctx.backend {
         Vk(v) => {
             let a = vulkan.adapter_info(v.gpu)
@@ -799,58 +798,68 @@ fn compute_capabilities_for(ctx: Context) -> Result[ComputeCapabilities, GfxErro
                 max_workgroup_count: a.max_workgroup_count,
                 max_workgroup_invocations: a.max_workgroup_invocations,
                 max_workgroup_size: a.max_workgroup_size,
-                subgroup_size: a.subgroup_size,
+                driver_version: a.driver_version,
                 timestamp_valid_bits: a.timestamp_valid_bits,
                 timestamp_period_ns: a.timestamp_period_ns,
             ))
         },
-        Mac(
-            _,
-        ) => Ok(ComputeCapabilities(
-            backend_id: BACKEND_METAL,
-            device_type: DEVICE_OTHER,
-            vendor_id: 0,
-            device_id: 0,
-            adapter_name: "Metal",
-            max_storage_buffer_bytes: 0,
-            max_push_constant_bytes: 128,
-            max_shared_memory_bytes: 0,
-            max_workgroup_count: [0, 0, 0],
-            max_workgroup_invocations: 0,
-            max_workgroup_size: [0, 0, 0],
-            subgroup_size: 0,
-            timestamp_valid_bits: 0,
-            timestamp_period_ns: 0.0,
-        )),
+        Mac(m) => {
+            let a = metal.adapter_info(m) ?=> apple_error
+            Ok(ComputeCapabilities(
+                backend_id: BACKEND_METAL,
+                device_type: if a.adapter_type == metal.Integrated {
+                    DEVICE_INTEGRATED_GPU
+                } else {
+                    DEVICE_DISCRETE_GPU
+                },
+                vendor_id: 0,
+                device_id: 0,
+                driver_version: 0,
+                adapter_name: clone(a.name),
+                max_storage_buffer_bytes: 256 * 1024 * 1024,
+                max_push_constant_bytes: 128,
+                max_shared_memory_bytes: 32768,
+                max_workgroup_count: [65535, 65535, 65535],
+                max_workgroup_invocations: 64,
+                max_workgroup_size: [64, 1, 1],
+                timestamp_valid_bits: a.timestamp_valid_bits,
+                timestamp_period_ns: match a.timestamp_period_ns {
+                    Some(period) => float.narrow(period),
+                    None => 0.0,
+                },
+            ))
+        },
         Closed => Error(invalid()),
     }
 }
 
-pub fn compute_capabilities(ctx: Context) -> Result[ComputeCapabilities, GfxError] {
-    compute_capabilities_for(ctx)
+fn limit(name: String) -> GfxError {
+    GfxError(code: ERR_UNSUPPORTED, message: "gfx: compute exceeds \(name)")
 }
 
 pub fn check_compute_capabilities(
     ctx: Context,
     requirements: ComputeRequirements,
-) -> Result[ComputeCapabilities, GfxError] {
-    let caps = compute_capabilities_for(ctx)?
-    if requirements.require_gpu && caps.device_type == DEVICE_CPU {
-        return Error(GfxError(
-            code: ERR_UNSUPPORTED,
-            message: "gfx: GPU requested but the selected Vulkan adapter is a CPU device",
-        ))
+) -> Result[ComputeCapabilities, GfxError] waits {
+    let caps = compute_capabilities(ctx)?
+    if requirements.require_gpu
+        && (caps.device_type == DEVICE_CPU || caps.device_type == DEVICE_OTHER) {
+        return Error(GfxError(code: ERR_UNSUPPORTED, message: "gfx: GPU required"))
     }
-    if requirements.storage_buffer_bytes > caps.max_storage_buffer_bytes
-        || requirements.push_constant_bytes > caps.max_push_constant_bytes
-        || requirements.shared_memory_bytes > caps.max_shared_memory_bytes
-        || requirements.workgroup_invocations > caps.max_workgroup_invocations
-        || (requirements.subgroup_size != 0 && requirements.subgroup_size > caps.subgroup_size)
-        || (requirements.timestamps && caps.timestamp_valid_bits == 0) {
-        return Error(GfxError(
-            code: ERR_UNSUPPORTED,
-            message: "gfx: compute requirements exceed adapter capabilities",
-        ))
+    if requirements.storage_buffer_bytes > caps.max_storage_buffer_bytes {
+        return Error(limit("maxStorageBufferRange"))
+    }
+    if requirements.push_constant_bytes > caps.max_push_constant_bytes {
+        return Error(limit("maxPushConstantsSize"))
+    }
+    if requirements.shared_memory_bytes > caps.max_shared_memory_bytes {
+        return Error(limit("maxComputeSharedMemorySize"))
+    }
+    if requirements.workgroup_invocations > caps.max_workgroup_invocations {
+        return Error(limit("maxComputeWorkGroupInvocations"))
+    }
+    if requirements.timestamps && caps.timestamp_valid_bits == 0 {
+        return Error(GfxError(code: ERR_UNSUPPORTED, message: "gfx: no compute timestamps"))
     }
     Ok(take caps)
 }
@@ -1333,7 +1342,7 @@ fn wrap_pipeline(
     id: u32,
     mac: Option[metal.Pipeline],
 ) -> Result[Pipeline, GfxError] waits {
-    match Pipeline(owner_id: ctx.owner_id, id, mac) {
+    match Pipeline(owner_id: ctx.owner_id, id, mac, dispatch: None) {
         Ok(take p) => Ok(take p),
         Error(_) => {
             let _ = release_pipeline(mut ctx, id, mac)
@@ -2138,36 +2147,36 @@ pub fn compute_submit(
     mut ctx: Context,
     cmd_bytes: Bytes,
 ) -> Result[ComputeSubmission, GfxError] waits {
-    let frame = match frame_begin(mut ctx)? {
-        Ready(timing) => timing.frame_id,
-        Occluded | Resized => return Error(error_for_code(ERR_TIMEOUT)),
+    if get_surface_info(mut ctx)?.caps_bits & CAP_HEADLESS == 0 {
+        return Error(invalid())
+    }
+    let frame = match try_frame_begin(mut ctx)? {
+        Started(Ready(timing)) => timing.frame_id,
+        Busy => return Error(error_for_code(STATUS_BUSY)),
+        Started(Occluded | Resized) | NeedsRecreate => return Error(error_for_code(ERR_TIMEOUT)),
     }
     frame_encode(mut ctx, cmd_bytes)?
-    let adapter_name = match ctx.backend {
-        Mac(mut m) => {
-            metal.compute_submit(mut m) ?=> apple_error
-            "Metal"
-        },
-        Vk(mut v) => {
-            vulkan.frame_latch_and_submit(v.os, mut v.gpu, 0, 0, []) ?=> map_failure
-            clone(vulkan.adapter_info(v.gpu).name)
-        },
+    match ctx.backend {
+        Mac(mut m) => metal.compute_submit(mut m) ?=> apple_error,
+        Vk(mut v) => vulkan.frame_latch_and_submit(v.os, mut v.gpu, 0, 0, []) ?=> map_failure,
         Closed => return Error(invalid()),
     }
-    Ok(ComputeSubmission(owner_id: ctx.owner_id, frame_id: frame, adapter_name: take adapter_name))
+    Ok(ComputeSubmission(owner_id: ctx.owner_id, frame_id: frame))
 }
 
 pub fn compute_wait(
     mut ctx: Context,
     submission: ComputeSubmission,
     timeout_ns: u64,
+    pause: scoped fn(u64) waits,
 ) -> Result[ComputeWait, GfxError] waits {
     if submission.owner_id != ctx.owner_id {
         return Error(invalid())
     }
     let result = match ctx.backend {
         Mac(mut m) => {
-            let done = metal.compute_wait(mut m, timeout_ns) ?=> apple_error
+            let done = metal.compute_wait(mut m, submission.frame_id, timeout_ns, pause)
+                ?=> apple_error
             if done {
                 Completed
             } else {

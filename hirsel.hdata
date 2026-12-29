@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/gfx",
-    version: "1.7.1",
+    version: "1.8.0",
     min_hirsel: "0.6.0",
     description: Some(
         "Direct Metal and Vulkan graphics, windowing and input over System services.",
@@ -9,6 +9,7 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("gfx.hirsel", "gfx"),
+        ("compute.hirsel", "gfx"),
         ("fixture.hirsel", "fixture"),
         ("cmd.hirsel", "cmd"),
         ("pacer.hirsel", "pacer"),
@@ -58,6 +59,7 @@ pkg_v1.Package(
             ("frame_alloc_laws.hirsel", "frame_alloc_laws"),
             ("graph_laws.hirsel", "graph_laws"),
             ("error_laws.hirsel", "gfx"),
+            ("metal/status_laws.hirsel", "metal"),
             ("resource_laws.hirsel", "gfx"),
             ("vulkan/laws.hirsel", "vulkan"),
             ("vulkan/win32_laws.hirsel", "vulkan"),

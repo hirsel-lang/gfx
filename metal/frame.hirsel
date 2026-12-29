@@ -128,6 +128,16 @@ fn complete(os: Gfx, cb: u64) -> Result[(), GfxError] waits {
     Ok(())
 }
 
+fn command_completed(status: u64) -> Result[bool, GfxError] {
+    if status < 4 {
+        return Ok(false)
+    }
+    if status == 4 {
+        return Ok(true)
+    }
+    Error(error_for_code(ERR_DEVICE_LOST))
+}
+
 fn retire(mut d: Device, attempt: bool) -> Result[bool, GfxError] waits {
     let cb = d.submitted
     if cb == 0 {
@@ -135,11 +145,8 @@ fn retire(mut d: Device, attempt: bool) -> Result[bool, GfxError] waits {
     }
     if attempt {
         let status = get(d.os, cb, "status", [])?
-        if status < 4 {
+        if !command_completed(status)? {
             return Ok(false)
-        }
-        if status != 4 {
-            return Error(error_for_code(ERR_DEVICE_LOST))
         }
     } else {
         complete(d.os, cb)?
@@ -359,24 +366,24 @@ pub fn compute_submit(mut ctx: Context) -> Result[(), GfxError] waits {
     Ok(())
 }
 
-pub fn compute_wait(mut ctx: Context, timeout_ns: u64) -> Result[bool, GfxError] waits {
-    if ctx.d.submitted == 0 {
+pub fn compute_wait(
+    mut ctx: Context,
+    frame: u64,
+    timeout_ns: u64,
+    pause: scoped fn(u64) waits,
+) -> Result[bool, GfxError] waits {
+    if frame < ctx.d.frame || ctx.d.submitted == 0 {
         return Ok(true)
     }
     let start = now(ctx.d.os)?
     loop {
-        let status = get(ctx.d.os, ctx.d.submitted, "status", [])?
-        if status >= 3 {
-            if status != 4 {
-                return Error(error_for_code(ERR_DEVICE_LOST))
-            }
-            resolve(ctx.d.os, ctx.d.gpu, mut ctx.d.counters, ctx.d.frame)?
-            release(ctx.d.os, ctx.d.submitted)
-            ctx.d.submitted = 0
+        if retire(mut ctx.d, true)? {
             return Ok(true)
         }
-        if timeout_ns == 0 || now(ctx.d.os)? - start >= timeout_ns {
+        let elapsed = now(ctx.d.os)? - start
+        if elapsed >= timeout_ns {
             return Ok(false)
         }
+        pause(order.min(timeout_ns - elapsed, 50000u64))
     }
 }
