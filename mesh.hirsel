@@ -62,10 +62,8 @@ pub type DrawMesh {
 
 const UNUSED: u32 = 0xffffffff
 
-// From here on the table is a megabyte or more.
+// From here on the table is half a megabyte or more.
 const FAR_SLOTS: u64 = 131072
-
-const EMPTY: u64 = 0xffffffffffffffff
 
 // Indices between two looks at the number of collisions, and hashed ahead for a large table.
 const BLOCK: u64 = 32
@@ -302,7 +300,7 @@ fn hash_ahead[I: integer](
     end: u64,
     old_base: u64,
     target: List[u32],
-    table: List[u64],
+    table: List[u32],
     mut hashes: List[u64],
 ) noalloc {
     let mask = list.len(table) - 1
@@ -313,10 +311,11 @@ fn hash_ahead[I: integer](
         if target[old] == UNUSED {
             let row = old * stride
             let h = if stride == 32 {
-                let a: u64 = list.word_le(rows, row)
-                let b: u64 = list.word_le(rows, row + 8)
-                let c: u64 = list.word_le(rows, row + 16)
-                let d: u64 = list.word_le(rows, row + 24)
+                let part = list.slice(rows, row, row + 32)
+                let a: u64 = list.word_le(part, 0)
+                let b: u64 = list.word_le(part, 8)
+                let c: u64 = list.word_le(part, 16)
+                let d: u64 = list.word_le(part, 24)
                 let (ah, al) = int.mul_wide(a ^ K0, b ^ K1)
                 let (ch, cl) = int.mul_wide(c ^ K2, d ^ K3)
                 ah ^ al ^ ch ^ cl
@@ -332,7 +331,8 @@ fn hash_ahead[I: integer](
 }
 
 // `number`, with one number for all rows that have the same bytes. Works in blocks and returns None
-// after one that brought the draw above its number of collisions.
+// after one that brought the draw above its number of collisions. The table has more slots than
+// rows, so the low bits fit every row number without using all ones. The high bits hold a hash tag.
 fn number_hashed[I: integer](
     rows: Bytes,
     stride: u64,
@@ -344,8 +344,9 @@ fn number_hashed[I: integer](
     mut source: List[u32],
     kept: u64,
 ) -> Option[u64] {
-    let mut table: List[u64] = list.filled(table_size(draw.vertex_count), EMPTY)
+    let mut table: List[u32] = list.filled(table_size(draw.vertex_count), UNUSED)
     let mask = list.len(table) - 1
+    let tag_mask = 0xffffffffu64 & ~mask
     let budget = 64 + draw.vertex_count * 8
     let mut collisions: u64 = 0
     let mut at = draw.first_index * bytes[I]
@@ -354,13 +355,17 @@ fn number_hashed[I: integer](
     let to_row = int.wrapping_sub(draw.first_vertex, old_base)
     let mut next = kept
     let far = list.len(table) >= FAR_SLOTS
-    let mut hashes: List[u64] = list.filled(BLOCK, 0)
+    let mut hashes: List[u64] = if far {
+        list.filled(BLOCK, 0)
+    } else {
+        []
+    }
     while at < end {
         let stop = order.min(at + BLOCK * bytes[I], end)
         if far {
             hash_ahead::[I](rows, stride, indices, at, stop, old_base, target, table, mut hashes)
         }
-        let mut j: u64 = 0
+        let start = at
         while at < stop {
             let index: u64 = int.narrow(list.word_le::[I](indices, at))
             let old = int.wrapping_sub(index, old_base)
@@ -368,12 +373,13 @@ fn number_hashed[I: integer](
             if new == UNUSED {
                 let row = old * stride
                 let h = if far {
-                    hashes[j]
+                    hashes[(at - start) / bytes[I]]
                 } else if stride == 32 {
-                    let a: u64 = list.word_le(rows, row)
-                    let b: u64 = list.word_le(rows, row + 8)
-                    let c: u64 = list.word_le(rows, row + 16)
-                    let d: u64 = list.word_le(rows, row + 24)
+                    let part = list.slice(rows, row, row + 32)
+                    let a: u64 = list.word_le(part, 0)
+                    let b: u64 = list.word_le(part, 8)
+                    let c: u64 = list.word_le(part, 16)
+                    let d: u64 = list.word_le(part, 24)
                     let (ah, al) = int.mul_wide(a ^ K0, b ^ K1)
                     let (ch, cl) = int.mul_wide(c ^ K2, d ^ K3)
                     ah ^ al ^ ch ^ cl
@@ -383,15 +389,15 @@ fn number_hashed[I: integer](
                 let mut slot = h & mask
                 while true {
                     let entry = table[slot]
-                    if entry == EMPTY {
-                        table[slot] = (h & 0xffffffff00000000) | old
+                    if entry == UNUSED {
+                        table[slot] = int.truncate((h & tag_mask) | old)
                         new = int.truncate(int.wrapping_add(next, to_new))
                         source[next] = int.truncate(int.wrapping_add(index, to_row))
                         next += 1
                         break
                     }
-                    if (entry ^ h) >> 32 == 0 {
-                        let seen = entry & 0xffffffff
+                    if (int.widen(entry) ^ h) & tag_mask == 0 {
+                        let seen = (int.widen(entry) : u64) & mask
                         let same = if stride == 32 {
                             let x: Simd[u8, 32] = list.lanes(rows, row)
                             let y: Simd[u8, 32] = list.lanes(rows, seen * 32)
@@ -411,7 +417,6 @@ fn number_hashed[I: integer](
             }
             list.set_word_le(mut indices, at, (int.truncate((int.widen(new) : u64)) : I))
             at += bytes[I]
-            j += 1
         }
         if collisions > budget {
             return None
