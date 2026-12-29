@@ -63,6 +63,8 @@ type Branch {
 
 type Module {
     next: u32,
+    buffers4: u32,
+    buffers4_ptr: u32,
     group_ptr: Inline[u32, 16],
     annotations: Words,
     globals: Words,
@@ -227,6 +229,8 @@ const MAX_PREFIX_WORDS: u64 = 5 + 8 + 6 + 3 + 1 + 6
 type Resources {
     buffers: bool,
     writes_buffers: bool,
+    buffers4: bool,
+    writes_buffers4: bool,
     textures: bool,
     samplers: bool,
     push: bool,
@@ -242,6 +246,8 @@ fn resources(p: Program) -> Resources noalloc {
     let mut r = Resources(
         buffers: false,
         writes_buffers: false,
+        buffers4: false,
+        writes_buffers4: false,
         textures: false,
         samplers: false,
         push: false,
@@ -263,6 +269,19 @@ fn resources(p: Program) -> Resources noalloc {
                 r.buffers = true
                 if n.code != Load {
                     r.writes_buffers = true
+                }
+            },
+            Load4 | Store4 => {
+                if !r.buffers4 {
+                    r.buffers4 = true
+                    r.annotation_words += 24
+                    r.array_words += 24
+                    r.variables += 1
+                }
+                r.annotation_words += 3
+                r.body_words += 14
+                if n.code == Store4 {
+                    r.writes_buffers4 = true
                 }
             },
             Sample | SampleLod => {
@@ -365,6 +384,30 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
             inst2(mut m.annotations, 71, BUFFERS, 24)
         }
     }
+    if r.buffers4 {
+        let words4 = fresh(mut m)
+        let block4 = fresh(mut m)
+        let elem_ptr = fresh(mut m)
+        let arr4 = fresh(mut m)
+        let arr4_ptr = fresh(mut m)
+        let buf4 = fresh(mut m)
+        inst2(mut m.globals, 29, words4, tid(U4))
+        inst2(mut m.globals, 30, block4, words4)
+        inst3(mut m.annotations, 71, words4, 6, 16)
+        inst2(mut m.annotations, 71, block4, 2)
+        inst4(mut m.annotations, 72, block4, 0, 35, 0)
+        inst3(mut m.globals, 32, elem_ptr, 12, tid(U4))
+        inst3(mut m.globals, 28, arr4, block4, HEAP_LEN)
+        inst3(mut m.globals, 32, arr4_ptr, 12, arr4)
+        variable(mut m, arr4_ptr, buf4, 12)
+        inst3(mut m.annotations, 71, buf4, 34, 0)
+        inst3(mut m.annotations, 71, buf4, 33, 0)
+        if !r.writes_buffers4 {
+            inst2(mut m.annotations, 71, buf4, 24)
+        }
+        m.buffers4 = buf4
+        m.buffers4_ptr = elem_ptr
+    }
     if r.textures {
         inst8(mut m.globals, 25, IMAGE, tid(F), 1, 0, 0, 0, 1, 0)
         descriptor(mut m, TEXTURES, 1, IMAGE, HEAP_LEN, 0)
@@ -466,6 +509,50 @@ fn protected_math(p: Program, n: Node) -> bool noalloc {
         && (n.code == Two(Add) || n.code == Two(Sub) || n.code == Two(Mul) || n.code == Two(Div))
 }
 
+fn uniform_index(p: Program, arg: Value) -> bool noalloc {
+    if arg.id == 0 {
+        return false
+    }
+    match p.nodes[arg.id - 1].code {
+        Push(_) | Literal(_) => true,
+        shader.Invalid
+            | shader.Input(..)
+            | shader.Output(..)
+            | shader.One(..)
+            | shader.Two(..)
+            | shader.Three(..)
+            | shader.Cast
+            | shader.Reinterpret
+            | shader.Pack
+            | shader.Lane(..)
+            | shader.Load
+            | shader.Store
+            | shader.Load4
+            | shader.Store4
+            | shader.Sample
+            | shader.SampleLod
+            | shader.Fetch
+            | shader.BeginIf
+            | shader.Otherwise
+            | shader.BeginLoop
+            | shader.BreakIf
+            | shader.ContinueIf
+            | shader.LocalVar
+            | shader.LocalGet
+            | shader.LocalSet
+            | shader.SharedVar
+            | shader.SharedArray(..)
+            | shader.SharedLoad
+            | shader.SharedLoadAt
+            | shader.SharedStore
+            | shader.SharedStoreAt
+            | shader.SharedAdd
+            | shader.AtomicAdd
+            | shader.Barrier
+            | shader.End => false,
+    }
+}
+
 fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
     let a = n.args[0].id + VALUE_BASE
     let b = n.args[1].id + VALUE_BASE
@@ -527,11 +614,25 @@ fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
         Load | Store | AtomicAdd => {
             let ptr = fresh(mut m)
             inst6(mut m.body, 65, STORAGE_WORD_PTR, ptr, BUFFERS, a, ZERO_ID, b)
-            nonuniform(mut m, ptr)
+            if !uniform_index(p, n.args[0]) {
+                nonuniform(mut m, ptr)
+            }
             if n.code == Load {
                 inst3(mut m.body, 61, ty, id, ptr)
             } else if n.code == AtomicAdd {
                 inst6(mut m.body, 234, ty, id, ptr, DEVICE_SCOPE, ZERO_ID, c)
+            } else {
+                inst2(mut m.body, 62, ptr, c)
+            }
+        },
+        Load4 | Store4 => {
+            let ptr = fresh(mut m)
+            inst6(mut m.body, 65, m.buffers4_ptr, ptr, m.buffers4, a, ZERO_ID, b)
+            if !uniform_index(p, n.args[0]) {
+                nonuniform(mut m, ptr)
+            }
+            if n.code == Load4 {
+                inst3(mut m.body, 61, ty, id, ptr)
             } else {
                 inst2(mut m.body, 62, ptr, c)
             }
@@ -629,6 +730,8 @@ fn spirv(p: Program, r: Resources) -> Words {
     let global_words = option
         .unwrap(int.checked_add(MAX_GLOBAL_DECLARATIONS + r.array_words, variable_words))
     let mut m = Module(
+        buffers4: 0,
+        buffers4_ptr: 0,
         group_ptr: [0; 16],
         next: VALUE_BASE + count + 1,
         annotations: list.with_capacity(r.annotation_words),
@@ -671,13 +774,13 @@ fn spirv(p: Program, r: Resources) -> Words {
     put_word(mut out, m.next)
     put_word(mut out, 0)
     inst1(mut out, 17, 1)
-    if r.buffers || r.textures {
+    if r.buffers || r.buffers4 || r.textures {
         inst1(mut out, 17, 5301)
     }
     if r.textures {
         inst1(mut out, 17, 5307)
     }
-    if r.buffers {
+    if r.buffers || r.buffers4 {
         inst1(mut out, 17, 5308)
     }
     inst(mut out, 11, 5)

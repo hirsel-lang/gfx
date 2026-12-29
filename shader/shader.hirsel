@@ -33,6 +33,8 @@ pub const U: Ty = Ty(kind: Uint, lanes: 1)
 
 pub const U3: Ty = Ty(kind: Uint, lanes: 3)
 
+pub const U4: Ty = Ty(kind: Uint, lanes: 4)
+
 pub const I: Ty = Ty(kind: Sint, lanes: 1)
 
 pub const I2: Ty = Ty(kind: Sint, lanes: 2)
@@ -133,6 +135,8 @@ type Code: key =
     | Lane(u32)
     | Load
     | Store
+    | Load4
+    | Store4
     | Sample
     | SampleLod
     | Fetch
@@ -345,6 +349,15 @@ pub fn load(buffer: Value, word: Value, mut p: Program) -> Value {
 
 pub fn store(buffer: Value, word: Value, data: Value, mut p: Program) {
     let _ = emit(Store, U, buffer, word, data, NONE, mut p)
+}
+
+/// Read or write four neighbouring 32-bit words. The offset is in four-word elements.
+pub fn load4(buffer: Value, quad: Value, mut p: Program) -> Value {
+    emit(Load4, U4, buffer, quad, NONE, NONE, mut p)
+}
+
+pub fn store4(buffer: Value, quad: Value, data: Value, mut p: Program) {
+    let _ = emit(Store4, U4, buffer, quad, data, NONE, mut p)
 }
 
 pub fn sample(texture: Value, sampler: Value, uv: Value, mut p: Program) -> Value {

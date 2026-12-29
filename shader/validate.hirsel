@@ -158,6 +158,8 @@ fn valid_math(n: Node) -> bool {
             | shader.Lane(..)
             | shader.Load
             | shader.Store
+            | shader.Load4
+            | shader.Store4
             | shader.Sample
             | shader.SampleLod
             | shader.Fetch
@@ -210,6 +212,8 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
                     | shader.Lane(..)
                     | shader.Load
                     | shader.Store
+                    | shader.Load4
+                    | shader.Store4
                     | shader.Sample
                     | shader.SampleLod
                     | shader.Fetch
@@ -245,6 +249,8 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
                 | shader.Lane(..)
                 | shader.Load
                 | shader.Store
+                | shader.Load4
+                | shader.Store4
                 | shader.Sample
                 | shader.SampleLod
                 | shader.Fetch
@@ -264,6 +270,7 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
     match definition {
         Output(_)
             | Store
+            | Store4
             | BeginIf
             | Otherwise
             | End
@@ -289,6 +296,7 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
             | shader.Pack
             | shader.Lane(..)
             | shader.Load
+            | shader.Load4
             | shader.Sample
             | shader.SampleLod
             | shader.Fetch
@@ -373,7 +381,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
             Push(word) => if word >= p.push_words {
                 return Error(Diagnostic(instruction: i + 1, reason: BadLayout))
             },
-            Load => if a != U || b != U {
+            Load | Load4 => if a != U || b != U {
                 return Error(bad)
             },
             Store | AtomicAdd => {
@@ -381,6 +389,14 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                     return Error(stage)
                 }
                 if a != U || b != U || c != U {
+                    return Error(bad)
+                }
+            },
+            Store4 => {
+                if !compute {
+                    return Error(stage)
+                }
+                if a != U || b != U || c != U4 {
                     return Error(bad)
                 }
             },
@@ -540,6 +556,8 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                 | shader.Lane(..)
                 | shader.Load
                 | shader.Store
+                | shader.Load4
+                | shader.Store4
                 | shader.Sample
                 | shader.SampleLod
                 | shader.Fetch

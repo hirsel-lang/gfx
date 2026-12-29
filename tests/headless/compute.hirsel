@@ -73,6 +73,23 @@ fn math_kernel() -> P {
     shader.strict(p)
 }
 
+fn quad_kernel() -> P {
+    let mut p = shader.program("quad_io", Compute(x: 64, y: 1, z: 1), 2)
+    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let src = shader.push(0, mut p)
+    let dst = shader.push(1, mut p)
+    let v = shader.load4(src, lane, mut p)
+    let bias = shader.vec4(
+        shader.uint(10, mut p),
+        shader.uint(20, mut p),
+        shader.uint(30, mut p),
+        shader.uint(40, mut p),
+        mut p,
+    )
+    shader.store4(dst, lane, add(v, bias, mut p), mut p)
+    take p
+}
+
 fn report(out: Stdout, text: String) waits {
     if let Error(_) = stdout.write_line(out, text) {
         fail("writing compute receipt")
@@ -153,7 +170,8 @@ fn run(
     limits(mut ctx, out, caps)
     let tile = module(out, tile_kernel())
     let math = module(out, math_kernel())
-    let source = "\(tile.metal)\n\(math.metal)"
+    let quad = module(out, quad_kernel())
+    let source = "\(tile.metal)\n\(math.metal)\n\(quad.metal)"
     let mut row = "metal "
     string.push_base64(mut row, string.as_bytes(source))
     report(out, row)
@@ -162,6 +180,41 @@ fn run(
     }
     let rotate = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(tile))?
     let numbers = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(math))?
+    let quad_pipe = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(quad))?
+    let quad_in = gpu.create_buffer(mut ctx, 1024, gpu.USAGE_STORAGE | gpu.USAGE_HOST_RING)?
+    let quad_out = gpu.create_buffer(mut ctx, 1024, gpu.USAGE_STORAGE | gpu.USAGE_READBACK)?
+    let mut quad_seed: List[u32] = []
+    for i in 0u32 .. 256 {
+        list.push(mut quad_seed, i * 3 + 5)
+    }
+    gpu.upload_u32(mut ctx, quad_in, 0, quad_seed)?
+    let mut quad_push: Bytes = []
+    list.put_word_le(mut quad_push, gpu.storage_words(ctx, quad_in, 0, 256)?)
+    list.put_word_le(mut quad_push, gpu.storage_words(ctx, quad_out, 0, 256)?)
+    let mut qbatch = gpu.cmd.new_encoder(256)
+    gpu.cmd.dispatch_checked(mut qbatch, quad_pipe, 1, 1, 1, quad_push)?
+    let qticket = gpu.compute_submit(mut ctx, gpu.cmd.finish(take qbatch))?
+    if let TimedOut = gpu.compute_wait(
+        mut ctx,
+        qticket,
+        5000000000,
+        scoped fn(ns: u64) waits {
+            std.clock.sleep_ns(clock, ns)
+        },
+    )? {
+        fail("quad wait timed out")
+    }
+    let mut quad_raw: Bytes = []
+    list.fill(mut quad_raw, 1024, 0)
+    gpu.download_u8(mut ctx, quad_out, 0, mut quad_raw)?
+    for i in 0u32 .. 256 {
+        let delta: u32 = ((i % 4) + 1) * 10
+        let expected = i * 3 + 5 + delta
+        let actual: u32 = list.word_le(quad_raw, 4 * int.widen(i))
+        if actual != expected {
+            fail("quad word \(i): expected \(expected), got \(actual)")
+        }
+    }
     let words: u64 = int.widen(GROUPS * 64)
     let state = gpu.create_compute_storage(mut ctx, words)?
     assert(!result.is_ok(gpu.upload_u32(mut ctx, state, 0, [1u32])))

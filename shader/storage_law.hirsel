@@ -195,5 +195,32 @@ fn storage_cases(out: Stdout) -> Result[(), WriteError] waits {
         }
         storage_case(p, 5, Access(load: false, store: !atomic, atomic), out)?
     }
+    let mut reader4 = shader.program("cs_read4", stage, 1)
+    let group4 = shader.shared_word(mut reader4)
+    let idx4 = shader.input(LocalIndex, shader.U, mut reader4)
+    let qval = shader.load4(shader.push(0, mut reader4), idx4, mut reader4)
+    let _ = shader.shared_add(group4, shader.lane(qval, 0, mut reader4), mut reader4)
+    let rc4 = result.unwrap(shader.compile(reader4))
+    storage_contract(rc4.words, 5, READER)
+    export_module(rc4, out)?
+    let mut writer4 = shader.program("cs_store4", stage, 1)
+    let slot4 = shader.push(0, mut writer4)
+    let widx4 = shader.input(LocalIndex, shader.U, mut writer4)
+    let ones4 = shader.splat(shader.uint(1, mut writer4), 4, mut writer4)
+    shader.store4(slot4, widx4, ones4, mut writer4)
+    let wc4 = result.unwrap(shader.compile(writer4))
+    storage_contract(wc4.words, 5, Access(load: false, store: true, atomic: false))
+    export_module(wc4, out)?
+    let mut mixed4 = shader.program("cs_mixed4", stage, 2)
+    let msrc = shader.push(0, mut mixed4)
+    let mdst = shader.push(1, mut mixed4)
+    let midx = shader.input(LocalIndex, shader.U, mut mixed4)
+    let m4 = shader.load4(msrc, midx, mut mixed4)
+    let m1 = shader.load(msrc, midx, mut mixed4)
+    shader.store4(mdst, midx, m4, mut mixed4)
+    shader.store(mdst, midx, m1, mut mixed4)
+    let mc = result.unwrap(shader.compile(mixed4))
+    assert(string.contains(mc.metal, "reinterpret_cast<device uint4*>"))
+    export_module(mc, out)?
     Ok(())
 }

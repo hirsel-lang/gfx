@@ -62,6 +62,8 @@ fn metal_signature(p: Program, r: Resources, mut out: String) {
                 | shader.Lane(..)
                 | shader.Load
                 | shader.Store
+                | shader.Load4
+                | shader.Store4
                 | shader.Sample
                 | shader.SampleLod
                 | shader.Fetch
@@ -97,7 +99,7 @@ fn metal_signature(p: Program, r: Resources, mut out: String) {
     if r.push {
         list.push(mut params, "constant uint* pc [[buffer(0)]]")
     }
-    if r.buffers || r.textures {
+    if r.buffers || r.buffers4 || r.textures {
         string.push(
             mut out, "struct Heap_\(name) {\n    array<device uint*, \(HEAP_SLOTS)> buffers;\n    array<texture2d<float>, \(HEAP_SLOTS)> textures;\n    array<sampler, \(SAMPLER_SLOTS)> samplers;\n};\n",
         )
@@ -180,6 +182,7 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
             "\(f.token)(v\(a), v\(b), v\(c))"
         },
         Load => "heap.buffers[v\(a)][v\(b)]",
+        Load4 => "reinterpret_cast<device uint4*>(heap.buffers[v\(a)])[v\(b)]",
         LocalVar | LocalGet => "v\(a)",
         SharedLoad => "atomic_load_explicit(&v\(a), memory_order_relaxed)",
         SharedLoadAt => "v\(a)[v\(b)]",
@@ -227,6 +230,8 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
             | shader.Lane(..)
             | shader.Load
             | shader.Store
+            | shader.Load4
+            | shader.Store4
             | shader.Sample
             | shader.SampleLod
             | shader.Fetch
@@ -277,6 +282,9 @@ fn metal_source(p: Program, r: Resources) -> String {
         match n.code {
             Output(_) => string.push(mut out, "dst.a\(id) = v\(a);\n"),
             Store => string.push(mut out, "heap.buffers[v\(a)][v\(b)] = v\(c);\n"),
+            Store4 => string.push(
+                mut out, "reinterpret_cast<device uint4*>(heap.buffers[v\(a)])[v\(b)] = v\(c);\n",
+            ),
             LocalSet => string.push(mut out, "v\(a) = v\(b);\n"),
             SharedVar => string.push(mut out, "threadgroup atomic_uint v\(id);\n"),
             SharedArray(_) => (),
@@ -312,6 +320,7 @@ fn metal_source(p: Program, r: Resources) -> String {
                 | shader.Pack
                 | shader.Lane(..)
                 | shader.Load
+                | shader.Load4
                 | shader.Sample
                 | shader.SampleLod
                 | shader.Fetch
