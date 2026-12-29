@@ -14,8 +14,7 @@ thread and ship without native archives or a package build script.
 | `vulkan/` | Vulkan packet projection, device, frame, pipeline, Wayland, Win32, and input implementation |
 | `metal/` | Metal commands, counters, resources, AppKit windowing, and input |
 | `native.hirsel` | Target-specific System bindings |
-| `mesh.hirsel` | Vertex deduplication and vertex-fetch order on the CPU |
-| `meshlet.hirsel`, `simplify.hirsel` | The rest of `gfx.mesh`: meshlets and simplification |
+| [`hirsel.ai/mesh`](https://github.com/hirsel-lang/mesh) | Pure CPU vertex deduplication, meshlets, and simplification |
 | `frame_alloc.hirsel` | Aligned GPU memory ranges, reused once their last frame completes |
 | `graph.hirsel` | Render-graph planning: pass culling, batches and transient memory |
 | `gfx_core/cmd.hirsel`, `pacer.hirsel`, `voxel.hirsel` | Canonical command stream, pacing, and packed geometry helpers |
@@ -235,7 +234,7 @@ them. It works on bytes and needs no window, device or runtime grant. The
 dependency still declares `authority: [Foreign]` for gfx's native bindings.
 
 ```hirsel
-let out = gfx.mesh.dedup_draws(vertices, 32, indices, U16, Buffer, draws)?
+let out = mesh.dedup_draws(vertices, 32, indices, U16, Buffer, draws)?
 ```
 
 `draws` lists the index range and vertex range of each model, in buffer order
@@ -256,10 +255,10 @@ These parts of `gfx.mesh` also run on the CPU alone. A vertex position is three
 32-bit floats at the start of its row.
 
 ```hirsel
-let less = gfx.mesh.simplify(vertices, 32, indices, U32, target, max_error)?
-let limits = gfx.mesh.MeshletLimits(vertices: 64, triangles: 124)
-let parts = gfx.mesh.build_meshlets(vertex_count, less.indices, U32, limits)?
-let bounds = gfx.mesh.meshlet_bounds(parts, vertices, 32)?
+let less = mesh.simplify(vertices, 32, indices, U32, target, max_error)?
+let limits = mesh.MeshletLimits(vertices: 64, triangles: 124)
+let parts = mesh.build_meshlets(vertex_count, less.indices, U32, limits)?
+let bounds = mesh.meshlet_bounds(parts, vertices, 32)?
 ```
 
 `simplify` merges vertices into their neighbours and never moves or adds one, so
@@ -267,7 +266,7 @@ levels of detail can share a vertex buffer. Borders, seams between vertices with
 equal positions, and the topology of the surface stay. `error` estimates the
 change in units of the positions.
 
-`build_meshlets` groups neighbouring triangles, each in exactly one meshlet.
+`hirsel.ai/mesh` groups neighbouring triangles, each in exactly one meshlet.
 `meshlet_bounds` gives each a sphere and a normal cone. `cone_culled` tells
 whether a camera sees only back faces.
 

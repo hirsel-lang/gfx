@@ -14,9 +14,6 @@ pkg_v1.Package(
         ("gfx_core/cmd.hirsel", "gfx_core_cmd"),
         ("pacer.hirsel", "pacer"),
         ("voxel.hirsel", "voxel"),
-        ("mesh.hirsel", "mesh"),
-        ("meshlet.hirsel", "mesh"),
-        ("simplify.hirsel", "mesh"),
         ("frame_alloc.hirsel", "frame_alloc"),
         ("graph.hirsel", "graph"),
         ("native.hirsel", "native"),
@@ -53,8 +50,6 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [
             ("tests.hirsel", "tests"),
-            ("mesh_laws.hirsel", "mesh_laws"),
-            ("geometry_laws.hirsel", "geometry_laws"),
             ("frame_alloc_laws.hirsel", "frame_alloc_laws"),
             ("graph_laws.hirsel", "graph_laws"),
             ("error_laws.hirsel", "gfx"),
