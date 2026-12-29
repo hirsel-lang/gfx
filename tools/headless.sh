@@ -6,6 +6,7 @@ hirsel=$1
 shift
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/gfx"
 cp "$root"/*.hirsel "$root/hirsel.hdata" "$work/gfx/"
