@@ -1,4 +1,4 @@
-fn pass_descriptor(os: Gfx, p: Pass) -> Result[u64, GfxError] waits {
+fn pass_descriptor(os: Gfx, p: Pass) -> Result[u64, GfxError] {
     let desc = object(os, cls(os, "MTLRenderPassDescriptor")?, "renderPassDescriptor", [])?
     if p.color != 0 {
         let color = attachment(os, desc)?
@@ -38,7 +38,7 @@ fn execute_step(
     plan: SamplingPlan,
     mut state: Execution,
     step: Step,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let mut samples = no_samples()
     match step {
         Compute | Render(_) | Blit => {
@@ -120,7 +120,7 @@ fn execute_step(
     Ok(())
 }
 
-fn complete(os: Gfx, cb: u64) -> Result[(), GfxError] waits {
+fn complete(os: Gfx, cb: u64) -> Result[(), GfxError] {
     send(os, cb, "waitUntilCompleted", [])?
     if get(os, cb, "status", [])? != 4 {
         return Error(error_for_code(ERR_DEVICE_LOST))
@@ -138,7 +138,7 @@ fn command_completed(status: u64) -> Result[bool, GfxError] {
     Error(error_for_code(ERR_DEVICE_LOST))
 }
 
-fn retire(mut d: Device, attempt: bool) -> Result[bool, GfxError] waits {
+fn retire(mut d: Device, attempt: bool) -> Result[bool, GfxError] {
     let cb = d.submitted
     if cb == 0 {
         return Ok(true)
@@ -159,12 +159,12 @@ fn retire(mut d: Device, attempt: bool) -> Result[bool, GfxError] waits {
     Ok(true)
 }
 
-pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
+pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] {
     let _ = retire(mut ctx.d, false)?
     Ok(())
 }
 
-fn acquire(mut d: Device, attempt: bool) -> Result[u64, GfxError] waits {
+fn acquire(mut d: Device, attempt: bool) -> Result[u64, GfxError] {
     if d.request == 0 {
         if !attempt {
             return get(d.os, d.window.layer, "nextDrawable", [])
@@ -206,7 +206,7 @@ fn acquire(mut d: Device, attempt: bool) -> Result[u64, GfxError] waits {
     Ok(drawable)
 }
 
-fn begin(mut d: Device, attempt: bool) -> Result[TryFrameBegin, GfxError] waits {
+fn begin(mut d: Device, attempt: bool) -> Result[TryFrameBegin, GfxError] {
     if d.active {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -272,18 +272,18 @@ fn begin(mut d: Device, attempt: bool) -> Result[TryFrameBegin, GfxError] waits 
     ))))
 }
 
-pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
+pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] {
     let Started(frame) = begin(mut ctx.d, false)? else {
         return Error(error_for_code(ERR_TIMEOUT))
     }
     Ok(frame)
 }
 
-pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] waits {
+pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] {
     begin(mut ctx.d, true)
 }
 
-pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {
+pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] {
     if !ctx.d.active {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -301,7 +301,7 @@ pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] 
         ctx.d.resources,
         texture,
         cmd_bytes,
-        scoped fn(step: Step) -> Result[(), GfxError] waits {
+        scoped fn(step: Step) -> Result[(), GfxError] {
             execute_step(ctx.d.os, cb, ctx.d.counters.buffer, plan, mut state, step)
         },
     )?
@@ -315,7 +315,7 @@ pub fn frame_latch_and_submit(
     camera_ubo: Buffer,
     camera_off: u64,
     camera_f32: List[f32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let cb = ctx.d.encoded
     let drawable = ctx.d.drawable
     if !ctx.d.active || cb == 0 {
@@ -351,7 +351,7 @@ pub fn frame_latch_and_submit(
 }
 
 /// Submit an encoded headless command buffer without a late camera write or drawable.
-pub fn compute_submit(mut ctx: Context) -> Result[(), GfxError] waits {
+pub fn compute_submit(mut ctx: Context) -> Result[(), GfxError] {
     let cb = ctx.d.encoded
     if !ctx.d.active || cb == 0 || ctx.d.drawable != 0 {
         return Error(error_for_code(ERR_INVALID_ARG))
@@ -370,8 +370,8 @@ pub fn compute_wait(
     mut ctx: Context,
     frame: u64,
     timeout_ns: u64,
-    pause: scoped fn(u64) waits,
-) -> Result[bool, GfxError] waits {
+    pause: scoped fn(u64),
+) -> Result[bool, GfxError] {
     if frame < ctx.d.frame || ctx.d.submitted == 0 {
         return Ok(true)
     }

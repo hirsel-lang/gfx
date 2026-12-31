@@ -143,7 +143,7 @@ fn dispatch_limits(kernel: Kernel, caps: ComputeCapabilities) -> Result[Dispatch
 pub fn create_checked_compute_pipeline(
     mut ctx: Context,
     code: Bytes,
-) -> Result[Pipeline, GfxError] waits {
+) -> Result[Pipeline, GfxError] {
     let caps = compute_capabilities(ctx)?
     let limits = dispatch_limits(kernel_layout(code)?, caps)?
     let mut pipeline = if caps.backend_id == BACKEND_METAL {
@@ -184,7 +184,7 @@ pub fn check_dispatch(
 }
 
 /// Allocate device-local state without a host mapping. Upload and download via copy_buffer.
-pub fn create_compute_storage(mut ctx: Context, words: u64) -> Result[Buffer, GfxError] waits {
+pub fn create_compute_storage(mut ctx: Context, words: u64) -> Result[Buffer, GfxError] {
     let caps = compute_capabilities(ctx)?
     if words > caps.max_storage_buffer_bytes / 4 {
         return Error(limit("maxStorageBufferRange"))
@@ -198,7 +198,7 @@ pub fn storage_words(
     buffer: Buffer,
     first: u64,
     count: u64,
-) -> Result[u32, GfxError] waits {
+) -> Result[u32, GfxError] {
     if buffer.owner_id != ctx.owner_id || buffer.usage & USAGE_STORAGE == 0 {
         return Error(invalid())
     }

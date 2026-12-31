@@ -97,13 +97,13 @@ fn storage_contract(words: List[u32], model: u32, expected: Access) {
     assert(variable && access == expected)
 }
 
-fn storage_case(p: P, model: u32, expected: Access, out: Stdout) -> Result[(), WriteError] waits {
+fn storage_case(p: P, model: u32, expected: Access, out: Stdout) -> Result[(), WriteError] {
     let c = result.unwrap(shader.compile(p))
     storage_contract(c.words, model, expected)
     write_module(c, out)
 }
 
-fn storage_cases(out: Stdout) -> Result[(), WriteError] waits {
+fn storage_cases(out: Stdout) -> Result[(), WriteError] {
     let stages: Inline[shader.Stage, 2] = [Vertex, Fragment]
     for stage in stages {
         let vertex = stage == Vertex

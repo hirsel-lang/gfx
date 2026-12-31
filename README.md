@@ -108,7 +108,7 @@ Use `check_compute_capabilities` for plan requirements.
 4. `compute_submit(mut ctx, cmd.finish(take enc))` returns a ticket, or
    `STATUS_BUSY` when the next frame slot is occupied. Call
    `compute_wait(mut ctx, ticket, timeout_ns, pause)` with a scoped callback
-   such as `scoped fn(ns: u64) waits { std.clock.sleep_ns(clock, ns) }`.
+   such as `scoped fn(ns: u64) { std.clock.sleep_ns(clock, ns) }`.
    Metal uses it between status checks. Vulkan waits on a fence. Zero polls.
    `TimedOut` preserves the ticket for a second wait. Reuse resources after
    `Completed`. A timeout does not cancel work.

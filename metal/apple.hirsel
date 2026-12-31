@@ -65,7 +65,7 @@ fn dispatch(
     args: List[Argument],
     input: Bytes,
     mut out: Bytes,
-) -> Result[u64, GfxError] waits {
+) -> Result[u64, GfxError] {
     let mut scratch = cell.replace(session.scratch, empty_scratch())
     let response = dispatch_into(session, obj, name, kind, args, input, mut out, mut scratch)
     cell.set(session.scratch, take scratch)
@@ -81,7 +81,7 @@ fn dispatch_into(
     input: Bytes,
     mut out: Bytes,
     mut scratch: CallScratch,
-) -> Result[u64, GfxError] waits {
+) -> Result[u64, GfxError] {
     let size = list.len(out)
     let (
         p,
@@ -122,7 +122,7 @@ fn invoke(
     kind: Returns,
     args: List[Argument],
     data: Bytes,
-) -> Result[u64, GfxError] waits {
+) -> Result[u64, GfxError] {
     let mut out: Bytes = []
     dispatch(os, obj, name, kind, args, data, mut out)
 }
@@ -134,7 +134,7 @@ fn required(value: u64, name: String) -> Result[u64, GfxError] {
     Ok(value)
 }
 
-fn cls(os: Gfx, name: String) -> Result[u64, GfxError] waits {
+fn cls(os: Gfx, name: String) -> Result[u64, GfxError] {
     let raw = string.as_bytes(name)
     let n = list.len(raw)
     if n >= 64 {
@@ -157,18 +157,18 @@ fn cls(os: Gfx, name: String) -> Result[u64, GfxError] waits {
     )
 }
 
-fn get(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[u64, GfxError] waits {
+fn get(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[u64, GfxError] {
     if obj == 0 {
         return Error(error_for_code(ERR_DEVICE_LOST))
     }
     invoke(os, obj, name, Integer, args, b"")
 }
 
-fn object(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[u64, GfxError] waits {
+fn object(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[u64, GfxError] {
     required(get(os, obj, name, args)?, name)
 }
 
-fn send(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[(), GfxError] waits {
+fn send(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[(), GfxError] {
     if obj == 0 {
         return Error(error_for_code(ERR_DEVICE_LOST))
     }
@@ -176,18 +176,18 @@ fn send(os: Gfx, obj: u64, name: String, args: List[Argument]) -> Result[(), Gfx
     Ok(())
 }
 
-fn set(os: Gfx, obj: u64, name: String, value: u64) -> Result[(), GfxError] waits {
+fn set(os: Gfx, obj: u64, name: String, value: u64) -> Result[(), GfxError] {
     send(os, obj, name, inline.as_list([Word(value)]))
 }
 
-fn flag(os: Gfx, obj: u64, name: String) -> Result[bool, GfxError] waits {
+fn flag(os: Gfx, obj: u64, name: String) -> Result[bool, GfxError] {
     if obj == 0 {
         return Error(error_for_code(ERR_DEVICE_LOST))
     }
     Ok(invoke(os, obj, name, Boolean, [], b"")? != 0)
 }
 
-fn real(os: Gfx, obj: u64, name: String) -> Result[f64, GfxError] waits {
+fn real(os: Gfx, obj: u64, name: String) -> Result[f64, GfxError] {
     if obj == 0 {
         return Error(error_for_code(ERR_DEVICE_LOST))
     }
@@ -200,7 +200,7 @@ fn geometry(
     name: String,
     kind: Returns,
     args: List[Argument],
-) -> Result[Inline[f64, 4], GfxError] waits {
+) -> Result[Inline[f64, 4], GfxError] {
     if obj == 0 {
         return Error(error_for_code(ERR_DEVICE_LOST))
     }
@@ -243,7 +243,7 @@ fn coordinates(kind: Returns, out: Bytes) -> Inline[f64, 4] {
     ]
 }
 
-fn ns_string(os: Gfx, utf8: Bytes) -> Result[u64, GfxError] waits {
+fn ns_string(os: Gfx, utf8: Bytes) -> Result[u64, GfxError] {
     let allocated = object(os, cls(os, "NSString")?, "alloc", [])?
     let s = invoke(
         os,
@@ -259,18 +259,18 @@ fn ns_string(os: Gfx, utf8: Bytes) -> Result[u64, GfxError] waits {
     object(os, s, "autorelease", [])
 }
 
-fn descriptor(os: Gfx, name: String) -> Result[u64, GfxError] waits {
+fn descriptor(os: Gfx, name: String) -> Result[u64, GfxError] {
     let obj = object(os, cls(os, name)?, "new", [])?
     object(os, obj, "autorelease", [])
 }
 
-fn release(os: Gfx, obj: u64) waits {
+fn release(os: Gfx, obj: u64) {
     if obj != 0 {
         let _ = send(os, obj, "release", [])
     }
 }
 
-fn write_buffer(os: Gfx, obj: u64, off: u64, data: Bytes) -> Result[(), GfxError] waits {
+fn write_buffer(os: Gfx, obj: u64, off: u64, data: Bytes) -> Result[(), GfxError] {
     if list.len(data) != 0 {
         let _ = invoke(os, obj, "contents", CopyIn, inline.as_list([Word(off)]), data)?
     }
@@ -283,14 +283,14 @@ fn read_object(
     selector: String,
     off: u64,
     mut out: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if list.len(out) != 0 {
         let _ = dispatch(os, obj, selector, CopyOut, inline.as_list([Word(off)]), b"", mut out)?
     }
     Ok(())
 }
 
-fn now(os: Gfx) -> Result[u64, GfxError] waits {
+fn now(os: Gfx) -> Result[u64, GfxError] {
     let ns = invoke(os, 0, "clock_gettime_nsec_np", Integer, inline.as_list([Word(8u64)]), b"")?
     if ns == 0xffffffffffffffff {
         return Error(error_for_code(ERR_DEVICE_LOST))

@@ -9,7 +9,7 @@ type Frame {
     retired: Timestamps
 }
 
-fn alloc_command(os: Service, c: Context) -> Result[u64, Failure] waits {
+fn alloc_command(os: Service, c: Context) -> Result[u64, Failure] {
     let mut p = block(40)
     word(mut p, 0, 40)
     wide(mut p, 16, c.pool)
@@ -18,19 +18,19 @@ fn alloc_command(os: Service, c: Context) -> Result[u64, Failure] waits {
     Ok(u64_at(p.data, 32))
 }
 
-fn begin_command(os: Service, cmd: u64, mut w: PacketScratch) -> Result[(), Failure] waits {
+fn begin_command(os: Service, cmd: u64, mut w: PacketScratch) -> Result[(), Failure] {
     reset_block(mut w.packet, 32)
     word(mut w.packet, 0, 42)
     frame_issue(os, "vkBeginCommandBuffer", inline.as_list([cmd, 0u64]), 2, mut w)
 }
 
-fn semaphore(os: Service, dev: u64) -> Result[u64, Failure] waits {
+fn semaphore(os: Service, dev: u64) -> Result[u64, Failure] {
     let mut p = block(24)
     word(mut p, 0, 9)
     create_handle(os, "vkCreateSemaphore", dev, mut p)
 }
 
-fn setup_frames(os: Service, mut c: Context) -> Result[(), Failure] waits {
+fn setup_frames(os: Service, mut c: Context) -> Result[(), Failure] {
     let mut pool = block(24)
     word(mut pool, 0, 39)
     words(mut pool, 16, [2, c.family])
@@ -71,7 +71,7 @@ fn setup_frames(os: Service, mut c: Context) -> Result[(), Failure] waits {
     Ok(())
 }
 
-fn destroy_chain(os: Service, c: Context) waits {
+fn destroy_chain(os: Service, c: Context) {
     for s in c.present {
         dispose(os, "vkDestroySemaphore", c.device, s)
     }
@@ -124,7 +124,7 @@ fn swapchain_info(c: Context, caps: Bytes, mode: u32) -> Result[Packet, Failure]
     Ok(take p)
 }
 
-fn recreate(os: Service, mut c: Context, preference: u32) -> Result[(), Failure] waits {
+fn recreate(os: Service, mut c: Context, preference: u32) -> Result[(), Failure] {
     invalidate_commands(mut c)
     let mut caps = block(52)
     issue(os, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", [c.physical, c.surface, 0], 4, mut caps)?
@@ -192,7 +192,7 @@ fn recreate(os: Service, mut c: Context, preference: u32) -> Result[(), Failure]
     Ok(())
 }
 
-pub fn set_present_mode(os: Service, mut c: Context, mode: u32) -> Result[(), Failure] waits {
+pub fn set_present_mode(os: Service, mut c: Context, mode: u32) -> Result[(), Failure] {
     if mode > 2 {
         return Error(Invalid)
     }
@@ -210,7 +210,7 @@ pub fn resize(
     width: u32,
     height: u32,
     mode: u32,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     if c.phase != 0 || mode > 2 || width == 0 || height == 0 {
         return Error(Invalid)
     }
@@ -228,7 +228,7 @@ pub fn resize_offscreen(
     mut c: Context,
     width: u32,
     height: u32,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let mode = c.present_mode
     resize(os, mut c, width, height, mode)
 }
@@ -267,7 +267,7 @@ fn present_result(mut c: Context, rc: u64) -> Result[(), Failure] {
     Ok(())
 }
 
-fn rebuild_for_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64, Failure] waits {
+fn rebuild_for_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64, Failure] {
     c.resize = true
     if !nonblocking {
         let mode = c.present_mode
@@ -276,7 +276,7 @@ fn rebuild_for_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u
     Error(Recreate)
 }
 
-pub fn frame_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64, Failure] waits {
+pub fn frame_begin(os: Service, mut c: Context, nonblocking: bool) -> Result[u64, Failure] {
     if c.phase != 0 {
         return Error(Invalid)
     }
@@ -379,7 +379,7 @@ pub fn frame_latch_and_submit(
     camera: u32,
     offset: u64,
     values: List[f32],
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     if c.phase != 2 {
         return Error(Invalid)
     }
@@ -433,7 +433,7 @@ pub fn wait_submitted(
     mut c: Context,
     frame_id: u64,
     timeout_ns: u64,
-) -> Result[bool, Failure] waits {
+) -> Result[bool, Failure] {
     if frame_id == 0 || frame_id > c.serial {
         return Error(Invalid)
     }

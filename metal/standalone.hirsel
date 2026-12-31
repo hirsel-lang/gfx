@@ -15,12 +15,12 @@ pub opaque type Gfx {
 }
 
 type Service =
-    Virtual(own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits)
+    Virtual(own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32)
     | Live(Session)
 
 /// Opens the Objective-C session every call of one context goes through. The context owns the
 /// service and releases the session after its last object. Only the initial thread may open it.
-pub fn open_service(grant: Foreign[MetalService]) -> Result[Gfx, GfxError] waits {
+pub fn open_service(grant: Foreign[MetalService]) -> Result[Gfx, GfxError] {
     if target.os == (Macos : target.Os) {
         match platform.session_new(grant) {
             None => Error(error_for_code(ERR_UNSUPPORTED)),
@@ -38,7 +38,7 @@ pub fn open_service(grant: Foreign[MetalService]) -> Result[Gfx, GfxError] waits
 }
 
 pub fn virtual_service(
-    take handler: own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32 waits,
+    take handler: own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32,
 ) -> Gfx {
     Gfx(scratch: call_scratch(), service: Virtual(take handler))
 }
@@ -52,7 +52,7 @@ fn transport(
     input: Bytes,
     mut out: Bytes,
     mut result: List[u64],
-) -> i32 waits {
+) -> i32 {
     match session.service {
         Virtual(
             handler,

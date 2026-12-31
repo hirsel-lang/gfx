@@ -142,7 +142,7 @@ fn artifact(mut row: String, data: Bytes) {
     string.push_base64(mut row, gzip)
 }
 
-fn report(p: P, mut library: Bytes, out: Stdout) -> Result[(), WriteError] waits {
+fn report(p: P, mut library: Bytes, out: Stdout) -> Result[(), WriteError] {
     let c = result.unwrap(shader.compile(p))
     let embedded = shader.embed(p)
     assert(shader.bytes_le(c) == bytebuf.as_bytes(embedded.spirv))
@@ -163,7 +163,7 @@ fn report(p: P, mut library: Bytes, out: Stdout) -> Result[(), WriteError] waits
     write_module(c, out)
 }
 
-fn write_module(c: shader.Compiled, out: Stdout) -> Result[(), WriteError] waits {
+fn write_module(c: shader.Compiled, out: Stdout) -> Result[(), WriteError] {
     let binary = shader.bytes_le(c)
     let expected: String = match c.entry {
         "vs_ui" => "9e85823b9f11be40fec970364b44a1e5171b5ee623cae41ded95acb637cef88e",
@@ -196,7 +196,7 @@ fn write_module(c: shader.Compiled, out: Stdout) -> Result[(), WriteError] waits
     export_module(c, out)
 }
 
-fn export_module(c: shader.Compiled, out: Stdout) -> Result[(), WriteError] waits {
+fn export_module(c: shader.Compiled, out: Stdout) -> Result[(), WriteError] {
     let binary = shader.bytes_le(c)
     let mut row = "\(c.entry) "
     artifact(mut row, binary)
@@ -248,13 +248,13 @@ fn texture_chain() -> P {
     take p
 }
 
-fn check_spirv(p: P, digest: String, out: Stdout) -> Result[(), WriteError] waits {
+fn check_spirv(p: P, digest: String, out: Stdout) -> Result[(), WriteError] {
     let c = result.unwrap(shader.compile(p))
     assert(std.sha256.hex(shader.bytes_le(c)) == digest)
     export_module(c, out)
 }
 
-fn array_contract(out: Stdout) -> Result[(), WriteError] waits {
+fn array_contract(out: Stdout) -> Result[(), WriteError] {
     let stage: shader.Stage = Compute(x: 64, y: 1, z: 1)
     let mut p = shader.program("tiles", stage, 0)
     let index = shader.input(LocalIndex, shader.U, mut p)
@@ -313,7 +313,7 @@ fn array_contract(out: Stdout) -> Result[(), WriteError] waits {
 }
 
 @test
-fn shader_contract(out: Stdout) -> Result[(), WriteError] waits {
+fn shader_contract(out: Stdout) -> Result[(), WriteError] {
     let vertex = ui_vertex()
     let fragment = ui_fragment()
     result.unwrap(shader.link(vertex, fragment))

@@ -127,13 +127,13 @@ fn plan_step(mut plan: SamplingPlan, step: Step) -> Result[(), GfxError] {
     Ok(())
 }
 
-fn plan_samples(t: Tables, drawable: u64, b: Bytes) -> Result[SamplingPlan, GfxError] waits {
+fn plan_samples(t: Tables, drawable: u64, b: Bytes) -> Result[SamplingPlan, GfxError] {
     let mut plan = sampling_plan()
     lower(
         t,
         drawable,
         b,
-        scoped fn(step: Step) -> Result[(), GfxError] waits {
+        scoped fn(step: Step) -> Result[(), GfxError] {
             plan_step(mut plan, step)
         },
     )?
@@ -146,7 +146,7 @@ fn attach(
     buffer_obj: u64,
     at: Samples,
     render: bool,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if buffer_obj == 0 || (at.start == SKIP && at.stop == SKIP) {
         return Ok(())
     }
@@ -212,7 +212,7 @@ fn empty_counters() -> Counters {
     )
 }
 
-fn init_counters(os: Gfx, gpu: u64, mut c: Counters) -> Result[(), GfxError] waits {
+fn init_counters(os: Gfx, gpu: u64, mut c: Counters) -> Result[(), GfxError] {
     if invoke(os, gpu, "supportsCounterSampling:", Boolean, [Word(STAGE_BOUNDARY)], b"")? == 0 {
         return Ok(())
     }
@@ -255,7 +255,7 @@ fn init_counters(os: Gfx, gpu: u64, mut c: Counters) -> Result[(), GfxError] wai
     Ok(())
 }
 
-pub fn adapter_info(ctx: Context) -> Result[AdapterInfo, GfxError] waits {
+pub fn adapter_info(ctx: Context) -> Result[AdapterInfo, GfxError] {
     let gpu = ctx.d.gpu
     let label = object(ctx.d.os, gpu, "name", [])?
     let n = get(ctx.d.os, label, "lengthOfBytesUsingEncoding:", [Word(4)])?
@@ -286,7 +286,7 @@ pub fn adapter_info(ctx: Context) -> Result[AdapterInfo, GfxError] waits {
     ))
 }
 
-fn read_clocks(os: Gfx, gpu: u64, mut pair: Bytes) -> Result[ClockPair, GfxError] waits {
+fn read_clocks(os: Gfx, gpu: u64, mut pair: Bytes) -> Result[ClockPair, GfxError] {
     let _ = dispatch(
         os,
         gpu,
@@ -334,7 +334,7 @@ fn store_results(mut c: Counters, frame: u64, stop: ClockPair, raw: Bytes) {
     c.last_period = Some(period)
 }
 
-fn resolve(os: Gfx, gpu: u64, mut c: Counters, frame: u64) -> Result[(), GfxError] waits {
+fn resolve(os: Gfx, gpu: u64, mut c: Counters, frame: u64) -> Result[(), GfxError] {
     if !pending(c, frame) {
         return Ok(())
     }
@@ -382,7 +382,7 @@ pub fn poll_timestamp(
     mut ctx: Context,
     frame_id: u64,
     slot: u32,
-) -> Result[TimestampQuery, GfxError] waits {
+) -> Result[TimestampQuery, GfxError] {
     if slot >= 64 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }

@@ -90,13 +90,13 @@ fn quad_kernel() -> P {
     take p
 }
 
-fn report(out: Stdout, text: String) waits {
+fn report(out: Stdout, text: String) {
     if let Error(_) = stdout.write_line(out, text) {
         fail("writing compute receipt")
     }
 }
 
-fn module(out: Stdout, p: P) -> shader.Compiled waits {
+fn module(out: Stdout, p: P) -> shader.Compiled {
     let c = result.unwrap(shader.compile(p))
     let mut row = "spirv \(c.entry) "
     string.push_base64(mut row, shader.bytes_le(c))
@@ -104,7 +104,7 @@ fn module(out: Stdout, p: P) -> shader.Compiled waits {
     take c
 }
 
-fn adapter(out: Stdout, caps: gpu.ComputeCapabilities) waits {
+fn adapter(out: Stdout, caps: gpu.ComputeCapabilities) {
     let kind = if caps.device_type == gpu.DEVICE_CPU {
         "software device"
     } else if caps.device_type == gpu.DEVICE_OTHER {
@@ -133,7 +133,7 @@ fn check_numbers(raw: Bytes) {
 
 const GROUPS: u32 = 4096
 
-fn refuses(mut ctx: gpu.Context, out: Stdout, p: P, name: String) waits {
+fn refuses(mut ctx: gpu.Context, out: Stdout, p: P, name: String) {
     let kernel = module(out, p)
     let Error(e) = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(kernel)) else {
         fail("pipeline exceeded \(name)")
@@ -141,7 +141,7 @@ fn refuses(mut ctx: gpu.Context, out: Stdout, p: P, name: String) waits {
     assert(e.message == "gfx: compute exceeds \(name)")
 }
 
-fn limits(mut ctx: gpu.Context, out: Stdout, caps: gpu.ComputeCapabilities) waits {
+fn limits(mut ctx: gpu.Context, out: Stdout, caps: gpu.ComputeCapabilities) {
     let stage: shader.Stage = Compute(x: 64, y: 1, z: 1)
     let mut big = shader.program("too_much_shared", stage, 0)
     let _ = shader.shared_array(shader.F4, caps.max_shared_memory_bytes / 16, mut big)
@@ -166,7 +166,7 @@ fn run(
     clock: Clock,
     out: Stdout,
     caps: gpu.ComputeCapabilities,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     limits(mut ctx, out, caps)
     let tile = module(out, tile_kernel())
     let math = module(out, math_kernel())
@@ -198,7 +198,7 @@ fn run(
         mut ctx,
         qticket,
         5000000000,
-        scoped fn(ns: u64) waits {
+        scoped fn(ns: u64) {
             std.clock.sleep_ns(clock, ns)
         },
     )? {
@@ -266,7 +266,7 @@ fn run(
             mut ctx,
             ticket,
             0,
-            scoped fn(ns: u64) waits {
+            scoped fn(ns: u64) {
                 std.clock.sleep_ns(clock, ns)
             },
         )? {
@@ -276,7 +276,7 @@ fn run(
             mut ctx,
             ticket,
             5000000000,
-            scoped fn(ns: u64) waits {
+            scoped fn(ns: u64) {
                 std.clock.sleep_ns(clock, ns)
             },
         )? {
@@ -318,13 +318,13 @@ fn bounded_compute(
     clock: Clock,
     shaders: Dir,
     out: Stdout,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let mut mode: Bytes = []
     let _ = result.unwrap(std.file.read(shaders, mut mode, "mode"))
     exercise(f, clock, mode, out)
 }
 
-pub fn main(f: Foreign[gpu.Gfx], clock: Clock, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(f: Foreign[gpu.Gfx], clock: Clock, out: Stdout) -> Result[(), Exit] {
     match exercise(f, clock, b"gpu", out) {
         Ok(()) => Ok(()),
         Error(e) => {
@@ -339,7 +339,7 @@ fn exercise(
     clock: Clock,
     mode: Bytes,
     out: Stdout,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let required = mode == b"gpu"
     assert(required || mode == b"software" || mode == b"any")
     let flags = if required {

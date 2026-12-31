@@ -480,12 +480,12 @@ pub opaque resource type Context {
 }
 
 /// Drains pending GPU work and shuts down the graphics context and its window.
-pub fn destroy(take ctx: Context) waits {
+pub fn destroy(take ctx: Context) {
     let Context(backend: take backend, owner_id: _, upload_frame: _, destinations: _) = take ctx
     shutdown(take backend)
 }
 
-fn shutdown(take backend: Backend) waits {
+fn shutdown(take backend: Backend) {
     match take backend {
         Vk(take state) => {
             let VkState(os: take os, gpu: take gpu, desktop: take desktop) = take state
@@ -496,7 +496,7 @@ fn shutdown(take backend: Backend) waits {
     }
 }
 
-fn close_desktop(os: vulkan.Service, take desktop: Desktop) waits {
+fn close_desktop(os: vulkan.Service, take desktop: Desktop) {
     match take desktop {
         Offscreen => (),
         Wayland(take window) => vulkan.close_window(os, take window),
@@ -696,7 +696,7 @@ fn apple_error(take e: metal.GfxError) -> GfxError {
     GfxError(code: e.code, message: clone(e.message))
 }
 
-pub fn is_initial_thread(f: Foreign[Gfx]) -> bool waits {
+pub fn is_initial_thread(f: Foreign[Gfx]) -> bool {
     if target.os == (Macos : target.Os) {
         match metal.open_service(f) {
             Ok(_) => true,
@@ -715,7 +715,7 @@ fn open_desktop(
     width: u32,
     height: u32,
     title: String,
-) -> Result[Desktop, vulkan.Failure] waits {
+) -> Result[Desktop, vulkan.Failure] {
     if target.os == (Linux : target.Os) || target.os == (Macos : target.Os) {
         Ok(Wayland(vulkan.open_window(os, width, height, title)?))
     } else {
@@ -729,7 +729,7 @@ fn open_vulkan(
     height: u32,
     flags: u32,
     title: String,
-) -> Result[Backend, GfxError] waits {
+) -> Result[Backend, GfxError] {
     let desktop = if flags & FLAG_HEADLESS == 0 {
         open_desktop(os, width, height, title) ?=> map_failure
     } else {
@@ -756,7 +756,7 @@ pub fn create(
     flags: u32,
     title: String,
     pso_cache: Bytes,
-) -> Result[Context, GfxError] waits {
+) -> Result[Context, GfxError] {
     if width == 0 || height == 0 {
         return Error(invalid())
     }
@@ -778,7 +778,7 @@ pub fn create(
     wrap_context(take backend)
 }
 
-fn wrap_context(take backend: Backend) -> Result[Context, GfxError] waits {
+fn wrap_context(take backend: Backend) -> Result[Context, GfxError] {
     match Context(
         backend: take backend,
         owner_id: unique.new(),
@@ -793,7 +793,7 @@ fn wrap_context(take backend: Backend) -> Result[Context, GfxError] waits {
     }
 }
 
-pub fn compute_capabilities(ctx: Context) -> Result[ComputeCapabilities, GfxError] waits {
+pub fn compute_capabilities(ctx: Context) -> Result[ComputeCapabilities, GfxError] {
     match ctx.backend {
         Vk(v) => {
             let a = vulkan.adapter_info(v.gpu)
@@ -850,7 +850,7 @@ fn limit(name: String) -> GfxError {
 pub fn check_compute_capabilities(
     ctx: Context,
     requirements: ComputeRequirements,
-) -> Result[ComputeCapabilities, GfxError] waits {
+) -> Result[ComputeCapabilities, GfxError] {
     let caps = compute_capabilities(ctx)?
     if requirements.require_gpu
         && (caps.device_type == DEVICE_CPU || caps.device_type == DEVICE_OTHER) {
@@ -874,7 +874,7 @@ pub fn check_compute_capabilities(
     Ok(take caps)
 }
 
-pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
+pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] {
     match ctx.backend {
         Vk(v) => {
             let (queued, rejected) = vulkan.present_counts(v.gpu)
@@ -887,7 +887,7 @@ pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
     }
 }
 
-pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] waits {
+pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] {
     match ctx.backend {
         Vk(v) => {
             let (
@@ -902,7 +902,7 @@ pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] wai
     }
 }
 
-pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] waits {
+pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] {
     if mode > PRESENT_FIFO_VSYNC {
         return Error(invalid())
     }
@@ -913,7 +913,7 @@ pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] wai
     Ok(())
 }
 
-pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
+pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] {
     match ctx.backend {
         Vk(mut v) => match v.desktop {
             Offscreen => Error(unsupported()),
@@ -975,7 +975,7 @@ pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
 pub fn display_modes(
     mut ctx: Context,
     display_id: u32,
-) -> Result[List[DisplayMode], GfxError] waits {
+) -> Result[List[DisplayMode], GfxError] {
     match ctx.backend {
         Vk(mut v) => match v.desktop {
             Offscreen => Error(unsupported()),
@@ -1008,7 +1008,7 @@ pub fn place_window(
     mut ctx: Context,
     display_id: u32,
     placement: WindowPlacement,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => {
             let p: metal.WindowPlacement = match placement {
@@ -1048,7 +1048,7 @@ pub fn place_window(
     Ok(())
 }
 
-pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError] waits {
+pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError] {
     match ctx.backend {
         Vk(mut v) => match v.desktop {
             Offscreen => Error(unsupported()),
@@ -1063,7 +1063,7 @@ pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError
     }
 }
 
-pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxError] waits {
+pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxError] {
     list.clear(mut out)
     match ctx.backend {
         Vk(mut v) => match v.desktop {
@@ -1089,7 +1089,7 @@ pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxE
     }
 }
 
-pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {
+pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.set_cursor_locked(mut m, locked) ?=> apple_error,
         Vk(mut v) => match v.desktop {
@@ -1101,7 +1101,7 @@ pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError]
     Ok(())
 }
 
-pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
+pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] {
     match ctx.backend {
         Mac(mut m) => {
             let s = metal.get_surface_info(mut m) ?=> apple_error
@@ -1190,7 +1190,7 @@ fn poll_events(
     mut ctx: Context,
     mut events_out: Bytes,
     timed: bool,
-) -> Result[InputPoll, GfxError] waits {
+) -> Result[InputPoll, GfxError] {
     match ctx.backend {
         Mac(mut m) => {
             let p = if timed {
@@ -1231,18 +1231,18 @@ fn poll_events(
     }
 }
 
-pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] waits {
+pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] {
     poll_events(mut ctx, mut events_out, false)
 }
 
 pub fn poll_input_timed(
     mut ctx: Context,
     mut events_out: Bytes,
-) -> Result[InputPoll, GfxError] waits {
+) -> Result[InputPoll, GfxError] {
     poll_events(mut ctx, mut events_out, true)
 }
 
-pub fn drain_raw_mouse(mut ctx: Context) -> Result[RawMouse, GfxError] waits {
+pub fn drain_raw_mouse(mut ctx: Context) -> Result[RawMouse, GfxError] {
     let mut empty: Bytes = []
     Ok(poll_input(mut ctx, mut empty)?.mouse)
 }
@@ -1252,7 +1252,7 @@ fn poll_pointer(
     mut samples: Bytes,
     mut meta: List[u64],
     timed: bool,
-) -> Result[PointerPoll, GfxError] waits {
+) -> Result[PointerPoll, GfxError] {
     if list.len(meta) < 3 {
         return Error(invalid())
     }
@@ -1297,7 +1297,7 @@ pub fn poll_pointer_samples(
     mut ctx: Context,
     mut samples: Bytes,
     mut meta: List[u64],
-) -> Result[PointerPoll, GfxError] waits {
+) -> Result[PointerPoll, GfxError] {
     poll_pointer(mut ctx, mut samples, mut meta, false)
 }
 
@@ -1305,11 +1305,11 @@ pub fn poll_pointer_samples_timed(
     mut ctx: Context,
     mut samples: Bytes,
     mut meta: List[u64],
-) -> Result[PointerPoll, GfxError] waits {
+) -> Result[PointerPoll, GfxError] {
     poll_pointer(mut ctx, mut samples, mut meta, true)
 }
 
-pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError] waits {
+pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError] {
     if let Mac(mut m) = ctx.backend {
         return Ok(metal.load_shader_library(mut m, blob) ?=> apple_error)
     }
@@ -1320,7 +1320,7 @@ fn release_pipeline(
     mut ctx: Context,
     id: u32,
     mac: Option[metal.Pipeline],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.destroy_pipeline(mut m, option.unwrap(mac)) ?=> apple_error,
         Vk(mut v) => vulkan.destroy_pipeline(v.os, mut v.gpu, id) ?=> map_failure,
@@ -1328,7 +1328,7 @@ fn release_pipeline(
     Ok(())
 }
 
-pub fn destroy_pipeline(mut ctx: Context, take pipeline: Pipeline) -> Result[(), GfxError] waits {
+pub fn destroy_pipeline(mut ctx: Context, take pipeline: Pipeline) -> Result[(), GfxError] {
     if pipeline.owner_id != ctx.owner_id {
         return Error(invalid())
     }
@@ -1339,7 +1339,7 @@ fn wrap_pipeline(
     mut ctx: Context,
     id: u32,
     mac: Option[metal.Pipeline],
-) -> Result[Pipeline, GfxError] waits {
+) -> Result[Pipeline, GfxError] {
     match Pipeline(owner_id: ctx.owner_id, id, mac, dispatch: None) {
         Ok(take p) => Ok(take p),
         Error(_) => {
@@ -1354,7 +1354,7 @@ pub fn create_compute_pipeline(
     shader_or_entry: Bytes,
     spec_u32: List[u32],
     push_const_bytes: u32,
-) -> Result[Pipeline, GfxError] waits {
+) -> Result[Pipeline, GfxError] {
     let (id, mac) = match ctx.backend {
         Mac(mut m) => {
             let p = metal.create_compute_pipeline(
@@ -1386,7 +1386,7 @@ pub fn create_graphics_pipeline(
     vs_blob: Bytes,
     fs_blob: Bytes,
     desc: GraphicsPipelineDesc,
-) -> Result[Pipeline, GfxError] waits {
+) -> Result[Pipeline, GfxError] {
     let (id, mac) = match ctx.backend {
         Mac(mut m) => {
             let d = metal.GraphicsPipelineDesc(
@@ -1443,7 +1443,7 @@ fn command_error(take _: gfx_core_cmd.CmdError) -> GfxError {
     invalid()
 }
 
-pub fn save_pso_cache(_ctx: Context, _out: Bytes) -> Result[u64, GfxError] waits {
+pub fn save_pso_cache(_ctx: Context, _out: Bytes) -> Result[u64, GfxError] {
     Error(unsupported())
 }
 
@@ -1460,7 +1460,7 @@ fn make_buffer(
     size_bytes: u64,
     usage: u32,
     frame_slot: Option[u64],
-) -> Result[Buffer, GfxError] waits {
+) -> Result[Buffer, GfxError] {
     if size_bytes == 0 {
         return Error(invalid())
     }
@@ -1486,7 +1486,7 @@ pub fn create_buffer(
     mut ctx: Context,
     size_bytes: u64,
     usage_flags: u32,
-) -> Result[Buffer, GfxError] waits {
+) -> Result[Buffer, GfxError] {
     make_buffer(mut ctx, size_bytes, usage_flags, None)
 }
 
@@ -1497,14 +1497,14 @@ pub fn create_frame_buffer(
     size_bytes: u64,
     usage_flags: u32,
     frame_slot: u64,
-) -> Result[Buffer, GfxError] waits {
+) -> Result[Buffer, GfxError] {
     if frame_slot >= FRAME_SLOTS || usage_flags & USAGE_DEVICE_ONLY != 0 {
         return Error(invalid())
     }
     make_buffer(mut ctx, size_bytes, usage_flags | USAGE_HOST_RING, Some(frame_slot))
 }
 
-pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] waits {
+pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] {
     let (id, mac) = match ctx.backend {
         Mac(mut m) => {
             let d = metal.TextureDesc(
@@ -1539,7 +1539,7 @@ fn release_texture(
     mut ctx: Context,
     id: u32,
     mac: Option[metal.Texture],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.destroy_texture(mut m, option.unwrap(mac)) ?=> apple_error,
         Vk(mut v) => vulkan.destroy_texture(v.os, mut v.gpu, id) ?=> map_failure,
@@ -1547,7 +1547,7 @@ fn release_texture(
     Ok(())
 }
 
-pub fn destroy_texture(mut ctx: Context, take texture: Texture) -> Result[(), GfxError] waits {
+pub fn destroy_texture(mut ctx: Context, take texture: Texture) -> Result[(), GfxError] {
     if texture.owner_id != ctx.owner_id {
         return Error(invalid())
     }
@@ -1559,7 +1559,7 @@ pub fn upload_u8(
     buf: Buffer,
     dst_off: u64,
     src: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if buf.owner_id != ctx.owner_id
         || dst_off > buf.size_bytes
         || list.len(src) > (buf.size_bytes - dst_off) / 1 {
@@ -1574,7 +1574,7 @@ fn write_u8(
     mac: Option[metal.Buffer],
     off: u64,
     src: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.upload_u8(mut m, option.unwrap(mac), off, src) ?=> apple_error,
         Vk(mut v) => vulkan.upload_u8(v.os, mut v.gpu, id, off, src) ?=> map_failure,
@@ -1587,7 +1587,7 @@ pub fn upload_u32(
     buf: Buffer,
     dst_off: u64,
     src: List[u32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if buf.owner_id != ctx.owner_id
         || dst_off > buf.size_bytes
         || list.len(src) > (buf.size_bytes - dst_off) / 4 {
@@ -1602,7 +1602,7 @@ fn write_u32(
     mac: Option[metal.Buffer],
     off: u64,
     src: List[u32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.upload_u32(mut m, option.unwrap(mac), off, src) ?=> apple_error,
         Vk(mut v) => vulkan.upload_u32(v.os, mut v.gpu, id, off, src) ?=> map_failure,
@@ -1615,7 +1615,7 @@ pub fn upload_f32(
     buf: Buffer,
     dst_off: u64,
     src: List[f32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if buf.owner_id != ctx.owner_id
         || dst_off > buf.size_bytes
         || list.len(src) > (buf.size_bytes - dst_off) / 4 {
@@ -1630,7 +1630,7 @@ fn write_f32(
     mac: Option[metal.Buffer],
     off: u64,
     src: List[f32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.upload_f32(mut m, option.unwrap(mac), off, src) ?=> apple_error,
         Vk(mut v) => vulkan.upload_f32(v.os, mut v.gpu, id, off, src) ?=> map_failure,
@@ -1643,7 +1643,7 @@ pub fn download_u8(
     src: Buffer,
     src_off: u64,
     mut dst: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if src.owner_id != ctx.owner_id
         || src.usage & USAGE_READBACK == 0
         || src_off > src.size_bytes
@@ -1665,7 +1665,7 @@ pub fn upload_texture_u8(
     mip: u32,
     layer: u32,
     src: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if dst.owner_id != ctx.owner_id {
         return Error(invalid())
     }
@@ -1746,7 +1746,7 @@ pub fn create_scatter_buffer(
     size_bytes: u64,
     usage_flags: u32,
     frame_slot: u64,
-) -> Result[Buffer, GfxError] waits {
+) -> Result[Buffer, GfxError] {
     let mut dst = create_frame_buffer(mut ctx, size_bytes, usage_flags, frame_slot)?
     dst.destination = Some(register_destination(mut ctx, frame_slot))
     Ok(take dst)
@@ -1820,7 +1820,7 @@ pub fn upload_scatter(
     b: Bytes,
     c: Bytes,
     words: List[u32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let Some(frame) = replace(mut scatter.frame, None) else {
         return Error(invalid())
     }
@@ -1872,7 +1872,7 @@ pub fn create_upload_batch(
     mut ctx: Context,
     max_bytes: u64,
     max_writes: u64,
-) -> Result[UploadBatch, GfxError] waits {
+) -> Result[UploadBatch, GfxError] {
     if max_bytes == 0
         || max_bytes > int.U64_MAX / 2
         || max_writes == 0
@@ -1985,7 +1985,7 @@ pub fn prepend_uploads(
     mut ctx: Context,
     mut batch: UploadBatch,
     mut commands: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let Packing(frame) = batch.state else {
         return Error(invalid())
     }
@@ -2029,7 +2029,7 @@ fn apple_frame(frame: metal.FrameBegin) -> FrameBegin {
     }
 }
 
-fn acquire(mut ctx: Context, attempt: bool) -> Result[TryFrameBegin, GfxError] waits {
+fn acquire(mut ctx: Context, attempt: bool) -> Result[TryFrameBegin, GfxError] {
     let result = match ctx.backend {
         Mac(mut m) => if attempt {
             match metal.try_frame_begin(mut m) ?=> apple_error {
@@ -2099,18 +2099,18 @@ fn acquire(mut ctx: Context, attempt: bool) -> Result[TryFrameBegin, GfxError] w
     Ok(result)
 }
 
-pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] waits {
+pub fn frame_begin(mut ctx: Context) -> Result[FrameBegin, GfxError] {
     let Started(frame) = acquire(mut ctx, false)? else {
         return Error(error_for_code(ERR_TIMEOUT))
     }
     Ok(frame)
 }
 
-pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] waits {
+pub fn try_frame_begin(mut ctx: Context) -> Result[TryFrameBegin, GfxError] {
     acquire(mut ctx, true)
 }
 
-pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] waits {
+pub fn frame_encode(mut ctx: Context, cmd_bytes: Bytes) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.frame_encode(mut m, cmd_bytes) ?=> apple_error,
         Vk(mut v) => vulkan.frame_encode(v.os, mut v.gpu, cmd_bytes) ?=> map_failure,
@@ -2124,7 +2124,7 @@ pub fn frame_latch_and_submit(
     camera_ubo: Buffer,
     camera_off: u64,
     camera_f32: List[f32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if camera_ubo.owner_id != ctx.owner_id
         || camera_off > camera_ubo.size_bytes
         || list.len(camera_f32) > (camera_ubo.size_bytes - camera_off) / 4 {
@@ -2154,7 +2154,7 @@ pub fn frame_latch_and_submit(
 pub fn compute_submit(
     mut ctx: Context,
     cmd_bytes: Bytes,
-) -> Result[ComputeSubmission, GfxError] waits {
+) -> Result[ComputeSubmission, GfxError] {
     if get_surface_info(mut ctx)?.caps_bits & CAP_HEADLESS == 0 {
         return Error(invalid())
     }
@@ -2175,8 +2175,8 @@ pub fn compute_wait(
     mut ctx: Context,
     submission: ComputeSubmission,
     timeout_ns: u64,
-    pause: scoped fn(u64) waits,
-) -> Result[ComputeWait, GfxError] waits {
+    pause: scoped fn(u64),
+) -> Result[ComputeWait, GfxError] {
     if submission.owner_id != ctx.owner_id {
         return Error(invalid())
     }
@@ -2203,7 +2203,7 @@ pub fn compute_wait(
     Ok(result)
 }
 
-pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] waits {
+pub fn wait_idle(mut ctx: Context) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.wait_idle(mut m) ?=> apple_error,
         Vk(mut v) => vulkan.wait_idle(v.os, mut v.gpu) ?=> map_failure,
@@ -2226,7 +2226,7 @@ pub fn gpu_time(
     frame: u64,
     first: u32,
     last: u32,
-) -> Result[GpuTime, GfxError] waits {
+) -> Result[GpuTime, GfxError] {
     if first >= 64 || last >= 64 {
         return Error(invalid())
     }

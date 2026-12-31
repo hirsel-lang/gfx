@@ -2,7 +2,7 @@ fn read_word(raw: Bytes, at: u64) -> u32 {
     list.word_le(raw, at)
 }
 
-fn begin(mut ctx: gpu.Context) -> Result[(), gpu.GfxError] waits {
+fn begin(mut ctx: gpu.Context) -> Result[(), gpu.GfxError] {
     match gpu.frame_begin(mut ctx)? {
         Ready(_) => Ok(()),
         gpu.Occluded | gpu.Resized => fail("headless frame did not begin"),
@@ -13,13 +13,13 @@ fn submit(
     mut ctx: gpu.Context,
     latch: gpu.Buffer,
     commands: Bytes,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     gpu.frame_encode(mut ctx, commands)?
     gpu.frame_latch_and_submit(mut ctx, latch, 0, list.new())
 }
 
 // The validation layer is the oracle for GPU lifetime and hazard errors where it is installed.
-fn assert_no_validation_errors(ctx: gpu.Context) waits {
+fn assert_no_validation_errors(ctx: gpu.Context) {
     match gpu.validation_counts(ctx) {
         Ok(counts) => assert(counts.errors == 0),
         Error(err) => assert(err.code == gpu.ERR_UNSUPPORTED),
@@ -36,7 +36,7 @@ const MIB: u64 = 1048576
 
 // 20 MiB in 4 MiB uploads, then one 18 MiB upload, both more than the backend can stage at once.
 @test
-fn headless_uploads_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_uploads_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
     let parts = gpu.create_buffer(mut ctx, 20 * MIB, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
@@ -87,7 +87,7 @@ fn headless_uploads_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
 
 // 2048 x 2112 RGBA8 is 16.5 MiB, more than the backend can stage at once.
 @test
-fn headless_texture_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_texture_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
     let tex = gpu.create_texture(
@@ -131,7 +131,7 @@ fn headless_texture_larger_than_staging(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
 
 // 300 uploads before one frame; upload i writes i, and a second upload to word 0 wins.
 @test
-fn headless_many_small_uploads(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_many_small_uploads(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
     let src = gpu.create_buffer(mut ctx, 1200, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
@@ -172,7 +172,7 @@ fn batch_boundaries(
     f: Foreign[gpu.Gfx],
     mut ctx: gpu.Context,
     mut pending: gpu.UploadBatch,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     for pair in [(0u64, 1u64), (1u64, 0u64), (int.U64_MAX, 1u64), (1u64, int.U64_MAX)] {
         let (data, count) = pair
         match gpu.create_upload_batch(mut ctx, data, count) {
@@ -305,7 +305,7 @@ fn stream_frames(
     mut src: Bytes,
     mut indices: List[u32],
     mut expected: Bytes,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let counts: Inline[u64, 7] = [158, 743, SLOTS, 0, 158, 0, 743]
     for frame in 0u64 .. 7 {
         begin(mut ctx)?
@@ -378,7 +378,7 @@ fn stream_frames(
 }
 
 @test
-fn headless_host_ring_batches(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_host_ring_batches(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", list.new())?
     let mut batch = gpu.create_upload_batch(mut ctx, FRAME_BYTES, 6)?
     batch_boundaries(f, mut ctx, mut batch)?
@@ -417,12 +417,12 @@ fn headless_host_ring_batches(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
 fn dropped_destination(
     mut ctx: gpu.Context,
     mut writes: gpu.Scatter,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let temp = gpu.create_scatter_buffer(mut ctx, 8, gpu.USAGE_STORAGE, 0)?
     gpu.scatter_span(mut writes, temp, 0, gpu.SourceA, 0, 4)
 }
 
-fn scatter_boundaries(f: Foreign[gpu.Gfx], mut ctx: gpu.Context) -> Result[(), gpu.GfxError] waits {
+fn scatter_boundaries(f: Foreign[gpu.Gfx], mut ctx: gpu.Context) -> Result[(), gpu.GfxError] {
     for capacity in [0u64, gpu.MAX_SCATTER_SPANS + 1, int.U64_MAX] {
         match gpu.new_scatter(ctx, capacity) {
             Error(err) => assert(err.code == gpu.ERR_INVALID_ARG),
@@ -537,7 +537,7 @@ fn new_streams(
     mut ctx: gpu.Context,
     slot: u64,
     seed: Bytes,
-) -> Result[Streams, gpu.GfxError] waits {
+) -> Result[Streams, gpu.GfxError] {
     let usage = gpu.USAGE_STORAGE
     let buffers = Streams(
         lights: gpu.create_scatter_buffer(mut ctx, CARDS, usage, slot)?,
@@ -560,7 +560,7 @@ fn scatter_frames(
     mut enc: gpu.gfx_core_cmd.Encoder,
     mut src: Bytes,
     mut ids: List[u32],
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let counts: Inline[u64, 8] = [158, 743, SLOTS, 158, 0, SLOTS, 743, 0]
     for frame in 0u64 .. 8 {
         let Ready(timing) = gpu.frame_begin(mut ctx)? else {
@@ -628,7 +628,7 @@ fn reuse_packets(
     target: gpu.Texture,
     output: gpu.Buffer,
     mut enc: gpu.gfx_core_cmd.Encoder,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     for frame in 0u64 .. 3 {
         let Ready(t) = gpu.frame_begin(mut ctx)? else {
             fail("missing frame")
@@ -702,7 +702,7 @@ fn slot_submissions(
     history: gpu.Buffer,
     mut enc: gpu.gfx_core_cmd.Encoder,
     mut batch: gpu.Scatter,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     for frame in 0u64 .. 8 {
         let Ready(t) = gpu.frame_begin(mut ctx)? else {
             fail("missing frame")
@@ -745,7 +745,7 @@ fn slot_submissions(
 @test
 fn headless_alternating_slot_late_camera_latch(
     f: Foreign[gpu.Gfx],
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
     let mut ring: List[SlotUploads] = list.with_capacity(gpu.FRAME_SLOTS)
     for slot in 0u64 .. gpu.FRAME_SLOTS {
@@ -782,7 +782,7 @@ fn headless_alternating_slot_late_camera_latch(
 }
 
 @test
-fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", list.new())?
     scatter_boundaries(f, mut ctx)?
     let mut ring: List[Streams] = list.with_capacity(4)
@@ -846,7 +846,7 @@ fn headless_host_ring_scatter(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] w
 // An upload stays queued across a texture upload and a rejected command stream, and the image
 // transitions recorded before the rejection are forgotten.
 @test
-fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_uploads_survive_until_submitted(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
     let src = gpu.create_buffer(mut ctx, 8, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
@@ -944,7 +944,7 @@ fn submit_with_dropped_resources(
     dst: gpu.Buffer,
     at: u64,
     value: u32,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let src = gpu.create_buffer(mut ctx, 4, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
     let unused = gpu.create_buffer(mut ctx, 4, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_STORAGE)?
     let target = gpu.create_texture(
@@ -992,7 +992,7 @@ fn submit_with_dropped_resources(
 // Every buffer and texture is dropped while its frame may still run, and one of the two buffers
 // also with an upload still queued.
 @test
-fn headless_resources_dropped_in_flight(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_resources_dropped_in_flight(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
     let dst = gpu.create_buffer(mut ctx, 32, gpu.USAGE_READBACK)?
@@ -1016,7 +1016,7 @@ fn headless_resources_dropped_in_flight(f: Foreign[gpu.Gfx]) -> Result[(), gpu.G
 // The frame still reads a buffer dropped after encoding, while later uploads fill the staging
 // memory and have to be submitted before the frame is.
 @test
-fn headless_resources_dropped_before_submit(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_resources_dropped_before_submit(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
     let dst = gpu.create_buffer(mut ctx, 4, gpu.USAGE_READBACK)?
@@ -1037,7 +1037,7 @@ fn encode_copy_of_dropped_buffer(
     mut ctx: gpu.Context,
     dst: gpu.Buffer,
     value: u32,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let src = gpu.create_buffer(mut ctx, 4, gpu.USAGE_HOST_RING | gpu.USAGE_STORAGE)?
     let words: List[u32] = [value]
     gpu.upload_u32(mut ctx, src, 0, words)?
@@ -1102,7 +1102,7 @@ fn ui_pipeline(
     vs: Bytes,
     fs: Bytes,
     flags: u32,
-) -> Result[gpu.Pipeline, gpu.GfxError] waits {
+) -> Result[gpu.Pipeline, gpu.GfxError] {
     gpu.create_graphics_pipeline(
         mut ctx,
         vs,
@@ -1121,7 +1121,7 @@ fn ui_pipeline(
 }
 
 @test
-fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.GfxError] waits {
+fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
     let pipeline = ui_pipeline(
         mut ctx,
@@ -1297,7 +1297,7 @@ fn headless_replayed_draws(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.
 fn headless_draws_the_expected_image(
     f: Foreign[gpu.Gfx],
     shaders: Dir,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", empty)?
     let vs = shader(shaders, "ui_vs.spv")
@@ -1436,7 +1436,7 @@ fn headless_compute_dispatch(
     f: Foreign[gpu.Gfx],
     shaders: Dir,
     clock: Clock,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let mut ctx = match gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", []) {
         Ok(c) => c,
         Error(_) => fail("create context"),
@@ -1533,7 +1533,7 @@ fn headless_compute_dispatch(
         mut ctx,
         submission,
         0,
-        scoped fn(ns: u64) waits {
+        scoped fn(ns: u64) {
             std.clock.sleep_ns(clock, ns)
         },
     )?
@@ -1541,7 +1541,7 @@ fn headless_compute_dispatch(
         mut ctx,
         submission,
         1000000000u64,
-        scoped fn(ns: u64) waits {
+        scoped fn(ns: u64) {
             std.clock.sleep_ns(clock, ns)
         },
     )? {
@@ -1560,7 +1560,7 @@ fn headless_compute_dispatch(
     Ok(())
 }
 
-fn shader(shaders: Dir, name: String) -> Bytes waits {
+fn shader(shaders: Dir, name: String) -> Bytes {
     let mut out: Bytes = list.new()
     match std.file.read(shaders, mut out, name) {
         Ok(_) => take out,

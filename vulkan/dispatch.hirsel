@@ -2,10 +2,10 @@
 //! callbacks never need to capture a foreign grant or an owned session.
 
 pub type Wayland {
-    symbol: own fn(String) -> Result[u64, Failure] waits,
+    symbol: own fn(String) -> Result[u64, Failure],
     dispatcher: u64,
     queue: u64,
-    next: own fn(u64, mut List[u64], mut List[u64], mut Bytes) -> i32 waits
+    next: own fn(u64, mut List[u64], mut List[u64], mut Bytes) -> i32
 }
 
 pub opaque resource type Session {
@@ -19,12 +19,12 @@ pub opaque resource type Session {
 
 pub type Service =
     Virtual(
-        own fn(String, List[u64], u64, mut Packet) -> Result[u64, Failure] waits,
+        own fn(String, List[u64], u64, mut Packet) -> Result[u64, Failure],
         Option[Wayland],
     )
     | Live(Session)
 
-pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Service, Failure] waits {
+pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Service, Failure] {
     if target.os == (Macos : target.Os) {
         Error(Unsupported)
     } else {
@@ -49,7 +49,7 @@ fn live_call(
     mask: u64,
     mut p: Packet,
     mut result: List[u64],
-) -> i32 waits {
+) -> i32 {
     if target.os == (Linux : target.Os) {
         match family {
             Vulkan => native.vk_call(
@@ -122,7 +122,7 @@ fn dispatch(
     mask: u64,
     mut p: Packet,
     mut result: List[u64],
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     match os {
         Virtual(invoke, _) => invoke(name, args, mask, mut p),
         Live(s) => {
@@ -133,7 +133,7 @@ fn dispatch(
     }
 }
 
-fn wayland_token(os: Service, code: u32, name: String) -> Result[u64, Failure] waits {
+fn wayland_token(os: Service, code: u32, name: String) -> Result[u64, Failure] {
     match os {
         Virtual(_, Some(wl)) => if code == dispatcher_case() {
             Ok(wl.dispatcher)
@@ -158,7 +158,7 @@ fn read_event(
     mut meta: List[u64],
     mut args: List[u64],
     mut text: Bytes,
-) -> Result[i32, Failure] waits {
+) -> Result[i32, Failure] {
     match os {
         Virtual(_, Some(wl)) => Ok((wl.next)(queue, mut meta, mut args, mut text)),
         Virtual(_, None) => Error(Unavailable("event queue")),

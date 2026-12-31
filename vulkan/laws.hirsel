@@ -152,7 +152,7 @@ fn queued_input(take events: List[Event]) -> Wayland {
         mut meta: List[u64],
         mut args: List[u64],
         mut text: Bytes,
-    ) -> i32 waits {
+    ) -> i32 {
         assert(queue == 72)
         let i = cell.get(cursor)
         if i == list.len(events) {
@@ -183,7 +183,7 @@ fn received(proxy: u64, opcode: u32, take args: List[u64], ns: u64) -> Event {
     Event(proxy: proxy, opcode: opcode, args: take args, text: "", now_ns: ns)
 }
 
-fn receive_law() -> Result[(), Failure] waits {
+fn receive_law() -> Result[(), Failure] {
     let t = 0x100000007u64
     let wl = queued_input([
         received(1, 0, [99, 7, 512, 1024], t),
@@ -280,7 +280,7 @@ fn observe_window(
     args: List[u64],
     mask: u64,
     mut p: Packet,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     match name {
         "wl_display_connect" => Ok(10),
         "ProtocolUpload" => {
@@ -355,7 +355,7 @@ fn observe_window(
     }
 }
 
-fn window_protocol_law() -> Result[(), Failure] waits {
+fn window_protocol_law() -> Result[(), Failure] {
     let wl = queued_input([
         text_event(11, 0, [12, 0, 1], "wl_compositor"),
         text_event(11, 0, [13, 0, 6], "xdg_wm_base"),
@@ -377,7 +377,7 @@ fn window_protocol_law() -> Result[(), Failure] waits {
     Ok(())
 }
 
-fn output_law() -> Result[(), Failure] waits {
+fn output_law() -> Result[(), Failure] {
     let mut w = blank_window(640, 480)
     w.registry = 9
     w.surface = 8
@@ -386,7 +386,7 @@ fn output_law() -> Result[(), Failure] waits {
         args: List[u64],
         mask: u64,
         mut p: Packet,
-    ) -> Result[u64, Failure] waits {
+    ) -> Result[u64, Failure] {
         if name == "wl_proxy_marshal_array_flags" {
             assert(args[0] == 9 && args[2] == 0x6400000022 && args[3] == 1)
             let id = u64_at(p.data, 0)
@@ -445,7 +445,7 @@ fn output_law() -> Result[(), Failure] waits {
     Ok(())
 }
 
-fn clipboard_law() -> Result[(), Failure] waits {
+fn clipboard_law() -> Result[(), Failure] {
     for mode in 0u64 .. 5u64 {
         let mut w = blank_window(1, 1)
         w.display = 7
@@ -462,7 +462,7 @@ fn clipboard_law() -> Result[(), Failure] waits {
             args: List[u64],
             mask: u64,
             mut p: Packet,
-        ) -> Result[u64, Failure] waits {
+        ) -> Result[u64, Failure] {
             if name == "pipe2" {
                 assert(mask == 1 && list.len(p.data) == 16)
                 wide(mut p, 0, 0x100000001)
@@ -686,7 +686,7 @@ fn inspect_call(
     args: List[u64],
     mask: u64,
     mut p: Packet,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     if name == "vkCmdBeginRendering" {
         assert(mask == 2 && args[0] == 99 && u32_at(p.data, 0) == 1000044000)
         assert(u32_at(p.data, 28) == 640 && u32_at(p.data, 32) == 480)
@@ -729,7 +729,7 @@ fn inspect_call(
     Ok(0)
 }
 
-fn repeated_state_law(mut c: Context, draw: Bytes) -> Result[(), Failure] waits {
+fn repeated_state_law(mut c: Context, draw: Bytes) -> Result[(), Failure] {
     let mut state = block(56)
     words(
         mut state,
@@ -757,7 +757,7 @@ fn repeated_state_law(mut c: Context, draw: Bytes) -> Result[(), Failure] waits 
         args: List[u64],
         mask: u64,
         mut p: Packet,
-    ) -> Result[u64, Failure] waits {
+    ) -> Result[u64, Failure] {
         if name == "vkCmdSetViewport" {
             let i = cell.get(views)
             assert(i < 2 && u32_at(p.data, 20) == [0x3f800000u32, 0x3f000000u32][i])
@@ -806,7 +806,7 @@ fn repeated_state_law(mut c: Context, draw: Bytes) -> Result[(), Failure] waits 
     Ok(())
 }
 
-fn command_law() -> Result[(), Failure] waits {
+fn command_law() -> Result[(), Failure] {
     let stream: Bytes = [
         8,
         0,
@@ -1098,7 +1098,7 @@ fn validation_law() -> Result[(), Failure] {
 }
 
 @test
-fn native_frame() -> Result[(), Failure] waits {
+fn native_frame() -> Result[(), Failure] {
     reference_abi()
     timing_law()
     pointer_law()
@@ -1121,7 +1121,7 @@ pub fn observe_probe(
     args: List[u64],
     mask: u64,
     mut p: Packet,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     match name {
         "vkCreateInstance" => {
             assert(mask == 5 && args[0] == 0 && args[1] == 0 && args[2] == 112)
@@ -1176,7 +1176,7 @@ fn refuse_call(
     args: List[u64],
     mask: u64,
     mut p: Packet,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     fail("invalid call reached dispatch")
 }
 
@@ -1185,7 +1185,7 @@ fn observe_projection(
     args: List[u64],
     mask: u64,
     mut p: Packet,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     if name == "vkCreateInstance" {
         wide(mut p, 24, 0xffffffffffffffff)
         if list.len(p.pointers) == 1 {
@@ -1213,7 +1213,7 @@ fn observe_projection(
     fail("unexpected projection")
 }
 
-fn law_symbol(name: String) -> Result[u64, Failure] waits {
+fn law_symbol(name: String) -> Result[u64, Failure] {
     Ok(
         match name {
             "wl_compositor_interface" => 0x6400000014,
@@ -1231,7 +1231,7 @@ fn law_symbol(name: String) -> Result[u64, Failure] waits {
     )
 }
 
-fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Bytes) -> i32 waits {
+fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Bytes) -> i32 {
     assert(list.len(meta) == 5 && (list.len(args) == 6 || list.len(args) == 8))
     if queue == 73 {
         return -1
@@ -1282,7 +1282,7 @@ fn law_next(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Byte
     1
 }
 
-pub fn drain_law_queue(queue: u64) -> Result[(), Failure] waits {
+pub fn drain_law_queue(queue: u64) -> Result[(), Failure] {
     let os = Virtual(
         refuse_call,
         Some(Wayland(symbol: law_symbol, dispatcher: 71, queue: queue, next: law_next)),
@@ -1291,7 +1291,7 @@ pub fn drain_law_queue(queue: u64) -> Result[(), Failure] waits {
     drain(os, mut w)
 }
 
-fn loan_law() -> Result[(), Failure] waits {
+fn loan_law() -> Result[(), Failure] {
     for queue in 73u64 .. 84u64 {
         let os = Virtual(
             refuse_call,
@@ -1316,7 +1316,7 @@ fn loan_law() -> Result[(), Failure] waits {
     Ok(())
 }
 
-fn wide_loan_law() -> Result[(), Failure] waits {
+fn wide_loan_law() -> Result[(), Failure] {
     for queue in 84u64 .. 89u64 {
         let os = Virtual(
             refuse_call,
@@ -1350,7 +1350,7 @@ fn wide_loan_law() -> Result[(), Failure] waits {
     Ok(())
 }
 
-fn poll_law() -> Result[(), Failure] waits {
+fn poll_law() -> Result[(), Failure] {
     for mode in 0u64 .. 10u64 {
         let step = cell.new(0u64)
         let mut calls: List[
@@ -1379,7 +1379,7 @@ fn poll_law() -> Result[(), Failure] waits {
             args: List[u64],
             mask: u64,
             mut p: Packet,
-        ) -> Result[u64, Failure] waits {
+        ) -> Result[u64, Failure] {
             let i = cell.get(step)
             assert(i < list.len(calls) && name == calls[i])
             cell.set(step, i + 1)
@@ -1459,7 +1459,7 @@ fn reject_projection(
     args: List[u64],
     mask: u64,
     take p: Packet,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let os = Virtual(refuse_call, None)
     match call(os, name, args, mask, mut p) {
         Error(Invalid) => Ok(()),
@@ -1528,7 +1528,7 @@ fn catalog_law() -> Result[(), Failure] {
     Ok(())
 }
 
-fn projection_law() -> Result[(), Failure] waits {
+fn projection_law() -> Result[(), Failure] {
     let zero = block(0)
     assert(list.len(zero.data) == 0 && list.len(zero.pointers) == 0)
     reject_projection("pipe2", [0], 1, block(8))?

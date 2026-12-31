@@ -8,7 +8,7 @@ pub opaque resource type Gfx {
     // and releasing any surviving Metal/Cocoa objects.
 }
 
-pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Gfx, GfxError] waits {
+pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Gfx, GfxError] {
     let take scratch = call_scratch()
     if target.os == (Macos : target.Os) {
         match native.vk_open(grant) {
@@ -35,7 +35,7 @@ fn transport(
     input: Bytes,
     mut out: Bytes,
     mut result: List[u64],
-) -> i32 waits {
+) -> i32 {
     if target.os == (Macos : target.Os) {
         native.apple_call(
             session.grant,

@@ -20,7 +20,7 @@ scoped type Step =
 type Mode: key = Idle | Computing | Rendering
 
 scoped type Encoder {
-    emit: scoped fn(Step) -> Result[(), GfxError] waits,
+    emit: scoped fn(Step) -> Result[(), GfxError],
     mode: Mode,
     push: Inline[u8, 128],
     pushed: u64,
@@ -125,15 +125,15 @@ fn command(
     name: String,
     args: List[Argument],
     data: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     (e.emit)(Issue(view name, view args, view data))
 }
 
-fn issue(e: Encoder, name: String, args: List[Argument]) -> Result[(), GfxError] waits {
+fn issue(e: Encoder, name: String, args: List[Argument]) -> Result[(), GfxError] {
     command(e, name, args, b"")
 }
 
-fn end(mut e: Encoder) -> Result[(), GfxError] waits {
+fn end(mut e: Encoder) -> Result[(), GfxError] {
     if e.mode != Idle {
         (e.emit)(Finish)?
     }
@@ -142,7 +142,7 @@ fn end(mut e: Encoder) -> Result[(), GfxError] waits {
     Ok(())
 }
 
-fn resident(e: Encoder, t: Tables) -> Result[(), GfxError] waits {
+fn resident(e: Encoder, t: Tables) -> Result[(), GfxError] {
     for i in 1 .. list.len(t.buffers) {
         let obj = t.buffers[i].obj
         if obj == 0 {
@@ -191,7 +191,7 @@ fn begin_render(
     drawable: u64,
     b: Bytes,
     i: u64,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if e.mode == Rendering {
         return Error(invalid())
     }
@@ -242,7 +242,7 @@ fn begin_render(
     Ok(())
 }
 
-fn pipeline(mut e: Encoder, t: Tables, id: u32, compute: bool) -> Result[(), GfxError] waits {
+fn pipeline(mut e: Encoder, t: Tables, id: u32, compute: bool) -> Result[(), GfxError] {
     if (int.widen(id) : u64) >= list.len(t.pipelines) {
         return Error(invalid())
     }
@@ -275,7 +275,7 @@ fn pipeline(mut e: Encoder, t: Tables, id: u32, compute: bool) -> Result[(), Gfx
     Ok(())
 }
 
-fn constants(e: Encoder, data: Bytes) -> Result[(), GfxError] waits {
+fn constants(e: Encoder, data: Bytes) -> Result[(), GfxError] {
     let n = list.len(data)
     if n == 0 {
         return Ok(())
@@ -290,7 +290,7 @@ fn constants(e: Encoder, data: Bytes) -> Result[(), GfxError] waits {
     Ok(())
 }
 
-fn dynamic_state(mut e: Encoder, b: Bytes, i: u64, size: u64) -> Result[(), GfxError] waits {
+fn dynamic_state(mut e: Encoder, b: Bytes, i: u64, size: u64) -> Result[(), GfxError] {
     if e.mode != Rendering {
         return Error(invalid())
     }
@@ -374,7 +374,7 @@ fn indexed(
     instances: u64,
     base: u64,
     first: u64,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     issue(
         e,
         "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
@@ -393,7 +393,7 @@ fn indexed(
     Ok(())
 }
 
-fn draw(mut e: Encoder, t: Tables, b: Bytes, i: u64, indirect: bool) -> Result[(), GfxError] waits {
+fn draw(mut e: Encoder, t: Tables, b: Bytes, i: u64, indirect: bool) -> Result[(), GfxError] {
     if e.mode != Rendering || !e.bound || e.index == 0 {
         return Error(invalid())
     }
@@ -452,7 +452,7 @@ fn draw(mut e: Encoder, t: Tables, b: Bytes, i: u64, indirect: bool) -> Result[(
     Ok(())
 }
 
-fn decals(mut e: Encoder, t: Tables, b: Bytes, i: u64) -> Result[(), GfxError] waits {
+fn decals(mut e: Encoder, t: Tables, b: Bytes, i: u64) -> Result[(), GfxError] {
     if e.mode != Rendering {
         return Error(invalid())
     }
@@ -493,7 +493,7 @@ fn decals(mut e: Encoder, t: Tables, b: Bytes, i: u64) -> Result[(), GfxError] w
     Ok(())
 }
 
-fn blit(mut e: Encoder, t: Tables, op: u16, b: Bytes, i: u64) -> Result[(), GfxError] waits {
+fn blit(mut e: Encoder, t: Tables, op: u16, b: Bytes, i: u64) -> Result[(), GfxError] {
     if e.mode == Rendering {
         return Error(invalid())
     }
@@ -571,10 +571,10 @@ fn lower(
     t: Tables,
     drawable: u64,
     b: Bytes,
-    emit: scoped fn(Step) -> Result[(), GfxError] waits,
-) -> Result[(), GfxError] waits {
+    emit: scoped fn(Step) -> Result[(), GfxError],
+) -> Result[(), GfxError] {
     let mut e = Encoder(
-        emit: scoped fn(step: Step) -> Result[(), GfxError] waits {
+        emit: scoped fn(step: Step) -> Result[(), GfxError] {
             emit(step)
         },
         mode: Idle,

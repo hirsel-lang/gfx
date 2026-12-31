@@ -230,7 +230,7 @@ fn device_info(family: u32, windowed: bool) -> Packet {
     p
 }
 
-fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] waits {
+fn pick_device(os: Service, mut c: Context) -> Result[(), Failure] {
     let mut devices = block(8 + 8 * 64)
     word(mut devices, 0, 64)
     issue(os, "vkEnumeratePhysicalDevices", [c.instance, 0, 8], 6, mut devices)?
@@ -345,7 +345,7 @@ fn descriptor(
     slot: u32,
     handle: u64,
     size: u64,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let mut p = block(88)
     word(mut p, 0, 35)
     wide(mut p, 16, c.set)
@@ -368,7 +368,7 @@ fn descriptor(
     issue(os, "vkUpdateDescriptorSets", [c.device, 1, 0, 0, 0], 4, mut p)
 }
 
-fn setup_descriptors(os: Service, mut c: Context) -> Result[(), Failure] waits {
+fn setup_descriptors(os: Service, mut c: Context) -> Result[(), Failure] {
     let mut bindings = descriptor_layout()
     c.bindings = create_handle(os, "vkCreateDescriptorSetLayout", c.device, mut bindings)?
     let mut pool = block(64)
@@ -427,7 +427,7 @@ fn bootstrap(
     surface: Surface,
     validation: bool,
     info_enabled: bool,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let mut active_validation = validation
     let windowed = if let NoSurface = surface {
         false
@@ -485,7 +485,7 @@ fn create_on(
     height: u32,
     surface: Surface,
     flags: u32,
-) -> Result[Context, Failure] waits {
+) -> Result[Context, Failure] {
     if width == 0 || height == 0 {
         return Error(Invalid)
     }
@@ -510,7 +510,7 @@ pub fn create(
     display: u64,
     surface: u64,
     flags: u32,
-) -> Result[Context, Failure] waits {
+) -> Result[Context, Failure] {
     if (display == 0) != (surface == 0) {
         return Error(Invalid)
     }
@@ -558,7 +558,7 @@ pub fn owner_id(c: Context) -> u64 {
     c.device
 }
 
-fn drain_device(os: Service, c: Context) -> Result[(), Failure] waits {
+fn drain_device(os: Service, c: Context) -> Result[(), Failure] {
     let Some(take mut w) = cell.replace(c.polling, None) else {
         return Error(Busy)
     }
@@ -572,7 +572,7 @@ pub fn idle_wait_count(c: Context) -> u64 {
     cell.get(c.idle_waits)
 }
 
-pub fn destroy(os: Service, take c: Context) waits {
+pub fn destroy(os: Service, take c: Context) {
     if c.device != 0 {
         let _ = drain_device(os, c)
         destroy_chain(os, c)

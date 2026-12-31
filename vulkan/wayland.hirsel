@@ -135,7 +135,7 @@ fn blank_window(w: u32, h: u32) -> Window {
     )
 }
 
-fn raw(os: Service, name: String, args: List[u64]) -> Result[u64, Failure] waits {
+fn raw(os: Service, name: String, args: List[u64]) -> Result[u64, Failure] {
     let mut p = block(0)
     call(os, name, args, 0, mut p)
 }
@@ -158,7 +158,7 @@ fn protocol_header() -> Packet {
     p
 }
 
-fn load_extensions(os: Service) -> Result[Extensions, Failure] waits {
+fn load_extensions(os: Service) -> Result[Extensions, Failure] {
     let mut p = protocol_header()
     issue(os, "ProtocolUpload", [0], 1, mut p)?
     for i in 0u64 .. 7u64 {
@@ -191,7 +191,7 @@ fn request(
     arguments: List[u64],
     text_at: u64,
     text: String,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     let mut p = block(8 + 8 * list.len(arguments))
     for i in 0u64 .. list.len(arguments) {
         wide(mut p, 8 * i, arguments[i])
@@ -218,12 +218,12 @@ fn send_request(
     proxy: u64,
     opcode: u64,
     args: List[u64],
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let _ = request(os, proxy, opcode, 0, args, list.len(args), "")?
     Ok(())
 }
 
-fn pipe(os: Service) -> Result[(u64, u64), Failure] waits {
+fn pipe(os: Service) -> Result[(u64, u64), Failure] {
     let mut p = block(16)
     let rc = call(os, "pipe2", [0], 1, mut p)?
     if rc != 0 {
@@ -241,13 +241,13 @@ fn pipe(os: Service) -> Result[(u64, u64), Failure] waits {
     Ok((reader, writer))
 }
 
-fn close_endpoint(os: Service, token: u64) waits {
+fn close_endpoint(os: Service, token: u64) {
     if token != 0 {
         let _ = raw(os, "close", [token])
     }
 }
 
-fn listen(os: Service, proxy: u64) -> Result[(), Failure] waits {
+fn listen(os: Service, proxy: u64) -> Result[(), Failure] {
     let (dispatcher, queue) = listener_tokens(os)?
     simple(os, "wl_proxy_add_dispatcher", [proxy, dispatcher, queue, 0])
 }
@@ -258,7 +258,7 @@ fn child_proxy(
     opcode: u64,
     iface: u64,
     args: List[u64],
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     let result = request(os, proxy, opcode, iface, args, list.len(args), "")?
     match listen(os, result) {
         Ok(()) => Ok(result),
@@ -278,7 +278,7 @@ fn output_at(outputs: List[Output], global: u32) -> u64 {
     list.len(outputs)
 }
 
-fn ensure_data_device(os: Service, mut w: Window) -> Result[(), Failure] waits {
+fn ensure_data_device(os: Service, mut w: Window) -> Result[(), Failure] {
     if w.data_device != 0 || w.data_manager == 0 || w.seat == 0 {
         return Ok(())
     }
@@ -304,7 +304,7 @@ fn global_version(name: String) -> u64 {
     }
 }
 
-fn bind_global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn bind_global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] {
     let name: View[String] = e.text
     let iface = if name == "wl_compositor" && w.compositor == 0 {
         interface_token(os, "wl_compositor_interface")?
@@ -373,7 +373,7 @@ fn bind_global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] wait
     listen(os, handle)
 }
 
-fn global_remove(os: Service, mut w: Window, global: u32) -> Result[(), Failure] waits {
+fn global_remove(os: Service, mut w: Window, global: u32) -> Result[(), Failure] {
     let i = output_at(w.outputs, global)
     if i < list.len(w.outputs) && !w.outputs[i].removed {
         drop_proxy(os, w.outputs[i].proxy)
@@ -382,7 +382,7 @@ fn global_remove(os: Service, mut w: Window, global: u32) -> Result[(), Failure]
     Ok(())
 }
 
-fn global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] {
     if e.opcode == 1 {
         if list.len(e.args) != 1 {
             return Error(Invalid)
@@ -392,7 +392,7 @@ fn global(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     bind_global(os, mut w, e)
 }
 
-fn drop_proxy(os: Service, proxy: u64) waits {
+fn drop_proxy(os: Service, proxy: u64) {
     if proxy != 0 {
         let _ = raw(os, "wl_proxy_destroy", [proxy])
     }
@@ -403,7 +403,7 @@ fn capabilities(
     mut w: Window,
     bits: u64,
     recv_mono_ns: u64,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     if bits & 1 != 0 && w.pointer == 0 {
         w.pointer = child_proxy(os, w.seat, 0, interface_token(os, "wl_pointer_interface")?, [0])?
         if w.manager != 0 {
@@ -442,7 +442,7 @@ pub fn set_cursor_locked(
     mut w: Window,
     locked: bool,
     recv_mono_ns: u64,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     if locked && w.lock == 0 {
         if w.constraints == 0 || w.pointer == 0 || w.relative == 0 {
             return Error(Unsupported)
@@ -483,7 +483,7 @@ pub fn place_window(
     mut c: Context,
     display_id: u32,
     size: Option[(u32, u32)],
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     if c.phase != 0 {
         return Error(Invalid)
     }
@@ -527,7 +527,7 @@ pub fn place_window(
     Ok(())
 }
 
-pub fn prepare_window(os: Service, mut w: Window, mut c: Context) -> Result[(), Failure] waits {
+pub fn prepare_window(os: Service, mut w: Window, mut c: Context) -> Result[(), Failure] {
     if c.phase != 0 {
         return Error(Invalid)
     }
@@ -636,14 +636,14 @@ fn mime_rank(text: String) -> u32 {
     }
 }
 
-fn release_data(os: Service, proxy: u64, opcode: u64) waits {
+fn release_data(os: Service, proxy: u64, opcode: u64) {
     if proxy != 0 {
         let _ = send_request(os, proxy, opcode, [])
         drop_proxy(os, proxy)
     }
 }
 
-fn cancel_source(os: Service, mut w: Window) waits {
+fn cancel_source(os: Service, mut w: Window) {
     for transfer in w.sends {
         close_endpoint(os, transfer.token)
     }
@@ -657,7 +657,7 @@ fn advance_send(
     os: Service,
     mut transfer: ClipboardSend,
     text: Bytes,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let token = transfer.token
     if token == 0 {
         return Ok(())
@@ -699,7 +699,7 @@ fn advance_send(
     Ok(())
 }
 
-fn source_send(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn source_send(os: Service, mut w: Window, e: Event) -> Result[(), Failure] {
     let token = e.args[1]
     if token == 0 {
         return Error(Invalid)
@@ -729,7 +729,7 @@ fn source_send(os: Service, mut w: Window, e: Event) -> Result[(), Failure] wait
     advance_send(os, mut w.sends[slot], w.clipboard_text)
 }
 
-fn data_offer_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn data_offer_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] {
     if e.proxy == w.data_device && e.opcode == 0 {
         let offer = e.args[0]
         if offer == 0 {
@@ -776,7 +776,7 @@ fn data_offer_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure]
     Ok(())
 }
 
-fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] {
     if e.proxy == 0 {
         return Error(Invalid)
     }
@@ -955,7 +955,7 @@ fn event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
     Ok(())
 }
 
-fn drain(os: Service, mut w: Window) -> Result[(), Failure] waits {
+fn drain(os: Service, mut w: Window) -> Result[(), Failure] {
     loop {
         match next_event(os)? {
             Some(e) => event(os, mut w, e)?,
@@ -964,7 +964,7 @@ fn drain(os: Service, mut w: Window) -> Result[(), Failure] waits {
     }
 }
 
-fn display_call(os: Service, name: String, display: u64) -> Result[(), Failure] waits {
+fn display_call(os: Service, name: String, display: u64) -> Result[(), Failure] {
     let rc: u32 = int.truncate(raw(os, name, [display])?)
     if rc >= 0x80000000 {
         return Error(Native(clone(name), rc))
@@ -972,7 +972,7 @@ fn display_call(os: Service, name: String, display: u64) -> Result[(), Failure] 
     Ok(())
 }
 
-fn connect(os: Service, mut w: Window, title: String) -> Result[(), Failure] waits {
+fn connect(os: Service, mut w: Window, title: String) -> Result[(), Failure] {
     w.display = nonnull("wl_display_connect", raw(os, "wl_display_connect", [0])?)?
     w.extensions = load_extensions(os)?
     w.registry = child_proxy(os, w.display, 1, interface_token(os, "wl_registry_interface")?, [0])?
@@ -998,7 +998,7 @@ pub fn open_window(
     width: u32,
     height: u32,
     title: String,
-) -> Result[Window, Failure] waits {
+) -> Result[Window, Failure] {
     let mut w = blank_window(width, height)
     match connect(os, mut w, title) {
         Ok(()) => Ok(take w),
@@ -1009,11 +1009,11 @@ pub fn open_window(
     }
 }
 
-pub fn create_windowed(os: Service, w: Window, flags: u32) -> Result[Context, Failure] waits {
+pub fn create_windowed(os: Service, w: Window, flags: u32) -> Result[Context, Failure] {
     create(os, w.width, w.height, w.display, w.surface, flags)
 }
 
-fn flush_blocked(os: Service, d: u64) -> Result[bool, Failure] waits {
+fn flush_blocked(os: Service, d: u64) -> Result[bool, Failure] {
     let rc = raw(os, "wl_display_flush", [d])?
     if rc == 0xffffffff {
         return Ok(true)
@@ -1024,7 +1024,7 @@ fn flush_blocked(os: Service, d: u64) -> Result[bool, Failure] waits {
     Ok(false)
 }
 
-fn poll_prepared(os: Service, d: u64, fd: u64) -> Result[bool, Failure] waits {
+fn poll_prepared(os: Service, d: u64, fd: u64) -> Result[bool, Failure] {
     let blocked = flush_blocked(os, d)?
     let mut poll_fd = block(8)
     words(
@@ -1056,19 +1056,19 @@ fn poll_prepared(os: Service, d: u64, fd: u64) -> Result[bool, Failure] waits {
     Ok(revents & 1 != 0)
 }
 
-fn dispatch_pending(os: Service, mut w: Window) -> Result[(), Failure] waits {
+fn dispatch_pending(os: Service, mut w: Window) -> Result[(), Failure] {
     display_call(os, "wl_display_dispatch_pending", w.display)?
     drain(os, mut w)
 }
 
-fn retry_clipboard_send(os: Service, mut w: Window) -> Result[(), Failure] waits {
+fn retry_clipboard_send(os: Service, mut w: Window) -> Result[(), Failure] {
     for i in 0u64 .. list.len(w.sends) {
         advance_send(os, mut w.sends[i], w.clipboard_text)?
     }
     Ok(())
 }
 
-pub fn pump(os: Service, mut w: Window) -> Result[(), Failure] waits {
+pub fn pump(os: Service, mut w: Window) -> Result[(), Failure] {
     let d = w.display
     dispatch_pending(os, mut w)?
     retry_clipboard_send(os, mut w)?
@@ -1168,13 +1168,13 @@ pub fn get_display_modes(
     Error(Invalid)
 }
 
-fn advertise(os: Service, source: u64, device: u64, serial: u64) -> Result[(), Failure] waits {
+fn advertise(os: Service, source: u64, device: u64, serial: u64) -> Result[(), Failure] {
     let _ = request(os, source, 0, 0, [0], 0, "text/plain;charset=utf-8")?
     let _ = request(os, source, 0, 0, [0], 0, "text/plain")?
     send_request(os, device, 1, [source, serial])
 }
 
-pub fn set_clipboard_text(os: Service, mut w: Window, text: Bytes) -> Result[(), Failure] waits {
+pub fn set_clipboard_text(os: Service, mut w: Window, text: Bytes) -> Result[(), Failure] {
     if list.len(text) > CLIPBOARD_LIMIT {
         return Error(Invalid)
     }
@@ -1208,7 +1208,7 @@ fn read_selection(
     mut w: Window,
     reader: u64,
     mut out: Bytes,
-) -> Result[u32, Failure] waits {
+) -> Result[u32, Failure] {
     let offer = w.clipboard_offer
     let mut p = block(TRANSFER_BYTES)
     for attempt in 0u64 .. 4096u64 {
@@ -1250,7 +1250,7 @@ pub fn get_clipboard_text(
     mut w: Window,
     mut out: Bytes,
     mut len: List[u64],
-) -> Result[u32, Failure] waits {
+) -> Result[u32, Failure] {
     list.clear(mut out)
     if !list.is_empty(len) {
         len[0] = 0
@@ -1289,7 +1289,7 @@ pub fn get_clipboard_text(
     take result
 }
 
-pub fn close_window(os: Service, take w: Window) waits {
+pub fn close_window(os: Service, take w: Window) {
     for transfer in w.sends {
         close_endpoint(os, transfer.token)
     }

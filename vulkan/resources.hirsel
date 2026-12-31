@@ -89,7 +89,7 @@ fn allocate(
     image: bool,
     device_local: bool,
     cached: bool,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     let mut req = block(24)
     let query = if image {
         "vkGetImageMemoryRequirements"
@@ -130,7 +130,7 @@ fn allocate(
     }
 }
 
-fn free_buffer(os: Service, dev: u64, b: Buffer) waits {
+fn free_buffer(os: Service, dev: u64, b: Buffer) {
     if b.mapped != 0 {
         let _ = simple(os, "vkUnmapMemory", [dev, b.memory])
     }
@@ -138,13 +138,13 @@ fn free_buffer(os: Service, dev: u64, b: Buffer) waits {
     dispose(os, "vkFreeMemory", dev, b.memory)
 }
 
-fn free_texture(os: Service, dev: u64, t: Texture) waits {
+fn free_texture(os: Service, dev: u64, t: Texture) {
     dispose(os, "vkDestroyImageView", dev, t.view)
     dispose(os, "vkDestroyImage", dev, t.image)
     dispose(os, "vkFreeMemory", dev, t.memory)
 }
 
-fn init_buffer(os: Service, c: Context, mut b: Buffer, slot: u32) -> Result[(), Failure] waits {
+fn init_buffer(os: Service, c: Context, mut b: Buffer, slot: u32) -> Result[(), Failure] {
     let mut info = block(56)
     word(mut info, 0, 12)
     wide(mut info, 24, b.size)
@@ -180,7 +180,7 @@ fn new_buffer(
     size: u64,
     usage: u32,
     slot: u32,
-) -> Result[Buffer, Failure] waits {
+) -> Result[Buffer, Failure] {
     if size == 0 || slot >= 4096 {
         return Error(Invalid)
     }
@@ -202,7 +202,7 @@ pub fn create_buffer(
     size: u64,
     usage: u32,
     frame_slot: Option[u64],
-) -> Result[u32, Failure] waits {
+) -> Result[u32, Failure] {
     if let Some(i) = frame_slot {
         if i >= list.len(c.frames) {
             return Error(Invalid)
@@ -260,7 +260,7 @@ type Transfer {
     size: u64
 }
 
-fn flush_transfers(os: Service, mut c: Context) -> Result[(), Failure] waits {
+fn flush_transfers(os: Service, mut c: Context) -> Result[(), Failure] {
     if list.is_empty(c.pending) {
         return Ok(())
     }
@@ -296,21 +296,21 @@ fn flush_transfers(os: Service, mut c: Context) -> Result[(), Failure] waits {
     Ok(())
 }
 
-pub fn wait_idle(os: Service, mut c: Context) -> Result[(), Failure] waits {
+pub fn wait_idle(os: Service, mut c: Context) -> Result[(), Failure] {
     flush_transfers(os, mut c)?
     drain_device(os, c)?
     c.synced = true
     Ok(())
 }
 
-fn synchronize(os: Service, mut c: Context) -> Result[(), Failure] waits {
+fn synchronize(os: Service, mut c: Context) -> Result[(), Failure] {
     if !c.synced {
         wait_idle(os, mut c)?
     }
     Ok(())
 }
 
-pub fn destroy_buffer(os: Service, mut c: Context, id: u32) -> Result[(), Failure] waits {
+pub fn destroy_buffer(os: Service, mut c: Context, id: u32) -> Result[(), Failure] {
     if c.phase == 2 {
         return Error(Invalid)
     }
@@ -340,7 +340,7 @@ fn write_chunk(
     mut w: PacketScratch,
     dst: MappedWrite,
     offset: u64,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let n = list.len(w.packet.data)
     let address = dst.address + offset
     if let Some(fence) = dst.fence {
@@ -356,7 +356,7 @@ fn write_mapped(
     mut w: PacketScratch,
     dst: MappedWrite,
     src: Bytes,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let mut at = 0u64
     while at < list.len(src) {
         let n = std.order.min(TRANSFER_BYTES, list.len(src) - at)
@@ -374,7 +374,7 @@ fn mapped_write(
     id: u32,
     offset: u64,
     size: u64,
-) -> Result[MappedWrite, Failure] waits {
+) -> Result[MappedWrite, Failure] {
     let b = if c.phase == 0 {
         buffer(c, int.widen(id), 0, offset, size)?
     } else {
@@ -417,7 +417,7 @@ pub fn upload_u8(
     id: u32,
     offset: u64,
     src: Bytes,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let dst = mapped_write(os, mut c, id, offset, list.len(src))?
     write_mapped(os, mut c.scratch, dst, src)?
     commit_transfer(mut c, dst)
@@ -430,7 +430,7 @@ pub fn upload_u32(
     id: u32,
     offset: u64,
     src: List[u32],
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let dst = mapped_write(os, mut c, id, offset, 4 * list.len(src))?
     let mut at = 0u64
     while at < list.len(src) {
@@ -452,7 +452,7 @@ pub fn upload_f32(
     id: u32,
     offset: u64,
     src: List[f32],
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let dst = mapped_write(os, mut c, id, offset, 4 * list.len(src))?
     let mut at = 0u64
     while at < list.len(src) {
@@ -474,7 +474,7 @@ pub fn download_u8(
     id: u32,
     offset: u64,
     mut dst: Bytes,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let b = buffer(c, int.widen(id), 0, offset, list.len(dst))?
     let address = checked_range(b.mapped, b.size, offset, list.len(dst))?
     synchronize(os, mut c)?
@@ -497,7 +497,7 @@ fn aspect(t: Texture) -> u32 {
     }
 }
 
-fn image_view(os: Service, dev: u64, t: Texture) -> Result[u64, Failure] waits {
+fn image_view(os: Service, dev: u64, t: Texture) -> Result[u64, Failure] {
     let mut p = block(80)
     word(mut p, 0, 15)
     wide(mut p, 24, t.image)
@@ -530,7 +530,7 @@ fn texture_info(t: Texture) -> Packet {
     p
 }
 
-fn init_texture(os: Service, c: Context, mut t: Texture, id: u32) -> Result[(), Failure] waits {
+fn init_texture(os: Service, c: Context, mut t: Texture, id: u32) -> Result[(), Failure] {
     let mut info = texture_info(t)
     t.image = create_handle(os, "vkCreateImage", c.device, mut info)?
     t.memory = allocate(os, c, t.image, true, true, false)?
@@ -541,7 +541,7 @@ fn init_texture(os: Service, c: Context, mut t: Texture, id: u32) -> Result[(), 
     Ok(())
 }
 
-pub fn create_texture(os: Service, mut c: Context, desc: Bytes) -> Result[u32, Failure] waits {
+pub fn create_texture(os: Service, mut c: Context, desc: Bytes) -> Result[u32, Failure] {
     if list.len(desc) != 28 {
         return Error(Invalid)
     }
@@ -587,7 +587,7 @@ pub fn create_texture(os: Service, mut c: Context, desc: Bytes) -> Result[u32, F
     }
 }
 
-pub fn destroy_texture(os: Service, mut c: Context, id: u32) -> Result[(), Failure] waits {
+pub fn destroy_texture(os: Service, mut c: Context, id: u32) -> Result[(), Failure] {
     let slot: u64 = int.widen(id)
     if c.phase == 2 || slot >= list.len(c.textures) || c.textures[slot].image == 0 {
         return Error(Invalid)
@@ -613,7 +613,7 @@ fn stage_texture(
     t: Texture,
     staging: Buffer,
     src: Bytes,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     write_mapped(
         os,
         mut c.scratch,
@@ -641,7 +641,7 @@ pub fn upload_texture_u8(
     mip: u32,
     layer: u32,
     src: Bytes,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let slot: u64 = int.widen(id)
     if c.phase == 2 || slot >= list.len(c.textures) || mip != 0 || layer != 0 {
         return Error(Invalid)

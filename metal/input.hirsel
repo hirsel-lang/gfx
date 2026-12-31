@@ -137,7 +137,7 @@ fn drain_pointer(
     Ok(PointerPoll(count: n, dropped_total: meta[0], epoch: state.epoch, flags: state.flags))
 }
 
-fn cursor(os: Gfx, window: u64, locked: bool) -> Result[(), GfxError] waits {
+fn cursor(os: Gfx, window: u64, locked: bool) -> Result[(), GfxError] {
     let c = cls(os, "NSCursor")?
     if locked {
         let frame = geometry(os, window, "frame", Rect, [])?
@@ -166,7 +166,7 @@ fn cursor(os: Gfx, window: u64, locked: bool) -> Result[(), GfxError] waits {
     )
 }
 
-fn focus(mut d: Device) -> Result[(), GfxError] waits {
+fn focus(mut d: Device) -> Result[(), GfxError] {
     let key = !d.window.closed && flag(d.os, d.window.handle, "isKeyWindow")?
     let locked = key && d.input.lock
     if locked != ((d.input.flags & POINTER_CAPTURED) != 0) {
@@ -186,7 +186,7 @@ fn focus(mut d: Device) -> Result[(), GfxError] waits {
     Ok(())
 }
 
-pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] waits {
+pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError] {
     ctx.d.input.lock = locked
     if ctx.d.window.handle != 0 {
         focus(mut ctx.d)?
@@ -216,11 +216,11 @@ fn modifier(code: u32, flags: u64) -> Option[bool] noalloc {
     )
 }
 
-fn character(os: Gfx, s: u64, index: u64) -> Result[u32, GfxError] waits {
+fn character(os: Gfx, s: u64, index: u64) -> Result[u32, GfxError] {
     Ok(int.truncate(invoke(os, s, "characterAtIndex:", Short, inline.as_list([Word(index)]), b"")?))
 }
 
-fn text_input(mut d: Device, ev: u64, code: u32, when: EventTime) -> Result[(), GfxError] waits {
+fn text_input(mut d: Device, ev: u64, code: u32, when: EventTime) -> Result[(), GfxError] {
     let s = get(d.os, ev, "characters", [])?
     if s == 0 {
         return Ok(())
@@ -244,7 +244,7 @@ fn text_input(mut d: Device, ev: u64, code: u32, when: EventTime) -> Result[(), 
     Ok(())
 }
 
-fn key_event(mut d: Device, ev: u64, kind: u64, when: EventTime) -> Result[(), GfxError] waits {
+fn key_event(mut d: Device, ev: u64, kind: u64, when: EventTime) -> Result[(), GfxError] {
     let code: u32 = int.truncate(invoke(d.os, ev, "keyCode", Short, [], b"")?)
     let flags = get(d.os, ev, "modifierFlags", [])?
     let down = if kind == 12 {
@@ -282,7 +282,7 @@ fn key_event(mut d: Device, ev: u64, kind: u64, when: EventTime) -> Result[(), G
     Ok(())
 }
 
-fn position(mut d: Device, ev: u64, drag: bool, when: EventTime) -> Result[(), GfxError] waits {
+fn position(mut d: Device, ev: u64, drag: bool, when: EventTime) -> Result[(), GfxError] {
     let p = geometry(d.os, ev, "locationInWindow", Point, [])?
     let xy = geometry(
         d.os,
@@ -310,7 +310,7 @@ fn position(mut d: Device, ev: u64, drag: bool, when: EventTime) -> Result[(), G
     Ok(())
 }
 
-fn pointer_event(mut d: Device, ev: u64, kind: u64, when: EventTime) -> Result[(), GfxError] waits {
+fn pointer_event(mut d: Device, ev: u64, kind: u64, when: EventTime) -> Result[(), GfxError] {
     let motion = kind == 5 || kind == 6 || kind == 7 || kind == 27
     if (d.input.flags & POINTER_CAPTURED) == 0 {
         if get(d.os, ev, "window", [])? != d.window.handle {
@@ -351,7 +351,7 @@ fn pointer_event(mut d: Device, ev: u64, kind: u64, when: EventTime) -> Result[(
     Ok(())
 }
 
-fn receive(mut d: Device, ev: u64) -> Result[(), GfxError] waits {
+fn receive(mut d: Device, ev: u64) -> Result[(), GfxError] {
     let recv = now(d.os)?
     let kind = get(d.os, ev, "type", [])?
     match kind {
@@ -378,7 +378,7 @@ fn receive(mut d: Device, ev: u64) -> Result[(), GfxError] waits {
     Ok(())
 }
 
-fn pump(mut d: Device) -> Result[(), GfxError] waits {
+fn pump(mut d: Device) -> Result[(), GfxError] {
     if d.window.handle == 0 || d.window.closed {
         return Ok(())
     }
@@ -417,7 +417,7 @@ fn poll_events(
     mut ctx: Context,
     mut events_out: Bytes,
     timed: bool,
-) -> Result[InputPoll, GfxError] waits {
+) -> Result[InputPoll, GfxError] {
     pump(mut ctx.d)?
     let count = drain(mut ctx.d.input.keys, mut events_out, timed)
     let mouse = ctx.d.input.mouse
@@ -428,14 +428,14 @@ fn poll_events(
     Ok(InputPoll(event_count: count, mouse: mouse))
 }
 
-pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] waits {
+pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] {
     poll_events(mut ctx, mut events_out, false)
 }
 
 pub fn poll_input_timed(
     mut ctx: Context,
     mut events_out: Bytes,
-) -> Result[InputPoll, GfxError] waits {
+) -> Result[InputPoll, GfxError] {
     poll_events(mut ctx, mut events_out, true)
 }
 
@@ -443,7 +443,7 @@ pub fn poll_pointer_samples(
     mut ctx: Context,
     mut samples: Bytes,
     mut meta: List[u64],
-) -> Result[PointerPoll, GfxError] waits {
+) -> Result[PointerPoll, GfxError] {
     pump(mut ctx.d)?
     drain_pointer(mut ctx.d.input, mut samples, mut meta, false)
 }
@@ -452,7 +452,7 @@ pub fn poll_pointer_samples_timed(
     mut ctx: Context,
     mut samples: Bytes,
     mut meta: List[u64],
-) -> Result[PointerPoll, GfxError] waits {
+) -> Result[PointerPoll, GfxError] {
     pump(mut ctx.d)?
     drain_pointer(mut ctx.d.input, mut samples, mut meta, true)
 }

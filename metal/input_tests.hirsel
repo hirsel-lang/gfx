@@ -3,7 +3,7 @@ fn queued_service(
     data: Bytes,
     mut out: Bytes,
     mut result: List[u64],
-) -> i32 waits {
+) -> i32 {
     result[0] = match call.op {
         4 => {
             assert(call.receiver == 0 && call.words == [8u64])
@@ -39,7 +39,7 @@ fn filled(size: u64) -> Bytes {
     take storage
 }
 
-fn timed_input_law() -> Result[(), GfxError] waits {
+fn timed_input_law() -> Result[(), GfxError] {
     assert(TIMED_INPUT_EVENT_BYTES == 24 && INPUT_RECV_MONO_NS_OFFSET == 16)
     assert(TIMED_POINTER_SAMPLE_BYTES == 56 && POINTER_RECV_MONO_NS_OFFSET == 48)
     let mut ctx = create(virtual_service(headless_service), 8, 4, FLAG_HEADLESS, "input", b"")?
@@ -157,7 +157,7 @@ fn timed_input_law() -> Result[(), GfxError] waits {
     Ok(())
 }
 
-fn overflow_law(mut ctx: Context) -> Result[(), GfxError] waits {
+fn overflow_law(mut ctx: Context) -> Result[(), GfxError] {
     boundary(mut ctx.d.input, 1, 0x120000ffff)
     for i in 0u64 .. 1553u64 {
         let when = EventTime(
@@ -204,7 +204,7 @@ fn window_service(
     data: Bytes,
     mut out: Bytes,
     mut result: List[u64],
-) -> i32 waits {
+) -> i32 {
     result[0] = match call.name {
         "sharedApplication" => 500,
         "contentView" => 501,
@@ -234,7 +234,7 @@ fn window_service(
     0
 }
 
-fn window_lifetime_law() -> Result[(), GfxError] waits {
+fn window_lifetime_law() -> Result[(), GfxError] {
     let mut ctx = create(virtual_service(headless_service), 8, 4, FLAG_HEADLESS, "test", b"")?
     ctx.d.os = virtual_service(window_service)
     open_window(mut ctx.d, 0, "test")?

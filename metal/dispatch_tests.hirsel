@@ -104,7 +104,7 @@ fn headless_service(
     data: Bytes,
     mut out: Bytes,
     mut result: List[u64],
-) -> i32 waits {
+) -> i32 {
     assert(result == [0u64])
     result[0] = match call.name {
         "pthread_main_np"
@@ -221,7 +221,7 @@ fn completed_service(
     data: Bytes,
     mut out: Bytes,
     mut result: List[u64],
-) -> i32 waits {
+) -> i32 {
     result[0] = match call.name {
         "status" => {
             assert(call.receiver == 25)
@@ -253,7 +253,7 @@ fn completed_service(
     0
 }
 
-fn dispatch_law() -> Result[(), GfxError] waits {
+fn dispatch_law() -> Result[(), GfxError] {
     let mut ctx = create(virtual_service(headless_service), 8, 4, FLAG_HEADLESS, "test", b"")?
     let old = create_scatter_buffer(mut ctx, 64, USAGE_STORAGE, 0)?
     let stale = clone(old)
@@ -303,7 +303,7 @@ fn dispatch_law() -> Result[(), GfxError] waits {
     Ok(())
 }
 
-fn scatter_contract(mut ctx: Context, dst: Buffer, next: Buffer) -> Result[(), GfxError] waits {
+fn scatter_contract(mut ctx: Context, dst: Buffer, next: Buffer) -> Result[(), GfxError] {
     let mut batch = new_scatter(ctx, 2)?
     let payload: Bytes = [0xaa, 0, 0, 128, 63]
     for i in 0u64 .. 6 {

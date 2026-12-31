@@ -1,4 +1,4 @@
-fn submit(mut ctx: gpu.Context, buffer: gpu.Buffer) -> Result[(), gpu.GfxError] waits {
+fn submit(mut ctx: gpu.Context, buffer: gpu.Buffer) -> Result[(), gpu.GfxError] {
     gpu.frame_encode(mut ctx, [])?
     gpu.frame_latch_and_submit(mut ctx, buffer, 0, [])
 }
@@ -11,7 +11,7 @@ fn transition(
     width: u32,
     height: u32,
     attempt: bool,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     gpu.place_window(mut ctx, id, placement)?
     if let Windowed(_, _) = placement {
         let mut events: Bytes = []
@@ -63,7 +63,7 @@ fn transition(
     fail("placement never resized the swapchain")
 }
 
-fn repeated_placement(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn repeated_placement(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 224, 144, 0, "Wayland placement", [])?
     let screens = gpu.displays(mut ctx)?
     assert(list.len(screens) == 1)
@@ -87,7 +87,7 @@ fn repeated_placement(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
     Ok(())
 }
 
-pub fn main(f: Foreign[gpu.Gfx]) -> Result[(), Exit] waits {
+pub fn main(f: Foreign[gpu.Gfx]) -> Result[(), Exit] {
     match repeated_placement(f) {
         Ok(()) => Ok(()),
         Error(e) => fail(e.message),

@@ -7,7 +7,7 @@ type Scene {
     history: gpu.Buffer
 }
 
-fn scene(mut ctx: gpu.Context) -> Result[Scene, gpu.GfxError] waits {
+fn scene(mut ctx: gpu.Context) -> Result[Scene, gpu.GfxError] {
     let compute = gpu.create_compute_pipeline(mut ctx, b"cs_voxel_cull", [], 32)?
     let ui = gpu.create_graphics_pipeline(
         mut ctx,
@@ -159,7 +159,7 @@ fn frames(
     s: Scene,
     mut enc: gpu.gfx_core_cmd.Encoder,
     mut batch: gpu.Scatter,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let mut vertices = [0u8; 96]
     let xs: Inline[f32, 4] = [0.0f32, 64.0f32, 64.0f32, 0.0f32]
     let ys: Inline[f32, 4] = [0.0f32, 0.0f32, 1.0f32, 1.0f32]
@@ -200,7 +200,7 @@ fn frames(
 }
 
 @test
-fn metal_frame_zero_bytes(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.GfxError] waits {
+fn metal_frame_zero_bytes(f: Foreign[gpu.Gfx], shaders: Dir) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 64, 1, gpu.FLAG_HEADLESS, "", [])?
     assert(gpu.get_surface_info(mut ctx)?.backend_id == gpu.BACKEND_METAL)
     let mut lib: Bytes = []
@@ -241,7 +241,7 @@ fn poll_window(
     mut events: Bytes,
     mut samples: Bytes,
     mut meta: List[u64],
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     for _ in 0u64 .. 8704 {
         let keys = gpu.poll_input_timed(mut ctx, mut events)?
         for i in 0 .. keys.event_count {
@@ -258,7 +258,7 @@ fn poll_window(
 }
 
 @test
-fn metal_window_poll_lifetime(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn metal_window_poll_lifetime(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 128, 96, 0, "Metal event lifetime", [])?
     let mut events: Bytes = []
     let mut samples: Bytes = []

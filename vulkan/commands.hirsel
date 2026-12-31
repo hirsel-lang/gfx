@@ -113,7 +113,7 @@ fn memory_barrier(
     access: u64,
     dst: u64,
     after: u64,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     reset_block(mut c.scratch.packet, 112)
     word(mut c.scratch.packet, 0, 1000314003)
     word(mut c.scratch.packet, 20, 1)
@@ -151,7 +151,7 @@ fn image_barrier(
     cmd: u64,
     t: Texture,
     layout: u32,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     image_dependency(mut c.scratch.packet, t, layout)
     frame_issue(os, "vkCmdPipelineBarrier2", inline.as_list([cmd, 0u64]), 2, mut c.scratch)
 }
@@ -175,7 +175,7 @@ fn transition(
     id: u64,
     usage: u32,
     layout: u32,
-) -> Result[Texture, Failure] waits {
+) -> Result[Texture, Failure] {
     let mut t = texture(c, id, usage)?
     image_barrier(os, mut c, cmd, t, layout)?
     t.layout = layout
@@ -204,7 +204,7 @@ type Recording {
     timestamps: u64
 }
 
-fn barrier(os: Service, mut c: Context, mut r: Recording, flags: u32) -> Result[(), Failure] waits {
+fn barrier(os: Service, mut c: Context, mut r: Recording, flags: u32) -> Result[(), Failure] {
     if flags & 16 != 0 {
         if r.stored != ABSENT {
             let _ = transition(os, mut c, r.cmd, r.stored, 1, 5)?
@@ -328,7 +328,7 @@ fn begin_render(
     mut c: Context,
     mut r: Recording,
     b: Bytes,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let color_id = arg(b, 4)
     let resolve_id = arg(b, 8)
     let depth_id = arg(b, 12)
@@ -422,7 +422,7 @@ fn dynamic_state(
     mut c: Context,
     mut r: Recording,
     b: Bytes,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let flags = u32_at(b, 4)
     let mut changed = flags
     if flags & 1 != 0 {
@@ -532,7 +532,7 @@ fn bind_pipeline(
     mut r: Recording,
     id: u64,
     compute: bool,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     if id >= list.len(c.pipelines) {
         return Error(Invalid)
     }
@@ -579,7 +579,7 @@ fn bind_pipeline(
     )
 }
 
-fn readback(os: Service, mut c: Context, cmd: u64, b: Bytes) -> Result[(), Failure] waits {
+fn readback(os: Service, mut c: Context, cmd: u64, b: Bytes) -> Result[(), Failure] {
     let t = texture(c, arg(b, 4), 32)?
     let off = u64_at(b, 16)
     let w = u32_at(b, 24)
@@ -614,7 +614,7 @@ fn indirect(
     cmd: u64,
     b: Bytes,
     counted: bool,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let off = u64_at(b, 8)
     let count = arg(
         b,
@@ -663,7 +663,7 @@ fn indirect(
     }
 }
 
-fn decals(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] waits {
+fn decals(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] {
     let _ = frame_buffer(c, arg(b, 8), 0, 0, (arg(b, 28) + arg(b, 32)) * 80)?
     let _ = texture(c, arg(b, 12), 1)?
     let _ = frame_buffer(c, arg(b, 16), 0, arg(b, 20), 64)?
@@ -716,7 +716,7 @@ fn decals(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(),
     frame_simple(os, "vkCmdSetDepthBias", inline.as_list([r.cmd, 0u64, 0u64, 0u64]), mut c.scratch)
 }
 
-fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] waits {
+fn lower(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] {
     let op = short(b, 0)
     let id = arg(b, 4)
     let cmd = r.cmd
@@ -857,7 +857,7 @@ fn record_commands(
     stream: Bytes,
     cmd: u64,
     indirect_offset: u64,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     frame_simple(os, "vkResetCommandBuffer", inline.as_list([cmd, 0u64]), mut c.scratch)?
     begin_command(os, cmd, mut c.scratch)?
     if c.queries != 0 {
@@ -916,7 +916,7 @@ fn record_commands(
     Ok(r.timestamps)
 }
 
-pub fn frame_encode(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] waits {
+pub fn frame_encode(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] {
     if c.phase != 1 {
         return Error(Invalid)
     }

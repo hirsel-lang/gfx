@@ -24,7 +24,7 @@ pub fn create_scatter_buffer(
     size_bytes: u64,
     usage_flags: u32,
     frame_slot: u64,
-) -> Result[Buffer, GfxError] waits {
+) -> Result[Buffer, GfxError] {
     if frame_slot >= FRAME_SLOTS || usage_flags & USAGE_DEVICE_ONLY != 0 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -92,7 +92,7 @@ pub fn upload_scatter(
     b: Bytes,
     c: Bytes,
     words: List[u32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let frame = scatter.frame
     scatter.frame = 0
     if frame == 0 || frame != ctx.d.frame || !writable_frame(ctx, scatter.owner) {

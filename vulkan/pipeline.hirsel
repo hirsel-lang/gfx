@@ -73,7 +73,7 @@ fn uses_draw_index(code: Bytes) -> bool {
     false
 }
 
-fn shader(os: Service, c: Context, spv: Bytes) -> Result[u64, Failure] waits {
+fn shader(os: Service, c: Context, spv: Bytes) -> Result[u64, Failure] {
     let mut p = block(40)
     word(mut p, 0, 16)
     wide(mut p, 24, list.len(spv))
@@ -96,7 +96,7 @@ fn compile_pipeline(
     c: Context,
     name: String,
     mut p: Packet,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     let out = (list.len(p.data) + 7) & 0xfffffffffffffff8
     let extra = out + 8 - list.len(p.data)
     list.fill(mut p.data, extra, 0)
@@ -110,7 +110,7 @@ pub fn create_compute_pipeline(
     code: Bytes,
     spec: List[u32],
     push_bytes: u32,
-) -> Result[u32, Failure] waits {
+) -> Result[u32, Failure] {
     if push_bytes > 128 {
         return Error(Invalid)
     }
@@ -205,7 +205,7 @@ pub fn create_graphics_pipeline(
     vertex: Bytes,
     fragment: Bytes,
     desc: Bytes,
-) -> Result[u32, Failure] waits {
+) -> Result[u32, Failure] {
     if list.len(desc) < 24 || u32_at(desc, 20) > 128 {
         return Error(Invalid)
     }
@@ -246,7 +246,7 @@ pub fn create_graphics_pipeline(
     Ok(int.narrow(slot))
 }
 
-pub fn destroy_pipeline(os: Service, mut c: Context, id: u32) -> Result[(), Failure] waits {
+pub fn destroy_pipeline(os: Service, mut c: Context, id: u32) -> Result[(), Failure] {
     let slot: u64 = int.widen(id)
     if c.phase == 2 || slot >= list.len(c.pipelines) || c.pipelines[slot].handle == 0 {
         return Error(Invalid)

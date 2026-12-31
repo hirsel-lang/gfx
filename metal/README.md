@@ -154,7 +154,7 @@ pub fn apple_call(
     f: Foreign[metal.MetalService], s: foreign.Ptr[metal.SessionKind],
     op: u32, receiver: u64, words: List[u64], input: Bytes,
     mut out: Bytes, mut result: List[u64],
-) -> i32 waits
+) -> i32
 ```
 
 The binding forwards `AppleCall.op` to the native provider. For MTLBuffer

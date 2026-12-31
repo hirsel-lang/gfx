@@ -1,7 +1,7 @@
 fn resize_context(
     expected_images: u64,
     expected_pipelines: u64,
-) -> Result[Context, GfxError] waits {
+) -> Result[Context, GfxError] {
     let images = cell.new(0u64)
     let pipelines = cell.new(0u64)
     let invoke = fn(
@@ -9,7 +9,7 @@ fn resize_context(
         args: List[u64],
         mask: u64,
         mut p: vulkan.Packet,
-    ) -> Result[u64, vulkan.Failure] waits {
+    ) -> Result[u64, vulkan.Failure] {
         match name {
             "vkCreateGraphicsPipelines" | "vkCreateComputePipelines" => {
                 list.set_word_le(mut p.data, args[5], 106u64)
@@ -45,7 +45,7 @@ fn stage_bytes(model: u32) -> Bytes {
 }
 
 @test
-fn resize_resource_reuse() -> Result[(), GfxError] waits {
+fn resize_resource_reuse() -> Result[(), GfxError] {
     let mut ctx = resize_context(4, 8)?
     let mut other = resize_context(1, 1)?
     let mut target = TextureDesc(

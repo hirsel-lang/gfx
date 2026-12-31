@@ -218,7 +218,7 @@ fn pointer_event(mut input: Input, e: Event) {
     }
 }
 
-fn install_keymap(os: Service, mut w: Window, fd: u64, size: u64) -> Result[(), Failure] waits {
+fn install_keymap(os: Service, mut w: Window, fd: u64, size: u64) -> Result[(), Failure] {
     if size < 2 {
         return Error(Invalid)
     }
@@ -242,7 +242,7 @@ fn install_keymap(os: Service, mut w: Window, fd: u64, size: u64) -> Result[(), 
     Ok(())
 }
 
-fn keyboard_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] waits {
+fn keyboard_event(os: Service, mut w: Window, e: Event) -> Result[(), Failure] {
     let a: View[List[u64]] = e.args
     if e.opcode == 0 {
         let result = if a[0] == 1 {

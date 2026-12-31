@@ -42,7 +42,7 @@ fn pixels(x: f64) -> u32 noalloc {
     int.truncate(unsigned(x + 0.5))
 }
 
-fn screen_refresh(os: Gfx, screen: u64) -> Result[u32, GfxError] waits {
+fn screen_refresh(os: Gfx, screen: u64) -> Result[u32, GfxError] {
     if screen == 0 {
         return Ok(60000)
     }
@@ -56,7 +56,7 @@ fn screen_refresh(os: Gfx, screen: u64) -> Result[u32, GfxError] waits {
     )
 }
 
-fn sync_size(mut d: Device) -> Result[(), GfxError] waits {
+fn sync_size(mut d: Device) -> Result[(), GfxError] {
     let w = d.window
     if w.handle == 0 || w.closed {
         return Ok(())
@@ -91,7 +91,7 @@ fn sync_size(mut d: Device) -> Result[(), GfxError] waits {
     Ok(())
 }
 
-fn open_window(mut d: Device, flags: u32, title: String) -> Result[(), GfxError] waits {
+fn open_window(mut d: Device, flags: u32, title: String) -> Result[(), GfxError] {
     let app = object(d.os, cls(d.os, "NSApplication")?, "sharedApplication", [])?
     d.window.app = object(d.os, app, "retain", [])?
     if invoke(d.os, app, "setActivationPolicy:", Boolean, [Word(0)], b"")? == 0 {
@@ -143,7 +143,7 @@ fn open_window(mut d: Device, flags: u32, title: String) -> Result[(), GfxError]
     sync_size(mut d)
 }
 
-fn close_window(os: Gfx, w: Window) waits {
+fn close_window(os: Gfx, w: Window) {
     if w.handle != 0 {
         restore_display(os, w)
         let _ = set(os, w.app, "setPresentationOptions:", 0)
@@ -157,7 +157,7 @@ fn close_window(os: Gfx, w: Window) waits {
     release(os, w.app)
 }
 
-pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] waits {
+pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] {
     if mode > PRESENT_FIFO_VSYNC {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -178,17 +178,17 @@ pub fn set_present_mode(mut ctx: Context, mode: u32) -> Result[(), GfxError] wai
     Ok(())
 }
 
-fn screen_id(os: Gfx, screen: u64) -> Result[u32, GfxError] waits {
+fn screen_id(os: Gfx, screen: u64) -> Result[u32, GfxError] {
     let dict = object(os, screen, "deviceDescription", [])?
     let n = object(os, dict, "objectForKey:", [Word(ns_string(os, b"NSScreenNumber")?)])?
     Ok(int.truncate(get(os, n, "unsignedIntegerValue", [])?))
 }
 
-fn screens(os: Gfx) -> Result[u64, GfxError] waits {
+fn screens(os: Gfx) -> Result[u64, GfxError] {
     object(os, cls(os, "NSScreen")?, "screens", [])
 }
 
-fn find_screen(os: Gfx, id: u32) -> Result[u64, GfxError] waits {
+fn find_screen(os: Gfx, id: u32) -> Result[u64, GfxError] {
     let array = screens(os)?
     let n = get(os, array, "count", [])?
     for i in 0 .. n {
@@ -200,7 +200,7 @@ fn find_screen(os: Gfx, id: u32) -> Result[u64, GfxError] waits {
     Error(error_for_code(ERR_INVALID_ARG))
 }
 
-pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
+pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] {
     let mut out: List[DisplayInfo] = []
     if ctx.d.window.handle == 0 {
         return Ok(take out)
@@ -238,11 +238,11 @@ pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] waits {
     Ok(take out)
 }
 
-fn external(os: Gfx, name: String, args: List[Argument]) -> Result[u64, GfxError] waits {
+fn external(os: Gfx, name: String, args: List[Argument]) -> Result[u64, GfxError] {
     invoke(os, 0, name, Integer, args, b"")
 }
 
-fn restore_display(os: Gfx, w: Window) waits {
+fn restore_display(os: Gfx, w: Window) {
     if w.original == 0 {
         return
     }
@@ -260,7 +260,7 @@ fn modes(
     array: u64,
     wanted: Option[DisplayMode],
     mut out: List[DisplayMode],
-) -> Result[u64, GfxError] waits {
+) -> Result[u64, GfxError] {
     let n = external(os, "CFArrayGetCount", [Word(array)])?
     for i in 0 .. n {
         let m = external(os, "CFArrayGetValueAtIndex", [Word(array), Word(i)])?
@@ -292,7 +292,7 @@ fn scan_modes(
     display: u32,
     wanted: Option[DisplayMode],
     mut out: List[DisplayMode],
-) -> Result[u64, GfxError] waits {
+) -> Result[u64, GfxError] {
     let array = required(
         external(os, "CGDisplayCopyAllDisplayModes", [Word(int.widen(display)), Word(0)])?,
         "CGDisplayCopyAllDisplayModes",
@@ -305,14 +305,14 @@ fn scan_modes(
 pub fn display_modes(
     mut ctx: Context,
     display_id: u32,
-) -> Result[List[DisplayMode], GfxError] waits {
+) -> Result[List[DisplayMode], GfxError] {
     let mut out: List[DisplayMode] = []
     let _ = find_screen(ctx.d.os, display_id)?
     let _ = scan_modes(ctx.d.os, display_id, None, mut out)?
     Ok(take out)
 }
 
-fn capture(os: Gfx, mut w: Window, id: u32, mode: u64) -> Result[(), GfxError] waits {
+fn capture(os: Gfx, mut w: Window, id: u32, mode: u64) -> Result[(), GfxError] {
     let old = required(
         external(os, "CGDisplayCopyDisplayMode", [Word(int.widen(id))])?,
         "CGDisplayCopyDisplayMode",
@@ -335,7 +335,7 @@ pub fn place_window(
     mut ctx: Context,
     display_id: u32,
     placement: WindowPlacement,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let win = ctx.d.window.handle
     if win == 0 {
         return Error(error_for_code(ERR_UNSUPPORTED))
@@ -405,11 +405,11 @@ pub fn place_window(
     sync_size(mut ctx.d)
 }
 
-fn pasteboard(os: Gfx) -> Result[u64, GfxError] waits {
+fn pasteboard(os: Gfx) -> Result[u64, GfxError] {
     object(os, cls(os, "NSPasteboard")?, "generalPasteboard", [])
 }
 
-pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError] waits {
+pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError] {
     let board = pasteboard(ctx.d.os)?
     let value = ns_string(ctx.d.os, string.as_bytes(text))?
     let kind = ns_string(ctx.d.os, b"public.utf8-plain-text")?
@@ -421,7 +421,7 @@ pub fn set_clipboard_text(mut ctx: Context, text: String) -> Result[(), GfxError
     Ok(())
 }
 
-pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxError] waits {
+pub fn get_clipboard_text(mut ctx: Context, mut out: Bytes) -> Result[bool, GfxError] {
     list.clear(mut out)
     let board = pasteboard(ctx.d.os)?
     let kind = ns_string(ctx.d.os, b"public.utf8-plain-text")?

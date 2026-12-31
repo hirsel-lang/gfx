@@ -1,5 +1,5 @@
 @test
-fn headless_frame_readback(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_frame_readback(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
     match gpu.validation_counts(ctx) {
@@ -84,7 +84,7 @@ fn assert_invalid(result: Result[(), gpu.GfxError]) {
 }
 
 @test
-fn headless_frame_loop_zero_bytes(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_frame_loop_zero_bytes(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 32, 24, gpu.FLAG_HEADLESS, "", empty)?
     let src = gpu.create_buffer(mut ctx, 4, gpu.USAGE_HOST_RING | gpu.USAGE_UNIFORM)?
@@ -113,7 +113,7 @@ fn headless_frame_loop_zero_bytes(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxErro
 }
 
 @test
-fn headless_surface_info_is_allocation_free(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn headless_surface_info_is_allocation_free(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     for pair in [(1u32, 1u32), (32u32, 24u32), (4096u32, 2160u32)] {
         let (width, height) = pair
         let mut ctx = gpu.create(f, width, height, gpu.FLAG_HEADLESS, "", [])?
@@ -140,7 +140,7 @@ fn run_headless_frames(
     src: gpu.Buffer,
     commands: Bytes,
     camera: List[f32],
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     for frame in 1u64 .. 9 {
         let surface = gpu.get_surface_info(mut ctx)?
         assert(surface.pixel_w == 32 && surface.pixel_h == 24)
@@ -172,7 +172,7 @@ fn assert_idle_mouse(mouse: gpu.RawMouse) {
 @test
 fn headless_nonblocking_begin_and_pointer_poll(
     f: Foreign[gpu.Gfx],
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
     let mut samples: Bytes = list.with_capacity(gpu.POINTER_SAMPLE_BYTES)
@@ -195,7 +195,7 @@ fn headless_nonblocking_begin_and_pointer_poll(
 }
 
 @test
-fn initial_thread_query(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn initial_thread_query(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     assert(gpu.is_initial_thread(f))
     let empty: Bytes = list.new()
     let ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", empty)?
@@ -205,7 +205,7 @@ fn initial_thread_query(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
 }
 
 @test
-fn missing_wayland_display_error_message(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] waits {
+fn missing_wayland_display_error_message(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     match gpu.create(f, 32, 32, 0, "", empty) {
         Ok(take ctx) => {

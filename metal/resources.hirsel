@@ -42,7 +42,7 @@ fn inside(capacity: u64, off: u64, size: u64) -> bool noalloc {
     off <= capacity && size <= capacity - off
 }
 
-fn publish(os: Gfx, base: u64, slot: u64, obj: u64, key: String) -> Result[(), GfxError] waits {
+fn publish(os: Gfx, base: u64, slot: u64, obj: u64, key: String) -> Result[(), GfxError] {
     let value = object(os, obj, key, [])?
     bind(os, base, slot, value)
 }
@@ -51,7 +51,7 @@ pub fn create_buffer(
     mut ctx: Context,
     size_bytes: u64,
     usage_flags: u32,
-) -> Result[Buffer, GfxError] waits {
+) -> Result[Buffer, GfxError] {
     if size_bytes == 0 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -105,7 +105,7 @@ pub fn upload_u8(
     buf: Buffer,
     dst_off: u64,
     src: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let b = checked_buffer(ctx.d.resources, buf, dst_off, list.len(src))?
     write_buffer(ctx.d.os, b.obj, dst_off, src)
 }
@@ -115,7 +115,7 @@ pub fn upload_u32(
     buf: Buffer,
     dst_off: u64,
     src: List[u32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let b = checked_buffer(ctx.d.resources, buf, dst_off, list.len(src) * 4)?
     let mut data = [0u8; 4096]
     let mut at = 0u64
@@ -139,7 +139,7 @@ pub fn upload_f32(
     buf: Buffer,
     dst_off: u64,
     src: List[f32],
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let b = checked_buffer(ctx.d.resources, buf, dst_off, list.len(src) * 4)?
     let mut data = [0u8; 4096]
     let mut at = 0u64
@@ -163,7 +163,7 @@ pub fn download_u8(
     src: Buffer,
     src_off: u64,
     mut dst: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let b = checked_buffer(ctx.d.resources, src, src_off, list.len(dst))?
     if (b.usage & USAGE_READBACK) == 0 {
         return Error(error_for_code(ERR_INVALID_ARG))
@@ -230,7 +230,7 @@ fn normalize(desc: TextureDesc) -> Result[TextureDesc, GfxError] {
     Ok(t)
 }
 
-fn native_texture(os: Gfx, gpu: u64, t: TextureDesc) -> Result[u64, GfxError] waits {
+fn native_texture(os: Gfx, gpu: u64, t: TextureDesc) -> Result[u64, GfxError] {
     let desc = descriptor(os, "MTLTextureDescriptor")?
     let kind = if t.sample_count > 1 {
         if t.layers > 1 {
@@ -269,7 +269,7 @@ fn native_texture(os: Gfx, gpu: u64, t: TextureDesc) -> Result[u64, GfxError] wa
     object(os, gpu, "newTextureWithDescriptor:", [Word(desc)])
 }
 
-pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] waits {
+pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, GfxError] {
     let t = normalize(desc)?
     let mut slot = 1u64
     while slot < list.len(ctx.d.resources.textures) && ctx.d.resources.textures[slot].obj != 0 {
@@ -314,7 +314,7 @@ fn blit_upload(
     row: u64,
     mip: u32,
     layer: u32,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     let cb = object(os, queue, "commandBuffer", [])?
     let enc = object(os, cb, "blitCommandEncoder", [])?
     send(
@@ -344,7 +344,7 @@ pub fn upload_texture_u8(
     mip: u32,
     layer: u32,
     src: Bytes,
-) -> Result[(), GfxError] waits {
+) -> Result[(), GfxError] {
     if ctx.d.active || (int.widen(dst.slot) : u64) >= list.len(ctx.d.resources.textures) {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -379,7 +379,7 @@ pub fn upload_texture_u8(
     take result
 }
 
-pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError] waits {
+pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError] {
     if list.len(blob) == 0 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -412,7 +412,7 @@ pub fn load_shader_library(mut ctx: Context, blob: Bytes) -> Result[(), GfxError
     Ok(())
 }
 
-fn function(d: Device, name: Bytes) -> Result[u64, GfxError] waits {
+fn function(d: Device, name: Bytes) -> Result[u64, GfxError] {
     if d.library == 0 || list.len(name) == 0 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -450,7 +450,7 @@ pub fn create_compute_pipeline(
     shader_or_entry: Bytes,
     spec_u32: List[u32],
     push_const_bytes: u32,
-) -> Result[Pipeline, GfxError] waits {
+) -> Result[Pipeline, GfxError] {
     if push_const_bytes > 128 {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
@@ -472,7 +472,7 @@ pub fn create_compute_pipeline(
     Ok(install(mut ctx.d.resources, slot, StateObject(obj: pso, depth: 0, cull: 0, compute: true)))
 }
 
-fn attachment(os: Gfx, desc: u64) -> Result[u64, GfxError] waits {
+fn attachment(os: Gfx, desc: u64) -> Result[u64, GfxError] {
     let colors = object(os, desc, "colorAttachments", [])?
     object(os, colors, "objectAtIndexedSubscript:", inline.as_list([Word(0)]))
 }
@@ -482,7 +482,7 @@ fn render_pipeline(
     vs: Bytes,
     fs: Bytes,
     p: GraphicsPipelineDesc,
-) -> Result[StateObject, GfxError] waits {
+) -> Result[StateObject, GfxError] {
     if p.push_const_bytes > 128
         || (p.sample_count != 1 && p.sample_count != 4)
         || (p.color_format != 0 && pixel_format(p.color_format) == 0)
@@ -542,13 +542,13 @@ pub fn create_graphics_pipeline(
     vs_blob: Bytes,
     fs_blob: Bytes,
     desc: GraphicsPipelineDesc,
-) -> Result[Pipeline, GfxError] waits {
+) -> Result[Pipeline, GfxError] {
     let slot = pipeline_slot(ctx.d.resources, desc.slot_id)?
     let p = render_pipeline(ctx.d, vs_blob, fs_blob, desc)?
     Ok(install(mut ctx.d.resources, slot, p))
 }
 
-pub fn destroy_buffer(mut ctx: Context, take b: Buffer) -> Result[(), GfxError] waits {
+pub fn destroy_buffer(mut ctx: Context, take b: Buffer) -> Result[(), GfxError] {
     if ctx.d.active
         || (int.widen(b.slot) : u64) >= list.len(ctx.d.resources.buffers)
         || ctx.d.resources.buffers[b.slot].obj == 0
@@ -562,7 +562,7 @@ pub fn destroy_buffer(mut ctx: Context, take b: Buffer) -> Result[(), GfxError] 
     Ok(())
 }
 
-pub fn destroy_texture(mut ctx: Context, take t: Texture) -> Result[(), GfxError] waits {
+pub fn destroy_texture(mut ctx: Context, take t: Texture) -> Result[(), GfxError] {
     if ctx.d.active
         || (int.widen(t.slot) : u64) >= list.len(ctx.d.resources.textures)
         || ctx.d.resources.textures[t.slot].obj != t.obj {
@@ -575,7 +575,7 @@ pub fn destroy_texture(mut ctx: Context, take t: Texture) -> Result[(), GfxError
     Ok(())
 }
 
-pub fn destroy_pipeline(mut ctx: Context, take p: Pipeline) -> Result[(), GfxError] waits {
+pub fn destroy_pipeline(mut ctx: Context, take p: Pipeline) -> Result[(), GfxError] {
     if ctx.d.active
         || (int.widen(p.slot) : u64) >= list.len(ctx.d.resources.pipelines)
         || ctx.d.resources.pipelines[p.slot].obj != p.obj {

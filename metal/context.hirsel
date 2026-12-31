@@ -88,12 +88,12 @@ pub opaque resource type Context {
 }
 
 /// Drains pending GPU work and shuts down the Metal context and its window.
-pub fn destroy(take ctx: Context) waits {
+pub fn destroy(take ctx: Context) {
     let Context(d: take d) = take ctx
     shutdown(d)
 }
 
-fn shutdown(d: Device) waits {
+fn shutdown(d: Device) {
     if d.submitted != 0 {
         let _ = send(d.os, d.submitted, "waitUntilCompleted", [])
     }
@@ -129,7 +129,7 @@ fn shutdown(d: Device) waits {
     release(d.os, d.pool)
 }
 
-fn reset_pool(mut d: Device) -> Result[(), GfxError] waits {
+fn reset_pool(mut d: Device) -> Result[(), GfxError] {
     let old = d.pool
     d.pool = 0
     release(d.os, old)
@@ -144,7 +144,7 @@ pub fn create(
     flags: u32,
     title: String,
     pso_cache: Bytes,
-) -> Result[Context, GfxError] waits {
+) -> Result[Context, GfxError] {
     if (flags & FLAG_FAIL_ON_PSO_MISS) != 0 || list.len(pso_cache) != 0 {
         return Error(error_for_code(ERR_UNSUPPORTED))
     }
@@ -199,7 +199,7 @@ pub fn create(
     Ok(take ctx)
 }
 
-fn bootstrap(mut d: Device, flags: u32, title: String) -> Result[(), GfxError] waits {
+fn bootstrap(mut d: Device, flags: u32, title: String) -> Result[(), GfxError] {
     if invoke(d.os, 0, "pthread_main_np", Integer, [], b"")? == 0 {
         return Error(error_for_code(ERR_UNSUPPORTED))
     }
@@ -244,7 +244,7 @@ fn bootstrap(mut d: Device, flags: u32, title: String) -> Result[(), GfxError] w
     Ok(())
 }
 
-fn sampler(os: Gfx, gpu: u64, filter: u64) -> Result[u64, GfxError] waits {
+fn sampler(os: Gfx, gpu: u64, filter: u64) -> Result[u64, GfxError] {
     let s = descriptor(os, "MTLSamplerDescriptor")?
     set(os, s, "setMinFilter:", filter)?
     set(os, s, "setMagFilter:", filter)?
@@ -254,21 +254,21 @@ fn sampler(os: Gfx, gpu: u64, filter: u64) -> Result[u64, GfxError] waits {
     object(os, gpu, "newSamplerStateWithDescriptor:", [Word(s)])
 }
 
-fn bind(os: Gfx, base: u64, slot: u64, value: u64) -> Result[(), GfxError] waits {
+fn bind(os: Gfx, base: u64, slot: u64, value: u64) -> Result[(), GfxError] {
     let mut packed: Bytes = []
     list.put_word_le(mut packed, value)
     write_buffer(os, base, slot * 8, packed)
 }
 
-pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] waits {
+pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] {
     sync_size(mut ctx.d)?
     Ok(ctx.d.surface)
 }
 
-pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] waits {
+pub fn present_counts(ctx: Context) -> Result[PresentCounts, GfxError] {
     Ok(PresentCounts(queued: ctx.d.queued, rejected: 0))
 }
 
-pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] waits {
+pub fn validation_counts(ctx: Context) -> Result[ValidationCounts, GfxError] {
     Error(error_for_code(ERR_UNSUPPORTED))
 }

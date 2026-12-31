@@ -254,15 +254,15 @@ fn queue_case() -> u32 {
     221
 }
 
-fn interface_token(os: Service, name: String) -> Result[u64, Failure] waits {
+fn interface_token(os: Service, name: String) -> Result[u64, Failure] {
     nonnull(name, wayland_token(os, interface_case(name)?, name)?)
 }
 
-fn event_queue(os: Service) -> Result[u64, Failure] waits {
+fn event_queue(os: Service) -> Result[u64, Failure] {
     nonnull("queue", wayland_token(os, queue_case(), "queue")?)
 }
 
-fn listener_tokens(os: Service) -> Result[(u64, u64), Failure] waits {
+fn listener_tokens(os: Service) -> Result[(u64, u64), Failure] {
     let dispatcher = nonnull("dispatcher", wayland_token(os, dispatcher_case(), "dispatcher")?)?
     Ok((dispatcher, event_queue(os)?))
 }
@@ -271,7 +271,7 @@ fn valid_header(meta: List[u64]) -> bool {
     list.len(meta) == 5 && meta[0] != 0 && meta[1] <= 0xffffffff && meta[3] <= 8 && meta[4] <= 65535
 }
 
-fn next_event(os: Service) -> Result[Option[Event], Failure] waits {
+fn next_event(os: Service) -> Result[Option[Event], Failure] {
     let queue = event_queue(os)?
     let mut meta: List[u64] = [0, 0, 0, 0, 0]
     let mut args: List[u64] = [0, 0, 0, 0, 0, 0]

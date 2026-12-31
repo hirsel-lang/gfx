@@ -75,7 +75,7 @@ fn reusable(c: Context, index: u64) -> bool {
     true
 }
 
-fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] waits {
+fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] {
     let index = c.serial % 2
     let f = c.frames[index]
     let n = list.len(stream)

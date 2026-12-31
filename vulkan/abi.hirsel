@@ -99,7 +99,7 @@ fn call(
     args: List[u64],
     mask: u64,
     mut p: Packet,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     let mut result: List[u64] = [0]
     let mut saved: List[(u64, u64)] = []
     invoke_packet(os, name, args, mask, mut p, mut saved, mut result)
@@ -111,7 +111,7 @@ fn frame_call(
     args: List[u64],
     mask: u64,
     mut w: PacketScratch,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     invoke_packet(os, name, args, mask, mut w.packet, mut w.saved, mut w.result)
 }
 
@@ -121,7 +121,7 @@ fn frame_issue(
     args: List[u64],
     mask: u64,
     mut w: PacketScratch,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     check(name, frame_call(os, name, args, mask, mut w)?)
 }
 
@@ -130,7 +130,7 @@ fn frame_simple(
     name: String,
     args: List[u64],
     mut w: PacketScratch,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     reset_block(mut w.packet, 0)
     frame_issue(os, name, args, 0, mut w)
 }
@@ -143,7 +143,7 @@ fn invoke_packet(
     mut p: Packet,
     mut saved: List[(u64, u64)],
     mut out: List[u64],
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     let plan = project(name, args, mask, p)?
     let capacity = list.len(p.data)
     list.clear(mut saved)
@@ -188,11 +188,11 @@ fn issue(
     args: List[u64],
     mask: u64,
     mut p: Packet,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     check(name, call(os, name, args, mask, mut p)?)
 }
 
-fn simple(os: Service, name: String, args: List[u64]) -> Result[(), Failure] waits {
+fn simple(os: Service, name: String, args: List[u64]) -> Result[(), Failure] {
     let mut p = block(0)
     issue(os, name, args, 0, mut p)
 }
@@ -202,7 +202,7 @@ fn create_handle(
     name: String,
     owner: u64,
     mut p: Packet,
-) -> Result[u64, Failure] waits {
+) -> Result[u64, Failure] {
     let out = (list.len(p.data) + 7) & 0xfffffffffffffff8
     let extra = out + 8 - list.len(p.data)
     list.fill(mut p.data, extra, 0)
@@ -210,7 +210,7 @@ fn create_handle(
     Ok(u64_at(p.data, out))
 }
 
-fn dispose(os: Service, name: String, owner: u64, handle: u64) waits {
+fn dispose(os: Service, name: String, owner: u64, handle: u64) {
     if handle != 0 {
         let _ = simple(os, name, [owner, handle, 0])
     }

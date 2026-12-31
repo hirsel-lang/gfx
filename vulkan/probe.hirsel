@@ -13,7 +13,7 @@ fn probe_stream(tex: u32, dst: u32) -> Bytes {
     clone(p.data)
 }
 
-fn clear_readback(os: Service, mut c: Context) -> Result[Duration, Failure] waits {
+fn clear_readback(os: Service, mut c: Context) -> Result[Duration, Failure] {
     let mut desc = block(28)
     words(mut desc, 0, [13, 7, 1, 1, 1, 36, 1])
     let texture_id = create_texture(os, mut c, desc.data)?
@@ -31,7 +31,7 @@ fn clear_readback(os: Service, mut c: Context) -> Result[Duration, Failure] wait
     gpu_time(os, c, id, 0, 63)
 }
 
-pub fn probe(os: Service) -> Result[(Adapter, Duration), Failure] waits {
+pub fn probe(os: Service) -> Result[(Adapter, Duration), Failure] {
     let mut c = create(os, 13, 7, 0, 0, 0)?
     let info = clone(c.adapter)
     let result = clear_readback(os, mut c)

@@ -120,7 +120,7 @@ fn read_queries(
     f: Frame,
     slot: u64,
     mut w: PacketScratch,
-) -> Result[Timestamps, Failure] waits {
+) -> Result[Timestamps, Failure] {
     if queries == 0 || f.marks == 0 {
         return Ok(no_timestamps(f.submitted, f.marks))
     }
@@ -170,7 +170,7 @@ pub fn gpu_time(
     frame_id: u64,
     first: u32,
     last: u32,
-) -> Result[Duration, Failure] waits {
+) -> Result[Duration, Failure] {
     if !supports_timestamps(c.adapter) {
         return Ok(NoTimestamps)
     }
@@ -201,7 +201,7 @@ fn poll_time(
     first: u32,
     last: u32,
     mut w: PacketScratch,
-) -> Result[Duration, Failure] waits {
+) -> Result[Duration, Failure] {
     let f = c.frames[slot]
     reset_block(mut w.packet, 0)
     let status = frame_call(os, "vkGetFenceStatus", inline.as_list([c.device, f.fence]), 0, mut w)?

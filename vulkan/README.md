@@ -11,7 +11,7 @@ Linux. On Windows it binds user32 and shcore and loads `vulkan-1.dll` from
 System32 at the first `vkCreateInstance`.
 
 ```hirsel
-pub fn main(f: Foreign[gfx.Gfx]) -> Result[(), Exit] waits {
+pub fn main(f: Foreign[gfx.Gfx]) -> Result[(), Exit] {
     let Ok(os) = vulkan.open_service(f) else { fail("no Vulkan service") }
     let Ok((adapter, time)) = vulkan.probe(os) else { fail("no Vulkan 1.3 device") }
     Ok(())

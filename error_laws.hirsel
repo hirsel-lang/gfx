@@ -1,5 +1,5 @@
 @test
-fn wayland_failure_codes() -> Result[(), GfxError] waits {
+fn wayland_failure_codes() -> Result[(), GfxError] {
     for queue in 73u64 .. 84u64 {
         let Error(take failure) = vulkan.drain_law_queue(queue) else {
             fail("lost or malformed Wayland event accepted")

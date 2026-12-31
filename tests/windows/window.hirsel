@@ -43,13 +43,13 @@ fn show(events: List[Inline[u32, 3]]) -> String {
     text
 }
 
-fn say(io: Io, stage: String) waits {
+fn say(io: Io, stage: String) {
     let Ok(_) = stdout.write_line(io.out, stage) else {
         fail("the driver is gone")
     }
 }
 
-fn poll(mut ctx: gpu.Context, mut seen: Seen) -> Result[(), gpu.GfxError] waits {
+fn poll(mut ctx: gpu.Context, mut seen: Seen) -> Result[(), gpu.GfxError] {
     let got = match gpu.poll_input_timed(mut ctx, mut seen.raw) {
         Ok(poll) => poll,
         Error(e) => {
@@ -91,7 +91,7 @@ fn poll(mut ctx: gpu.Context, mut seen: Seen) -> Result[(), gpu.GfxError] waits 
 }
 
 // Presents one magenta frame. False when the window has nothing to draw on.
-fn present(mut ctx: gpu.Context, latch: gpu.Buffer) -> Result[bool, gpu.GfxError] waits {
+fn present(mut ctx: gpu.Context, latch: gpu.Buffer) -> Result[bool, gpu.GfxError] {
     for _ in 0u64 .. 8 {
         match gpu.frame_begin(mut ctx)? {
             Occluded => return Ok(false),
@@ -135,7 +135,7 @@ fn await_events(
     latch: gpu.Buffer,
     mut seen: Seen,
     count: u64,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let deadline = host.mono_ns(io.clock) + 20 * SECOND
     while list.len(seen.events) < count {
         if host.mono_ns(io.clock) > deadline {
@@ -148,7 +148,7 @@ fn await_events(
 }
 
 // A red quad over x 2 to 5 and y 1 to 3 of an 8 by 8 blue image.
-fn draw(mut ctx: gpu.Context, shaders: Dir) -> Result[(), gpu.GfxError] waits {
+fn draw(mut ctx: gpu.Context, shaders: Dir) -> Result[(), gpu.GfxError] {
     let mut vs: Bytes = []
     let mut fs: Bytes = []
     let Ok(_) = std.file.read(shaders, mut vs, "ui_vs.spv") else {
@@ -284,7 +284,7 @@ fn draw(mut ctx: gpu.Context, shaders: Dir) -> Result[(), gpu.GfxError] waits {
     Ok(())
 }
 
-fn expect_size(mut ctx: gpu.Context, seen: Seen, width: u32, height: u32) waits {
+fn expect_size(mut ctx: gpu.Context, seen: Seen, width: u32, height: u32) {
     let Ok(info) = gpu.get_surface_info(mut ctx) else {
         fail("no surface")
     }
@@ -304,7 +304,7 @@ fn place(
     placement: gpu.WindowPlacement,
     width: u32,
     height: u32,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     gpu.place_window(mut ctx, display, placement)?
     poll(mut ctx, mut seen)?
     assert(present(mut ctx, latch)?)
@@ -316,7 +316,7 @@ fn displays(
     mut ctx: gpu.Context,
     latch: gpu.Buffer,
     mut seen: Seen,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let mut found: Option[gpu.DisplayInfo] = None
     for display in gpu.displays(mut ctx)? {
         if display.current {
@@ -359,7 +359,7 @@ fn displays(
     place(mut ctx, latch, mut seen, 0, gpu.Windowed(240, 160), wide, high)
 }
 
-fn clipboard(mut ctx: gpu.Context) -> Result[(), gpu.GfxError] waits {
+fn clipboard(mut ctx: gpu.Context) -> Result[(), gpu.GfxError] {
     for text in ["Grüße, 日本 🙂", ""] {
         gpu.set_clipboard_text(mut ctx, text)?
         let mut got: Bytes = []
@@ -380,7 +380,7 @@ fn input(
     mut ctx: gpu.Context,
     latch: gpu.Buffer,
     mut seen: Seen,
-) -> Result[(), gpu.GfxError] waits {
+) -> Result[(), gpu.GfxError] {
     let mut expected: List[Inline[u32, 3]] = [[gpu.EVENT_FOCUS, 0, 1]]
     await_events(io, mut ctx, latch, mut seen, 1)?
     say(io, "input")
@@ -459,7 +459,7 @@ fn input(
 }
 
 // The driver types more keys than the event queue holds while nothing polls.
-fn overflow(io: Io, mut ctx: gpu.Context, mut seen: Seen) -> Result[(), gpu.GfxError] waits {
+fn overflow(io: Io, mut ctx: gpu.Context, mut seen: Seen) -> Result[(), gpu.GfxError] {
     say(io, "flood")
     let deadline = host.mono_ns(io.clock) + 20 * SECOND
     let mut typed: Bytes = []
@@ -481,7 +481,7 @@ fn overflow(io: Io, mut ctx: gpu.Context, mut seen: Seen) -> Result[(), gpu.GfxE
     Ok(())
 }
 
-fn prove(f: Foreign[gpu.Gfx], io: Io) -> Result[(), gpu.GfxError] waits {
+fn prove(f: Foreign[gpu.Gfx], io: Io) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 320, 200, gpu.FLAG_VALIDATION, "gfx windows law", [])?
     let mut seen = Seen(
         events: [],
@@ -520,7 +520,7 @@ fn prove(f: Foreign[gpu.Gfx], io: Io) -> Result[(), gpu.GfxError] waits {
     Ok(())
 }
 
-pub fn main(f: Foreign[gpu.Gfx], files: Dir, out: Stdout, clock: Clock) -> Result[(), Exit] waits {
+pub fn main(f: Foreign[gpu.Gfx], files: Dir, out: Stdout, clock: Clock) -> Result[(), Exit] {
     match prove(f, Io(out: out, files: files, clock: clock)) {
         Ok(_) => Ok(()),
         Error(e) => {

@@ -1,8 +1,8 @@
 //! Initial-thread System calls for the selected graphics backend.
 
-pub fn vk_open(f: Foreign[gfx.Gfx]) -> Option[foreign.Ptr[vulkan.SessionKind]] waits
+pub fn vk_open(f: Foreign[gfx.Gfx]) -> Option[foreign.Ptr[vulkan.SessionKind]]
 
-pub fn vk_close(f: Foreign[gfx.Gfx], take s: foreign.Ptr[vulkan.SessionKind]) waits
+pub fn vk_close(f: Foreign[gfx.Gfx], take s: foreign.Ptr[vulkan.SessionKind])
 
 pub fn vk_call(
     f: Foreign[gfx.Gfx],
@@ -13,7 +13,7 @@ pub fn vk_call(
     offsets: List[u64],
     mut data: Bytes,
     mut result: List[u64],
-) -> i32 waits
+) -> i32
 
 pub fn wl_call(
     f: Foreign[gfx.Gfx],
@@ -24,7 +24,7 @@ pub fn wl_call(
     offsets: List[u64],
     mut data: Bytes,
     mut result: List[u64],
-) -> i32 waits
+) -> i32
 
 pub fn key_call(
     f: Foreign[gfx.Gfx],
@@ -35,7 +35,7 @@ pub fn key_call(
     offsets: List[u64],
     mut data: Bytes,
     mut result: List[u64],
-) -> i32 waits
+) -> i32
 
 pub fn wl_event(
     f: Foreign[gfx.Gfx],
@@ -44,7 +44,7 @@ pub fn wl_event(
     mut meta: List[u64],
     mut args: List[u64],
     mut text: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn win_call(
     f: Foreign[gfx.Gfx],
@@ -55,7 +55,7 @@ pub fn win_call(
     offsets: List[u64],
     mut data: Bytes,
     mut result: List[u64],
-) -> i32 waits
+) -> i32
 
 pub fn win_event(
     f: Foreign[gfx.Gfx],
@@ -64,7 +64,7 @@ pub fn win_event(
     mut meta: List[u64],
     mut args: List[u64],
     mut text: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn apple_call(
     f: Foreign[gfx.Gfx],
@@ -75,4 +75,4 @@ pub fn apple_call(
     input: Bytes,
     mut out: Bytes,
     mut result: List[u64],
-) -> i32 waits
+) -> i32
