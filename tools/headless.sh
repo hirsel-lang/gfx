@@ -17,17 +17,27 @@ mkdir "$work/gfx"
 cp "$root"/*.hirsel "$root/hirsel.hdata" "$work/gfx/"
 cp -R "$root/metal" "$root/vulkan" "$root/gfx_core" "$work/gfx/"
 cp -R "$root/tests/headless" "$work/headless"
-if [ -n "${GFX_CULL_SPV:-}" ] || [ -n "${GFX_CULL_BINDINGS:-}" ]; then
+if [ -n "${GFX_CULL_SPV:-}" ] || [ -n "${GFX_CULL_BINDINGS:-}" ] || [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
     mkdir "$work/shaders"
     cp "${GFX_CULL_SPV:?set GFX_CULL_SPV to the compiled cull module}" "$work/shaders/cull.spv"
     cp "${GFX_CULL_BINDINGS:-${GFX_CULL_SPV%.spv}.hirsel}" "$work/headless/bindings.hirsel"
     if [ "${GFX_VALIDATE_SPIRV:-0}" = 1 ]; then
         spirv-val --target-env vulkan1.3 "$work/shaders/cull.spv"
     fi
-    cp "$work/headless/cull.hdata" "$work/headless/hirsel.hdata"
+    if [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
+        cp "${GFX_CULL_VISIBILITY:?set GFX_CULL_VISIBILITY to the shared visibility predicates}" "$work/headless/visibility.hirsel"
+        cp "$work/headless/cull_bench.hdata" "$work/headless/hirsel.hdata"
+    else
+        cp "$work/headless/cull.hdata" "$work/headless/hirsel.hdata"
+    fi
     printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless"])' > "$work/hirsel.hdata"
     cd "$work"
     "$hirsel" lock . >/dev/null
+    if [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
+        "$hirsel" build headless --frozen --release -o cull-bench "$@"
+        ./cull-bench
+        exit 0
+    fi
     if [ -n "${VK_DRIVER_FILES:-}" ]; then
         set -- --vulkan-icd "$VK_DRIVER_FILES" "$@"
     fi

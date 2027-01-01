@@ -25,13 +25,13 @@ fn uniforms() -> Bytes {
 
 // Plane x >= 0, eye at the origin. Every fourth mixed block survives, followed by
 // one empty block, one back face, and one entirely outside the plane.
-fn blocks(mixed: bool) -> Bytes {
+fn blocks(n: u32, stride: u32) -> Bytes {
     let mut data: Bytes = []
-    for i in 0u32 .. 65 {
-        let kind = if mixed {
-            i % 4
+    for i in 0u32 .. n {
+        let kind = if stride == 0 {
+            1 + i % 3
         } else {
-            0
+            i % stride
         }
         let count = if kind == 1 {
             0u32
@@ -68,11 +68,11 @@ fn blocks(mixed: bool) -> Bytes {
     take data
 }
 
-fn verify(records: Bytes, args: Bytes, count: u32, mixed: bool) -> u32 {
-    let survivors = if mixed {
-        (count + 3) / 4
+fn verify(records: Bytes, args: Bytes, count: u32, stride: u32) -> u32 {
+    let survivors = if stride == 0 {
+        0
     } else {
-        count
+        (count + stride - 1) / stride
     }
     let indices: u32 = list.word_le(args, 0)
     let instances: u32 = list.word_le(args, 4)
@@ -85,16 +85,16 @@ fn verify(records: Bytes, args: Bytes, count: u32, mixed: bool) -> u32 {
             }
         )
         || instances != survivors * 64 {
-        fail("count=\(count) mixed=\(mixed) indices=\(indices) instances=\(instances)")
+        fail("count=\(count) stride=\(stride) indices=\(indices) instances=\(instances)")
     }
     assert(list.slice(args, 8, 20) == filled_bytes(12, 0))
-    let mut seen: List[bool] = list.filled(CAPACITY, false)
+    let mut seen: List[bool] = list.filled(int.widen(count), false)
     let written: u64 = int.widen(survivors)
     for slot in 0u64 .. written {
         let at = slot * RECORD
         let quad: u32 = list.word_le(records, at)
         let i = quad / 64
-        if quad % 64 != 0 || i >= count || seen[i] || (mixed && i % 4 != 0) {
+        if quad % 64 != 0 || i >= count || seen[i] || (stride == 0 || i % stride != 0) {
             fail("unexpected or repeated quad=\(quad) at slot=\(slot)")
         }
         seen[i] = true
@@ -116,12 +116,58 @@ fn verify(records: Bytes, args: Bytes, count: u32, mixed: bool) -> u32 {
         }
     }
     for i in 0u32 .. count {
-        assert(seen[i] == (!mixed || i % 4 == 0))
+        assert(seen[i] == (stride != 0 && i % stride == 0))
     }
     for i in written * RECORD .. list.len(records) {
         assert(records[i] == 0xcd)
     }
     instances
+}
+
+fn cull_commands(
+    pipeline: gpu.Pipeline,
+    input: gpu.Buffer,
+    planes: gpu.Buffer,
+    visible: gpu.Buffer,
+    draw: gpu.Buffer,
+    count: u32,
+    capacity: u64,
+    timestamps: bool,
+) -> Result[(Bytes, u32), gpu.GfxError] {
+    let mut enc = gpu.gfx_core_cmd.new_encoder(256)
+    gpu.gfx_core_cmd.fill_zero(mut enc, gpu.buffer_id(draw), 0, 20)
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
+    let groups = option
+        .unwrap(bindings.groups_cs_voxel_cull(
+        count,
+        capacity,
+        gpu.buffer_id(visible),
+        gpu.buffer_id(draw),
+        gpu.buffer_size(draw),
+        true,
+    ))
+    assert((groups == 0) == (count == 0))
+    if groups != 0 {
+        let mut push: Bytes = list.with_capacity(int.widen(bindings.push_bytes_cs_voxel_cull()))
+        assert(bindings.pack_cs_voxel_cull(
+            mut push,
+            bindings.Args_cs_voxel_cull(
+                blocks: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(input)),
+                uniforms: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(planes)),
+                visible: bindings.WriteBuffer_cs_voxel_cull(slot: gpu.buffer_id(visible)),
+                indirect: bindings.AtomicBuffer_cs_voxel_cull(slot: gpu.buffer_id(draw)),
+                block_count: count,
+            ),
+        ))
+        if timestamps {
+            gpu.gfx_core_cmd.timestamp(mut enc, 0)
+        }
+        gpu.dispatch_checked(mut enc, pipeline, groups, 1, 1, push)?
+        if timestamps {
+            gpu.gfx_core_cmd.timestamp(mut enc, 1)
+        }
+    }
+    Ok((gpu.gfx_core_cmd.finish(take enc), groups))
 }
 
 @test
@@ -159,42 +205,28 @@ fn generated_cull(
         (65u32, true),
     ] {
         let allocation = result.unwrap(gpu.frame_alloc.alloc(mut ranges, CAPACITY * RECORD, 4))
-        gpu.upload_u8(mut ctx, input, 0, blocks(mixed))?
+        let stride = if mixed {
+            4u32
+        } else {
+            1u32
+        }
+        gpu.upload_u8(mut ctx, input, 0, blocks(int.narrow(CAPACITY), stride))?
         gpu.upload_u8(mut ctx, visible, 0, filled_bytes(gpu.buffer_size(visible), 0xcd))?
         gpu.upload_u8(mut ctx, draw, 0, filled_bytes(20, 0xcd))?
-        let mut enc = gpu.gfx_core_cmd.new_encoder(256)
-        gpu.gfx_core_cmd.fill_zero(mut enc, gpu.buffer_id(draw), 0, 20)
-        gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
-        let groups = option
-            .unwrap(bindings.groups_cs_voxel_cull(
+        let (
+            commands,
+            groups,
+        ) = cull_commands(
+            pipeline,
+            input,
+            planes,
+            visible,
+            draw,
             count,
             gpu.frame_alloc.size(allocation),
-            gpu.buffer_id(visible),
-            gpu.buffer_id(draw),
-            gpu.buffer_size(draw),
-            true,
-        ))
-        assert((groups == 0) == (count == 0))
-        if groups != 0 {
-            let mut push: Bytes = list.with_capacity(int.widen(push_size))
-            assert(bindings.pack_cs_voxel_cull(
-                mut push,
-                bindings.Args_cs_voxel_cull(
-                    blocks: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(input)),
-                    uniforms: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(planes)),
-                    visible: bindings.WriteBuffer_cs_voxel_cull(slot: gpu.buffer_id(visible)),
-                    indirect: bindings.AtomicBuffer_cs_voxel_cull(slot: gpu.buffer_id(draw)),
-                    block_count: count,
-                ),
-            ))
-            gpu.dispatch_checked(mut enc, pipeline, groups, 1, 1, push)?
-        }
-        let ticket = gpu.frame_alloc.submit(
-            mut ranges,
-            mut ctx,
-            [allocation],
-            gpu.gfx_core_cmd.finish(take enc),
+            false,
         )?
+        let ticket = gpu.frame_alloc.submit(mut ranges, mut ctx, [allocation], commands)?
         let freed = gpu.frame_alloc.reclaim_submission(
             mut ranges,
             mut ctx,
@@ -209,7 +241,7 @@ fn generated_cull(
         let mut records = filled_bytes(gpu.buffer_size(visible), 0)
         gpu.download_u8(mut ctx, draw, 0, mut args)?
         gpu.download_u8(mut ctx, visible, 0, mut records)?
-        let instances = verify(records, args, count, mixed)
+        let instances = verify(records, args, count, stride)
         report(
             out, "count=\(count) mixed=\(mixed) groups=\(groups) records=\(instances / 64) instances=\(instances)",
         )

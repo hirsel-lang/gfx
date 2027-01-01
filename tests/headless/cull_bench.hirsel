@@ -1,0 +1,260 @@
+//! Release benchmark of the same block records, visibility predicates and draw command as the law.
+const N: u32 = 8192
+
+const WARM: u64 = 3
+
+const SAMPLES: u64 = 11
+
+fn scalar(data: Bytes, at: u64) -> f32 {
+    float.from_bits32(list.word_le(data, at))
+}
+
+fn visible_cpu(data: Bytes, at: u64, planes: Bytes, direction: u32) -> bool {
+    let lx = scalar(data, at)
+    let ly = scalar(data, at + 4)
+    let lz = scalar(data, at + 8)
+    let hx = scalar(data, at + 16)
+    let hy = scalar(data, at + 20)
+    let hz = scalar(data, at + 24)
+    if !visible_face(
+        direction,
+        lx,
+        ly,
+        lz,
+        hx,
+        hy,
+        hz,
+        scalar(planes, 96),
+        scalar(planes, 100),
+        scalar(planes, 104),
+    ) {
+        return false
+    }
+    for i in 0u64 .. 6 {
+        let off = 16 * i
+        if !intersects_plane(
+            lx,
+            ly,
+            lz,
+            hx,
+            hy,
+            hz,
+            scalar(planes, off),
+            scalar(planes, off + 4),
+            scalar(planes, off + 8),
+            scalar(planes, off + 12),
+        ) {
+            return false
+        }
+    }
+    true
+}
+
+fn compact_cpu(data: Bytes, planes: Bytes, mut dst: Bytes, mut draw: Bytes) {
+    let mut written = 0u32
+    for i in 0u64 .. list.len(data) / 48 {
+        let at = i * 48
+        let flags: u32 = list.word_le(data, at + 28)
+        let count = flags & 255
+        let direction = (flags >> 8) & 7
+        if count == 0 || !visible_cpu(data, at, planes, direction) {
+            continue
+        }
+        let start = (int.widen(written) : u64) * RECORD
+        list.set_word_le(mut dst, start, (list.word_le(data, at + 12) : u32))
+        list.set_word_le(mut dst, start + 4, count)
+        list.copy_from_slice(mut dst, start + 8, list.slice(data, at + 32, at + 44))
+        list.set_word_le(mut dst, start + 20, direction)
+        list.set_word_le(mut dst, start + 24, 0u64)
+        written += 1
+    }
+    list.set_word_le(
+        mut draw,
+        0,
+        if written == 0 {
+            0u32
+        } else {
+            6u32
+        },
+    )
+    list.set_word_le(mut draw, 4, written * 64)
+    list.set_word_le(mut draw, 8, 0u64)
+    list.set_word_le(mut draw, 16, 0u32)
+}
+
+fn device_time(mut ctx: gpu.Context, ticket: gpu.ComputeSubmission) -> Result[u64, gpu.GfxError] {
+    match gpu.gpu_time(mut ctx, gpu.submission_id(ticket), 0, 1)? {
+        Nanoseconds(ns) => Ok(result.unwrap(float.to_int(float.round(ns)))),
+        Unsupported => Ok(0),
+        NotReady | Expired => fail("missing timestamp on completed submission"),
+    }
+}
+
+fn benchmark(
+    f: Foreign[gpu.Gfx],
+    shaders: Dir,
+    clock: Clock,
+    out: Stdout,
+) -> Result[(), gpu.GfxError] {
+    let start = host.mono_ns(clock)
+    let mut code: Bytes = []
+    result.unwrap(std.file.read(shaders, mut code, "cull.spv"))
+    let loaded = host.mono_ns(clock)
+    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
+    let caps = gpu.compute_capabilities(ctx)?
+    assert(caps.backend_id == gpu.BACKEND_VULKAN)
+    let local = bindings.local_size_cs_voxel_cull()
+    let opened = host.mono_ns(clock)
+    let pipeline = gpu.create_compute_pipeline(
+        mut ctx,
+        code,
+        [],
+        bindings.push_bytes_cs_voxel_cull(),
+        local,
+    )?
+    let compiled = host.mono_ns(clock)
+    let capacity = (int.widen(N) : u64) * RECORD
+    let input = gpu.create_buffer(mut ctx, (int.widen(N) : u64) * 48, gpu.USAGE_STORAGE)?
+    let planes = gpu.create_buffer(mut ctx, 128, gpu.USAGE_STORAGE)?
+    let usage = gpu.USAGE_STORAGE | gpu.USAGE_READBACK
+    let visible = gpu.create_buffer(mut ctx, capacity + RECORD, usage)?
+    let draw = gpu.create_buffer(mut ctx, 20, usage | gpu.USAGE_INDIRECT)?
+    let mut ranges = result.unwrap(gpu.frame_alloc.for_buffer(visible, 1))
+    let setup = host.mono_ns(clock)
+    let timestamps = caps.timestamp_valid_bits > 0
+    report(
+        out, "adapter=\(caps.adapter_name) type=\(caps.device_type) driver=\(caps.driver_version) width=\(local[0]) timestamp_bits=\(caps.timestamp_valid_bits)",
+    )
+    report(
+        out, "setup_ns read=\(loaded-start) context=\(opened-loaded) pipeline=\(compiled-opened) buffers=\(setup-compiled) total=\(setup-start)",
+    )
+    report(
+        out,
+        "raw width stride records sample cpu_ns upload_ns encode_ns submit_ns wait_ns download_ns full_ns dispatch_ns resident_ns resident_dispatch_ns",
+    )
+    let equations = uniforms()
+    let mut args = filled_bytes(20, 0)
+    let mut records = filled_bytes(capacity + RECORD, 0xcd)
+    for stride in [1u32, 4u32, 0u32] {
+        let source = blocks(N, stride)
+        let mut cpu_records = filled_bytes(capacity + RECORD, 0xcd)
+        let mut cpu_args = filled_bytes(20, 0xcd)
+        let mut timings: List[Inline[u64, 10]] = []
+        let mut survivors = 0u32
+        let (
+            resident,
+            _,
+        ) = cull_commands(pipeline, input, planes, visible, draw, N, capacity, timestamps)?
+        gpu.upload_u8(mut ctx, visible, 0, filled_bytes(capacity + RECORD, 0xcd))?
+        for sample in 0u64 .. WARM + SAMPLES {
+            let cpu_start = host.mono_ns(clock)
+            compact_cpu(source, equations, mut cpu_records, mut cpu_args)
+            let cpu_ns = host.mono_ns(clock) - cpu_start
+            let expected = verify(cpu_records, cpu_args, N, stride)
+            survivors = expected / 64
+            let before = host.mono_ns(clock)
+            gpu.upload_u8(mut ctx, input, 0, source)?
+            gpu.upload_u8(mut ctx, planes, 0, equations)?
+            let uploaded = host.mono_ns(clock)
+            let h = result.unwrap(gpu.frame_alloc.alloc(mut ranges, capacity, 4))
+            let (
+                commands,
+                _,
+            ) = cull_commands(pipeline, input, planes, visible, draw, N, capacity, timestamps)?
+            let encoded = host.mono_ns(clock)
+            let ticket = gpu.frame_alloc.submit(mut ranges, mut ctx, [h], commands)?
+            let submitted = host.mono_ns(clock)
+            let freed = gpu.frame_alloc.reclaim_submission(
+                mut ranges,
+                mut ctx,
+                ticket,
+                1000000000,
+                scoped fn(ns: u64) {
+                    std.clock.sleep_ns(clock, ns)
+                },
+            )?
+            let completed = host.mono_ns(clock)
+            assert(freed == 1)
+            gpu.download_u8(mut ctx, draw, 0, mut args)?
+            gpu.download_u8(mut ctx, visible, 0, mut records)?
+            let after = host.mono_ns(clock)
+            let dispatch_ns = device_time(mut ctx, ticket)?
+            assert(verify(records, args, N, stride) == expected && args == cpu_args)
+            if sample >= WARM {
+                list.push(
+                    mut timings,
+                    [
+                        cpu_ns,
+                        uploaded - before,
+                        encoded - uploaded,
+                        submitted - encoded,
+                        completed - submitted,
+                        after - completed,
+                        after - before,
+                        dispatch_ns,
+                        0u64,
+                        0u64,
+                    ],
+                )
+            }
+        }
+        gpu.upload_u8(mut ctx, visible, 0, filled_bytes(capacity + RECORD, 0xcd))?
+        gpu.upload_u8(mut ctx, draw, 0, filled_bytes(20, 0xcd))?
+        let idle = gpu.idle_wait_count(ctx)?
+        for sample in 0u64 .. WARM + SAMPLES {
+            let before = host.mono_ns(clock)
+            let h = result.unwrap(gpu.frame_alloc.alloc(mut ranges, capacity, 4))
+            let ticket = gpu.frame_alloc.submit(mut ranges, mut ctx, [h], resident)?
+            let freed = gpu.frame_alloc.reclaim_submission(
+                mut ranges,
+                mut ctx,
+                ticket,
+                1000000000,
+                scoped fn(ns: u64) {
+                    std.clock.sleep_ns(clock, ns)
+                },
+            )?
+            let elapsed = host.mono_ns(clock) - before
+            assert(freed == 1)
+            let dispatch_ns = device_time(mut ctx, ticket)?
+            if sample >= WARM {
+                timings[sample - WARM][8] = elapsed
+                timings[sample - WARM][9] = dispatch_ns
+            }
+        }
+        assert(gpu.idle_wait_count(ctx)? == idle)
+        gpu.download_u8(mut ctx, draw, 0, mut args)?
+        gpu.download_u8(mut ctx, visible, 0, mut records)?
+        assert(verify(records, args, N, stride) == survivors * 64 && args == cpu_args)
+        for i in 0u64 .. SAMPLES {
+            let mut line = "raw \(local[0]) \(stride) \(survivors) \(i)"
+            for ns in timings[i] {
+                string.push(mut line, " \(ns)")
+            }
+            report(out, line)
+        }
+        let mut summary = "median \(local[0]) \(stride) \(survivors)"
+        for i in 0u64 .. 10 {
+            let mut samples: List[u64] = []
+            for row in timings {
+                list.push(mut samples, row[i])
+            }
+            list.sort_ordered(mut samples)
+            string.push(mut summary, " \(samples[SAMPLES / 2])")
+        }
+        report(out, summary)
+    }
+    gpu.destroy_pipeline(mut ctx, take pipeline)?
+    gpu.destroy(take ctx)
+    Ok(())
+}
+
+pub fn main(f: Foreign[gpu.Gfx], shaders: Dir, clock: Clock, out: Stdout) -> Result[(), Exit] {
+    match benchmark(f, shaders, clock, out) {
+        Ok(()) => Ok(()),
+        Error(e) => {
+            report(out, "benchmark failed \(e.code) \(e.message)")
+            Error(Exit(status: 1))
+        },
+    }
+}
