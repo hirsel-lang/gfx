@@ -1,4 +1,4 @@
-//! Exercise an externally compiled cull module and its matching generated bindings on Vulkan.
+//! Exercise one generated native cull module on Vulkan.
 
 const RECORD: u64 = 32
 
@@ -8,62 +8,129 @@ fn report(out: Stdout, text: String) {
     }
 }
 
+fn report_module(out: Stdout, code: Bytes) {
+    let mut line = "spirv cs_voxel_cull "
+    string.push_base64(mut line, code)
+    report(out, line)
+}
+
 fn filled_bytes(n: u64, value: u8) -> Bytes {
     list.filled(n, value)
 }
 
+const CAPACITY: u64 = 8192
+
+const CHUNKS: u64 = 128
+
+const CHUNK_WORDS: u64 = 261 * 3
+
+const RESIDENT_BYTES: u64 = CHUNKS * CHUNK_WORDS * 4
+
+const ORDER_BYTES: u64 = 128 + CHUNKS * 24
+
+const CAMERA_BYTES: u64 = ORDER_BYTES + CAPACITY * 4
+
 fn uniforms() -> Bytes {
-    let mut data = filled_bytes(128, 0)
+    let mut data = filled_bytes(CAMERA_BYTES, 0)
     list.set_word_le(mut data, 0, float.to_bits32(1.0))
-    for plane in 1u64 .. 6 {
+    list.set_word_le(mut data, 4, float.to_bits32(1.0))
+    list.set_word_le(mut data, 12, float.to_bits32(-4.0))
+    list.set_word_le(mut data, 24, float.to_bits32(1.0))
+    list.set_word_le(mut data, 28, float.to_bits32(-1500.0))
+    for plane in 2u64 .. 6 {
         list.set_word_le(mut data, 16 * plane + 12, float.to_bits32(1.0))
+    }
+    list.set_word_le(mut data, 108, float.to_bits32(1.0))
+    list.set_word_le(mut data, 112, (int.narrow(CAPACITY) : u32))
+    for slot in 0u64 .. CHUNKS {
+        let x: i32 = int.narrow((slot % 8 + 1) * 32)
+        let z: i32 = int.narrow(slot * 32)
+        let at = 128 + 24 * slot
+        let origin: Inline[i32, 3] = [x, -x, z]
+        for axis in 0u64 .. 3 {
+            let meters: f32 = float.from_int(origin[axis]) * 0.5f32
+            list.set_word_le(mut data, at + axis * 4, float.to_bits32(meters))
+            list.set_word_le(mut data, at + 12 + axis * 4, origin[axis])
+        }
+    }
+    for i in 0u64 .. CAPACITY {
+        let slot = CHUNKS - 1 - i / 261
+        let word = slot * CHUNK_WORDS + 3 * (i % 261)
+        let reference: u32 = int.narrow((slot << 24) | word)
+        list.set_word_le(mut data, ORDER_BYTES + 4 * i, reference)
     }
     take data
 }
 
-// Plane x >= 0, eye at the origin. Every fourth mixed block survives, followed by
-// one empty block, one back face, and one entirely outside the plane.
-fn blocks(n: u32, stride: u32, tag: u32) -> Bytes {
-    let mut data: Bytes = []
+fn valid_inputs(data: Bytes, camera: Bytes, count: u32) -> bool {
+    let n: u64 = int.widen(count)
+    if n > CAPACITY || list.len(camera) < ORDER_BYTES + n * 4 || list.len(data) < RESIDENT_BYTES {
+        return false
+    }
+    for i in 0u64 .. n {
+        let reference: u32 = list.word_le(camera, ORDER_BYTES + i * 4)
+        let slot: u64 = int.widen(reference >> 24)
+        let word: u64 = int.widen(reference & 0xffffff)
+        if slot >= CHUNKS || word / CHUNK_WORDS != slot || word % 3 != 0 {
+            return false
+        }
+        let quads = data[4 * word + 7]
+        let direction = data[4 * word + 11]
+        if quads == 0 || quads > 64 || direction >= 6 {
+            return false
+        }
+    }
+    true
+}
+
+// Ordered blocks are nonempty. Mixed input cycles through one survivor, two
+// back faces on different axes, and one block outside x + y >= 4 metres.
+fn blocks(camera: Bytes, n: u32, stride: u32, tag: u32) -> Bytes {
+    assert(int.widen(n) <= CAPACITY && tag < 8)
+    let mut data = filled_bytes(RESIDENT_BYTES, 0)
     for i in 0u32 .. n {
         let kind = if stride == 0 {
             1 + i % 3
         } else {
             i % stride
         }
-        let count = if kind == 1 {
-            0u32
-        } else {
-            1u32 + i % 64
-        }
-        let direction = if kind == 2 {
+        let direction = if kind == 1 {
+            1u32
+        } else if kind == 2 {
             2u32
         } else {
-            6u32
+            3u32
         }
         let x = if kind == 3 {
-            -2.0f32
+            2u32
         } else {
-            1.0f32
+            12u32
         }
-        for word in [
-            float.to_bits32(x),
-            0u32,
-            0u32,
-            64u32 * i,
-            float.to_bits32(x + 1.0f32),
-            float.to_bits32(1.0),
-            float.to_bits32(1.0),
-            count | (direction << 8),
-            13u32 + i + tag,
-            0xffffffffu32 - i,
-            i * 41u32,
-            0u32,
-        ] {
-            list.put_word_le(mut data, word)
-        }
+        let first = tag * 524288 + 64 * i
+        let lower = x | (6u32 << 16) | ((1 + i % 64) << 24)
+        let upper = (x + 2) | (2u32 << 8) | (10u32 << 16) | (direction << 24)
+        let row: u64 = int.widen(i)
+        let at = ((127 - row / 261) * 261 + row % 261) * 12
+        list.set_word_le(mut data, at, first)
+        list.set_word_le(mut data, at + 4, lower)
+        list.set_word_le(mut data, at + 8, upper)
     }
+    assert(valid_inputs(data, camera, n))
     take data
+}
+
+fn upload_blocks(
+    mut ctx: gpu.Context,
+    dst: gpu.Buffer,
+    source: Bytes,
+    count: u32,
+) -> Result[(), gpu.GfxError] {
+    if count != 0 {
+        let chunks = ((int.widen(count) : u64) + 260) / 261
+        let first = (CHUNKS - chunks) * CHUNK_WORDS * 4
+        gpu.upload_u8(mut ctx, dst, first, list.slice(source, first, RESIDENT_BYTES))?
+    }
+    Ok(())
 }
 
 fn verify(records: Bytes, args: Bytes, count: u32, stride: u32, tag: u32) -> u32 {
@@ -94,18 +161,23 @@ fn verify(records: Bytes, args: Bytes, count: u32, stride: u32, tag: u32) -> u32
     for slot in 0u64 .. written {
         let at = slot * RECORD
         let quad: u32 = list.word_le(records, at)
-        let i = quad / 64
-        if quad % 64 != 0 || i >= count || seen[i] || (stride == 0 || i % stride != 0) {
+        let i = (quad / 64) % 8192
+        if quad / 524288 != tag
+            || quad % 64 != 0
+            || i >= count
+            || seen[i]
+            || (stride == 0 || i % stride != 0) {
             fail("unexpected or repeated quad=\(quad) at slot=\(slot)")
         }
         seen[i] = true
+        let dx = (8u32 - (i / 261) % 8) * 32
         let expected = [
-            64u32 * i,
+            524288u32 * tag + 64 * i,
             1u32 + i % 64,
-            13u32 + i + tag,
-            0xffffffffu32 - i,
-            i * 41u32,
-            6u32,
+            dx,
+            0xffffffffu32 - (dx - 1),
+            (127u32 - i / 261) * 32,
+            3u32,
             0u32,
             0u32,
         ]
@@ -133,14 +205,14 @@ fn add_cull(
     mut g: gpu.graph.Graph,
     pipeline: gpu.Pipeline,
     input: gpu.Buffer,
-    planes: gpu.Buffer,
+    uniform_buf: gpu.Buffer,
     visible: gpu.Buffer,
     draw: gpu.Buffer,
     count: u32,
     capacity: u64,
 ) -> Result[u64, gpu.graph.GraphError] {
     let source = gpu.graph.buffer(mut g, input, 0, gpu.buffer_size(input))?
-    let uniforms = gpu.graph.buffer(mut g, planes, 0, gpu.buffer_size(planes))?
+    let uniforms = gpu.graph.buffer(mut g, uniform_buf, 0, gpu.buffer_size(uniform_buf))?
     let output = gpu.graph.buffer(mut g, visible, 0, capacity)?
     let command = gpu.graph.buffer(mut g, draw, 0, gpu.buffer_size(draw))?
     let mut push: Bytes = list.with_capacity(int.widen(bindings.push_bytes_cs_voxel_cull()))
@@ -148,7 +220,7 @@ fn add_cull(
         mut push,
         bindings.Args_cs_voxel_cull(
             blocks: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(input)),
-            uniforms: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(planes)),
+            uniforms: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(uniform_buf)),
             visible: bindings.WriteBuffer_cs_voxel_cull(slot: gpu.buffer_id(visible)),
             indirect: bindings.AtomicBuffer_cs_voxel_cull(slot: gpu.buffer_id(draw)),
             block_count: count,
@@ -162,8 +234,18 @@ fn add_cull(
         bindings.compact_cs_voxel_cull(),
         push,
         [
-            gpu.graph.CompactRead(word: 0, buffer: source, fixed_words: 0, words_per_item: 12),
-            gpu.graph.CompactRead(word: 1, buffer: uniforms, fixed_words: 32, words_per_item: 0),
+            gpu.graph.CompactRead(
+                word: 0,
+                buffer: source,
+                fixed_words: int.narrow(RESIDENT_BYTES / 4),
+                words_per_item: 0,
+            ),
+            gpu.graph.CompactRead(
+                word: 1,
+                buffer: uniforms,
+                fixed_words: int.narrow(ORDER_BYTES / 4),
+                words_per_item: 1,
+            ),
         ],
         output,
         command,
@@ -198,7 +280,7 @@ fn compute_culls(g: gpu.graph.Graph, timestamps: bool) -> Result[(Bytes, u32), g
 fn cull_commands(
     pipeline: gpu.Pipeline,
     input: gpu.Buffer,
-    planes: gpu.Buffer,
+    uniform_buf: gpu.Buffer,
     visible: gpu.Buffer,
     draw: gpu.Buffer,
     count: u32,
@@ -206,7 +288,8 @@ fn cull_commands(
     timestamps: bool,
 ) -> Result[(Bytes, u32), gpu.GfxError] {
     let mut g = gpu.graph.new()
-    let _ = add_cull(mut g, pipeline, input, planes, visible, draw, count, capacity) ?=> bad_graph
+    let _ = add_cull(mut g, pipeline, input, uniform_buf, visible, draw, count, capacity)
+        ?=> bad_graph
     compute_culls(g, timestamps)
 }
 
@@ -220,13 +303,17 @@ type Cull {
     draw: gpu.Buffer
 }
 
-fn new_cull(mut ctx: gpu.Context, count: u32, stride: u32, tag: u32) -> Result[Cull, gpu.GfxError] {
+fn new_cull(
+    mut ctx: gpu.Context,
+    camera: Bytes,
+    count: u32,
+    stride: u32,
+    tag: u32,
+) -> Result[Cull, gpu.GfxError] {
     let n: u64 = int.widen(count)
-    let source = blocks(count, stride, tag)
-    let input = gpu.create_buffer(mut ctx, order.max(1u64, n) * 48, gpu.USAGE_STORAGE)?
-    if count > 0 {
-        gpu.upload_u8(mut ctx, input, 0, source)?
-    }
+    let source = blocks(camera, count, stride, tag)
+    let input = gpu.create_buffer(mut ctx, RESIDENT_BYTES, gpu.USAGE_STORAGE)?
+    upload_blocks(mut ctx, input, source, count)?
     let usage = gpu.USAGE_STORAGE | gpu.USAGE_READBACK
     Ok(Cull(
         count: count,
@@ -241,7 +328,7 @@ fn new_cull(mut ctx: gpu.Context, count: u32, stride: u32, tag: u32) -> Result[C
 
 fn batch_commands(
     pipeline: gpu.Pipeline,
-    planes: gpu.Buffer,
+    uniform_buf: gpu.Buffer,
     jobs: List[Cull],
     start: u64,
     end: u64,
@@ -251,17 +338,22 @@ fn batch_commands(
     let mut g = gpu.graph.new()
     for i in start .. end {
         let job = view jobs[i]
-        let capacity = if job.count == 0 { RECORD } else { gpu.buffer_size(job.visible) - RECORD }
+        let capacity = if job.count == 0 {
+            RECORD
+        } else {
+            gpu.buffer_size(job.visible) - RECORD
+        }
         let _ = add_cull(
             mut g,
             pipeline,
             job.input,
-            planes,
+            uniform_buf,
             job.visible,
             job.draw,
             job.count,
             capacity,
-        ) ?=> bad_graph
+        )
+            ?=> bad_graph
     }
     let (commands, _) = compute_culls(g, timestamps)?
     Ok(take commands)

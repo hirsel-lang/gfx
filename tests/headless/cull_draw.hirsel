@@ -1,8 +1,6 @@
 //! The final expected instance must see its compacted record in the same submission.
-const CAPACITY: u64 = 8192
-
 fn reader_pipeline(mut ctx: gpu.Context) -> Result[gpu.Pipeline, gpu.GfxError] {
-    let mut vs = shader.program("vs_visible", Vertex, 2)
+    let mut vs = shader.program("vs_visible", Vertex, 3)
     let vertex = shader.input(VertexId, shader.U, mut vs)
     let instance = shader.input(InstanceId, shader.U, mut vs)
     let records = shader.push(0, mut vs)
@@ -10,7 +8,7 @@ fn reader_pipeline(mut ctx: gpu.Context) -> Result[gpu.Pipeline, gpu.GfxError] {
     let slot = shader.binary(Div, instance, shader.uint(64, mut vs), mut vs)
     let base = shader.binary(Mul, slot, shader.uint(8, mut vs), mut vs)
     let face = shader.load_at(records, base, 5, mut vs)
-    let valid = shader.binary(Eq, face, shader.uint(6, mut vs), mut vs)
+    let valid = shader.binary(Eq, face, shader.uint(3, mut vs), mut vs)
     let last = shader.binary(Eq, instance, wanted, mut vs)
     let show = shader.binary(And, last, valid, mut vs)
     let lo = shader.real(-1.0, mut vs)
@@ -19,13 +17,17 @@ fn reader_pipeline(mut ctx: gpu.Context) -> Result[gpu.Pipeline, gpu.GfxError] {
     let top = shader.binary(Eq, vertex, shader.uint(2, mut vs), mut vs)
     let x = shader.ternary(Choose, right, hi, lo, mut vs)
     let y = shader.ternary(Choose, top, hi, lo, mut vs)
-    let z = shader.real(0.0, mut vs)
+    let z = shader.bits(Float, shader.push(2, mut vs), mut vs)
     let w = shader.real(1.0, mut vs)
     shader.output(Position, shader.vec4(x, y, z, w, mut vs), mut vs)
-    let mut fs = shader.program("fs_visible", Fragment, 0)
+    let mut fs = shader.program("fs_visible", Fragment, 3)
     let zero = shader.real(0.0, mut fs)
     let one = shader.real(1.0, mut fs)
-    shader.output(Color, shader.vec4(one, zero, zero, one, mut fs), mut fs)
+    let depth = shader.bits(Float, shader.push(2, mut fs), mut fs)
+    let near = shader.binary(Lt, depth, shader.real(0.5, mut fs), mut fs)
+    let red = shader.ternary(Choose, near, one, zero, mut fs)
+    let green = shader.ternary(Choose, near, zero, one, mut fs)
+    shader.output(Color, shader.vec4(red, green, zero, one, mut fs), mut fs)
     result.unwrap(shader.link(vs, fs))
     gpu.create_graphics_pipeline(
         mut ctx,
@@ -34,10 +36,10 @@ fn reader_pipeline(mut ctx: gpu.Context) -> Result[gpu.Pipeline, gpu.GfxError] {
         gpu.GraphicsPipelineDesc(
             slot_id: 0,
             color_format: gpu.FORMAT_RGBA8_UNORM,
-            depth_format: 0,
+            depth_format: gpu.FORMAT_D32_FLOAT,
             sample_count: 1,
-            flags: 0,
-            push_const_bytes: 8,
+            flags: gpu.PSO_DEPTH_TEST | gpu.PSO_DEPTH_WRITE,
+            push_const_bytes: 12,
             vs_entry_len: 0,
             fs_entry_len: 0,
         ),
@@ -49,7 +51,8 @@ fn render_culls(
     out: Stdout,
     pipeline: gpu.Pipeline,
     input: gpu.Buffer,
-    planes: gpu.Buffer,
+    camera: Bytes,
+    uniform_buf: gpu.Buffer,
     visible: gpu.Buffer,
     draw: gpu.Buffer,
 ) -> Result[(), gpu.GfxError] {
@@ -66,6 +69,19 @@ fn render_culls(
             sample_count: 1,
         ),
     )?
+    let depth = gpu.create_texture(
+        mut ctx,
+        gpu.TextureDesc(
+            width: 8,
+            height: 8,
+            mips: 1,
+            layers: 1,
+            format: gpu.FORMAT_D32_FLOAT,
+            usage: gpu.TEX_DEPTH,
+            sample_count: 1,
+        ),
+    )?
+    let depth_id = gpu.texture_id(depth)
     let indices = gpu.create_buffer(mut ctx, 24, gpu.USAGE_DEVICE_ONLY | gpu.USAGE_INDEX)?
     gpu.upload_u32(mut ctx, indices, 0, [0u32, 1u32, 2u32, 0u32, 1u32, 2u32])?
     let dst = gpu.create_buffer(mut ctx, 256, gpu.USAGE_READBACK)?
@@ -78,17 +94,15 @@ fn render_culls(
         stride,
         expected,
     ) in [(65u32, 1u32, 4160u32), (0u32, 1u32, 0u32), (65u32, 4u32, 1088u32), (65u32, 0u32, 0u32)] {
-        gpu.upload_u8(mut ctx, input, 0, blocks(65, stride, 0))?
+        let source = blocks(camera, count, stride, 0)
+        upload_blocks(mut ctx, input, source, count)?
         gpu.upload_u8(mut ctx, visible, 0, filled_bytes(gpu.buffer_size(visible), 0xcd))?
         gpu.upload_u8(mut ctx, draw, 0, filled_bytes(24, 0xcd))?
         let mut g = gpu.graph.new()
-        let pass = add_cull(mut g, pipeline, input, planes, visible, draw, count, 65 * RECORD)
+        let pass = add_cull(mut g, pipeline, input, uniform_buf, visible, draw, count, 65 * RECORD)
             ?=> bad_graph
         let plan = gpu.graph.plan(g) ?=> bad_graph
         let mut enc = gpu.gfx_core_cmd.new_encoder(512)
-        let mut push: Bytes = []
-        list.put_word_le(mut push, output)
-        list.put_word_le(mut push, order.max(1u32, expected) - 1)
         gpu.graph.encode(
             plan,
             mut enc,
@@ -102,11 +116,11 @@ fn render_culls(
                     mut e,
                     texture,
                     gpu.TEX_ID_NONE,
-                    gpu.TEX_ID_NONE,
+                    depth_id,
                     gpu.gfx_core_cmd.pack_render_flags(
                         gpu.gfx_core_cmd.LOAD_CLEAR,
                         gpu.gfx_core_cmd.STORE_STORE,
-                        gpu.gfx_core_cmd.LOAD_DONT_CARE,
+                        gpu.gfx_core_cmd.LOAD_CLEAR,
                         gpu.gfx_core_cmd.STORE_DONT_CARE,
                         1,
                     ),
@@ -114,20 +128,27 @@ fn render_culls(
                     0.0,
                     0.0,
                     1.0,
-                    0.0,
+                    1.0,
                     8,
                     8,
                 )
                 gpu.gfx_core_cmd.bind_graphics(mut e, pso)
                 gpu.gfx_core_cmd.bind_index(mut e, index_id, 0, gpu.gfx_core_cmd.INDEX_U32)
-                result
-                    .unwrap(gpu.gfx_core_cmd.push_const(
-                    mut e,
-                    gpu.gfx_core_cmd.STAGE_VERTEX,
-                    0,
-                    push,
-                ))
-                result.unwrap(gpu.gfx_core_cmd.draw_compacted(mut e, option.unwrap(stream)))
+                let draw = option.unwrap(stream)
+                for z in [0.25f32, 0.75f32] {
+                    let mut push: Bytes = []
+                    list.put_word_le(mut push, output)
+                    list.put_word_le(mut push, order.max(1u32, expected) - 1)
+                    list.put_word_le(mut push, float.to_bits32(z))
+                    result
+                        .unwrap(gpu.gfx_core_cmd.push_const(
+                        mut e,
+                        gpu.gfx_core_cmd.STAGE_VERTEX | gpu.gfx_core_cmd.STAGE_FRAGMENT,
+                        0,
+                        push,
+                    ))
+                    result.unwrap(gpu.gfx_core_cmd.draw_compacted(mut e, draw))
+                }
                 gpu.gfx_core_cmd.end_render(mut e)
                 Ok(())
             },
@@ -161,20 +182,28 @@ fn render_culls(
                 )
             }
         }
-        report(out, "indirect count=\(count) stride=\(stride) instances=\(expected) pixels=64")
+        report(
+            out, "indirect count=\(count) stride=\(stride) instances=\(expected) pixels=64 depth=occlusion",
+        )
     }
     gpu.destroy_pipeline(mut ctx, take reader)
 }
 
+fn check_references(camera: Bytes) {
+    let source = blocks(camera, 1, 1, 0)
+    let mut broken = clone(camera)
+    let first: u32 = list.word_le(camera, ORDER_BYTES)
+    for entry in [first + 1, first + 3, first ^ 0x01000000u32, 0x80000000u32, 0x7fffffffu32] {
+        list.set_word_le(mut broken, ORDER_BYTES, entry)
+        assert(!valid_inputs(source, broken, 1))
+    }
+    assert(!valid_inputs(source, camera, 2))
+    assert(!valid_inputs(source, camera, 8193))
+}
+
 @test
-fn generated_cull(
-    f: Foreign[gpu.Gfx],
-    shaders: Dir,
-    clock: Clock,
-    out: Stdout,
-) -> Result[(), gpu.GfxError] {
-    let mut code: Bytes = []
-    result.unwrap(std.file.read(shaders, mut code, "cull.spv"))
+fn generated_cull(f: Foreign[gpu.Gfx], clock: Clock, out: Stdout) -> Result[(), gpu.GfxError] {
+    let code = bindings.shader_cs_voxel_cull(false)
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", [])?
     let caps = gpu.compute_capabilities(ctx)?
     assert(caps.backend_id == gpu.BACKEND_VULKAN)
@@ -182,33 +211,67 @@ fn generated_cull(
     report(out, "adapter=\(caps.adapter_name) type=\(caps.device_type) width=\(local[0])")
     let push_size = bindings.push_bytes_cs_voxel_cull()
     let pipeline = gpu.create_compute_pipeline(mut ctx, code, [], push_size, local)?
-    let input = gpu.create_buffer(mut ctx, CAPACITY * 48, gpu.USAGE_STORAGE)?
-    let planes = gpu.create_buffer(mut ctx, 128, gpu.USAGE_STORAGE)?
+    let input = gpu.create_buffer(mut ctx, RESIDENT_BYTES, gpu.USAGE_STORAGE)?
+    let uniform_buf = gpu.create_buffer(mut ctx, CAMERA_BYTES, gpu.USAGE_STORAGE)?
     let usage = gpu.USAGE_STORAGE | gpu.USAGE_READBACK
     let visible = gpu.create_buffer(mut ctx, (CAPACITY + 1) * RECORD, usage)?
     let draw = gpu.create_buffer(mut ctx, 24, usage | gpu.USAGE_INDIRECT)?
     let mut ranges = result.unwrap(gpu.frame_alloc.for_buffer(visible, 1))
     let mut invalid = gpu.graph.new()
-    let short = gpu.create_buffer(mut ctx, 64 * 48, gpu.USAGE_STORAGE)?
+    let short = gpu.create_buffer(mut ctx, RESIDENT_BYTES - 4, gpu.USAGE_STORAGE)?
     assert(
-        add_cull(mut invalid, pipeline, short, planes, visible, draw, 65, 65 * RECORD)
+        add_cull(mut invalid, pipeline, short, uniform_buf, visible, draw, 65, 65 * RECORD)
             == Error(InvalidRange),
     )
     assert(
         !result
-            .is_ok(add_cull(mut invalid, pipeline, input, planes, visible, draw, 65, 64 * RECORD)),
+            .is_ok(add_cull(
+            mut invalid,
+            pipeline,
+            input,
+            uniform_buf,
+            visible,
+            draw,
+            65,
+            64 * RECORD,
+        )),
     )
     assert(
         !result
-            .is_ok(add_cull(mut invalid, pipeline, input, planes, visible, input, 65, 65 * RECORD)),
+            .is_ok(add_cull(
+            mut invalid,
+            pipeline,
+            input,
+            uniform_buf,
+            visible,
+            input,
+            65,
+            65 * RECORD,
+        )),
     )
     assert(
         !result
-            .is_ok(add_cull(mut invalid, pipeline, input, planes, visible, short, 65, 65 * RECORD)),
+            .is_ok(add_cull(
+            mut invalid,
+            pipeline,
+            input,
+            uniform_buf,
+            visible,
+            short,
+            65,
+            65 * RECORD,
+        )),
+    )
+    let truncated = gpu.create_buffer(mut ctx, ORDER_BYTES + 64 * 4, gpu.USAGE_STORAGE)?
+    assert(
+        add_cull(mut invalid, pipeline, input, truncated, visible, draw, 65, 65 * RECORD)
+            == Error(InvalidRange),
     )
     let refused = result.unwrap(gpu.graph.plan(invalid))
     assert(list.is_empty(gpu.graph.passes(refused)))
-    gpu.upload_u8(mut ctx, planes, 0, uniforms())?
+    let camera = uniforms()
+    check_references(camera)
+    gpu.upload_u8(mut ctx, uniform_buf, 0, camera)?
     for (
         count,
         mixed,
@@ -227,7 +290,8 @@ fn generated_cull(
         } else {
             1u32
         }
-        gpu.upload_u8(mut ctx, input, 0, blocks(int.narrow(CAPACITY), stride, 0))?
+        let source = blocks(camera, count, stride, 0)
+        upload_blocks(mut ctx, input, source, count)?
         gpu.upload_u8(mut ctx, visible, 0, filled_bytes(gpu.buffer_size(visible), 0xcd))?
         gpu.upload_u8(mut ctx, draw, 0, filled_bytes(24, 0xcd))?
         let (
@@ -236,7 +300,7 @@ fn generated_cull(
         ) = cull_commands(
             pipeline,
             input,
-            planes,
+            uniform_buf,
             visible,
             draw,
             count,
@@ -266,17 +330,17 @@ fn generated_cull(
             out, "count=\(count) mixed=\(mixed) groups=\(groups) records=\(instances / 64) instances=\(instances)",
         )
     }
-    render_culls(mut ctx, out, pipeline, input, planes, visible, draw)?
+    render_culls(mut ctx, out, pipeline, input, camera, uniform_buf, visible, draw)?
     let mut jobs: List[Cull] = []
     for (
         count,
         stride,
     ) in [(0u32, 1u32), (63u32, 1u32), (64u32, 4u32), (65u32, 0u32), (65u32, 1u32)] {
-        let take job = new_cull(mut ctx, count, stride, int.narrow(list.len(jobs)))?
+        let take job = new_cull(mut ctx, camera, count, stride, int.narrow(list.len(jobs)))?
         list.push(mut jobs, take job)
     }
     let n = list.len(jobs)
-    let stream = batch_commands(pipeline, planes, jobs, 0, n, caps.timestamp_valid_bits > 0)?
+    let stream = batch_commands(pipeline, uniform_buf, jobs, 0, n, caps.timestamp_valid_bits > 0)?
     let (_, ns) = run_culls(mut ctx, clock, jobs, n, [stream])?
     report(out, "batch=\(n) cull_ns=\(ns)")
     match gpu.validation_counts(ctx) {
@@ -289,6 +353,7 @@ fn generated_cull(
             report(out, "validation unavailable")
         },
     }
+    report_module(out, code)
     gpu.destroy_pipeline(mut ctx, take pipeline)?
     gpu.destroy(take ctx)
     Ok(())

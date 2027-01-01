@@ -24,13 +24,8 @@ else
     cp "$root/shader"/*.hirsel "$root/shader/hirsel.hdata" "$work/shader/"
     printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless", "shader"])' > "$work/hirsel.hdata"
 fi
-if [ -n "${GFX_CULL_SPV:-}" ] || [ -n "${GFX_CULL_BINDINGS:-}" ] || [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
-    mkdir "$work/shaders"
-    cp "${GFX_CULL_SPV:?set GFX_CULL_SPV to the compiled cull module}" "$work/shaders/cull.spv"
-    cp "${GFX_CULL_BINDINGS:-${GFX_CULL_SPV%.spv}.hirsel}" "$work/headless/bindings.hirsel"
-    if [ "${GFX_VALIDATE_SPIRV:-0}" = 1 ]; then
-        spirv-val --target-env vulkan1.3 "$work/shaders/cull.spv"
-    fi
+if [ -n "${GFX_CULL_MODULE:-}" ] || [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
+    cp "${GFX_CULL_MODULE:?set GFX_CULL_MODULE to the native cull product}" "$work/headless/cull_gpu.hirsel"
     if [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
         cp "${GFX_CULL_VISIBILITY:?set GFX_CULL_VISIBILITY to the shared visibility predicates}" "$work/headless/visibility.hirsel"
         cp "$work/headless/cull_bench.hdata" "$work/headless/hirsel.hdata"
@@ -44,19 +39,25 @@ if [ -n "${GFX_CULL_SPV:-}" ] || [ -n "${GFX_CULL_BINDINGS:-}" ] || [ "${GFX_CUL
     "$hirsel" lock . >/dev/null
     if [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
         "$hirsel" build headless --frozen --release -o cull-bench "$@"
-        ./cull-bench
-        exit 0
+        receipt="$work/benchmark.log"
+        ./cull-bench > "$receipt" || { cat "$receipt"; exit 1; }
+    else
+        if [ -n "${VK_DRIVER_FILES:-}" ]; then
+            set -- --vulkan-icd "$VK_DRIVER_FILES" "$@"
+        fi
+        law=local/gfx_headless_law@0/cull/generated_cull
+        "$hirsel" test headless --frozen --exact "$law" \
+            --test-outputs .hirsel/receipts --grant Stdout --grant Clock \
+            --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx "$@"
+        receipt=".hirsel/receipts/$law.stdout"
     fi
-    if [ -n "${VK_DRIVER_FILES:-}" ]; then
-        set -- --vulkan-icd "$VK_DRIVER_FILES" "$@"
-    fi
-    law=local/gfx_headless_law@0/cull/generated_cull
-    "$hirsel" test headless --frozen --exact "$law" \
-        --test-outputs .hirsel/receipts --grant Stdout --grant Clock --fixture shaders="$work/shaders" \
-        --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --grant Fs "$@"
-    receipt=".hirsel/receipts/$law.stdout"
     test -s "$receipt"
-    cat "$receipt"
+    grep -v '^spirv ' "$receipt"
+    if [ "${GFX_VALIDATE_SPIRV:-0}" = 1 ]; then
+        awk '$1 == "spirv" && $2 == "cs_voxel_cull" {print $3}' "$receipt" | base64 -d > "$work/cull.spv"
+        test -s "$work/cull.spv"
+        spirv-val --target-env vulkan1.3 "$work/cull.spv"
+    fi
     exit 0
 fi
 cp "$work/headless/fixture.hdata" "$work/headless/hirsel.hdata"

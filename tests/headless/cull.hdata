@@ -6,7 +6,7 @@ pkg_v1.Package(
     sources: [
         ("cull.hirsel", "cull"),
         ("cull_draw.hirsel", "cull"),
-        ("bindings.hirsel", "bindings"),
+        ("cull_gpu.hirsel", "bindings"),
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
@@ -16,7 +16,7 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [],
         root_limit: Some(67108864),
-        grants: [Foreign("hirsel.ai/gfx@1/gfx/Gfx"), ReadOnlyDir("shaders"), Clock, Stdout],
+        grants: [Foreign("hirsel.ai/gfx@1/gfx/Gfx"), Clock, Stdout],
         runs: [],
     )),
 )

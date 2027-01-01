@@ -9,14 +9,21 @@ fn scalar(data: Bytes, at: u64) -> f32 {
     float.from_bits32(list.word_le(data, at))
 }
 
-fn visible_cpu(data: Bytes, at: u64, planes: Bytes, direction: u32) -> bool {
-    let lx = scalar(data, at)
-    let ly = scalar(data, at + 4)
-    let lz = scalar(data, at + 8)
-    let hx = scalar(data, at + 16)
-    let hy = scalar(data, at + 20)
-    let hz = scalar(data, at + 24)
-    if !visible_face(
+fn offset(packed: u32, shift: u32) -> f32 {
+    float.from_int((packed >> shift) & 255) * 0.5f32
+}
+
+fn visible_cpu(camera: Bytes, origin: u64, lo: u32, hi: u32, direction: u32) -> bool {
+    let x = scalar(camera, origin)
+    let y = scalar(camera, origin + 4)
+    let z = scalar(camera, origin + 8)
+    let lx = x + offset(lo, 0)
+    let ly = y + offset(lo, 8)
+    let lz = z + offset(lo, 16)
+    let hx = x + offset(hi, 0)
+    let hy = y + offset(hi, 8)
+    let hz = z + offset(hi, 16)
+    if !visibility.visible_face(
         direction,
         lx,
         ly,
@@ -24,25 +31,25 @@ fn visible_cpu(data: Bytes, at: u64, planes: Bytes, direction: u32) -> bool {
         hx,
         hy,
         hz,
-        scalar(planes, 96),
-        scalar(planes, 100),
-        scalar(planes, 104),
+        scalar(camera, 96),
+        scalar(camera, 100),
+        scalar(camera, 104),
     ) {
         return false
     }
     for i in 0u64 .. 6 {
         let off = 16 * i
-        if !intersects_plane(
+        if !visibility.intersects_plane(
             lx,
             ly,
             lz,
             hx,
             hy,
             hz,
-            scalar(planes, off),
-            scalar(planes, off + 4),
-            scalar(planes, off + 8),
-            scalar(planes, off + 12),
+            scalar(camera, off),
+            scalar(camera, off + 4),
+            scalar(camera, off + 8),
+            scalar(camera, off + 12),
         ) {
             return false
         }
@@ -50,20 +57,23 @@ fn visible_cpu(data: Bytes, at: u64, planes: Bytes, direction: u32) -> bool {
     true
 }
 
-fn compact_cpu(data: Bytes, planes: Bytes, mut dst: Bytes, mut draw: Bytes) {
+fn compact_cpu(data: Bytes, camera: Bytes, mut dst: Bytes, mut draw: Bytes) {
     let mut written = 0u32
-    for i in 0u64 .. list.len(data) / 48 {
-        let at = i * 48
-        let flags: u32 = list.word_le(data, at + 28)
-        let count = flags & 255
-        let direction = (flags >> 8) & 7
-        if count == 0 || !visible_cpu(data, at, planes, direction) {
+    for i in 0u64 .. (list.len(camera) - ORDER_BYTES) / 4 {
+        let entry: u32 = list.word_le(camera, ORDER_BYTES + i * 4)
+        let at: u64 = 4 * int.widen(entry & 0xffffff)
+        let origin: u64 = 128 + 24 * int.widen(entry >> 24)
+        let lower: u32 = list.word_le(data, at + 4)
+        let upper: u32 = list.word_le(data, at + 8)
+        let count = lower >> 24
+        let direction = upper >> 24
+        if count == 0 || !visible_cpu(camera, origin, lower, upper, direction) {
             continue
         }
         let start = (int.widen(written) : u64) * RECORD
-        list.set_word_le(mut dst, start, (list.word_le(data, at + 12) : u32))
+        list.set_word_le(mut dst, start, (list.word_le(data, at) : u32))
         list.set_word_le(mut dst, start + 4, count)
-        list.copy_from_slice(mut dst, start + 8, list.slice(data, at + 32, at + 44))
+        list.copy_from_slice(mut dst, start + 8, list.slice(camera, origin + 12, origin + 24))
         list.set_word_le(mut dst, start + 20, direction)
         list.set_word_le(mut dst, start + 24, 0u64)
         written += 1
@@ -87,11 +97,11 @@ fn resident_batches(
     clock: Clock,
     out: Stdout,
     pipeline: gpu.Pipeline,
-    planes: gpu.Buffer,
+    uniform_buf: gpu.Buffer,
     timestamps: bool,
 ) -> Result[(), gpu.GfxError] {
-    let equations = uniforms()
-    gpu.upload_u8(mut ctx, planes, 0, equations)?
+    let camera = uniforms()
+    gpu.upload_u8(mut ctx, uniform_buf, 0, camera)?
     let width = bindings.local_size_cs_voxel_cull()[0]
     report(
         out,
@@ -104,17 +114,22 @@ fn resident_batches(
         let mut serial: List[Bytes] = []
         for n in [1u64, 4u64, 8u64] {
             for i in list.len(jobs) .. n {
-                let take job = new_cull(mut ctx, N, stride, int.narrow(i))?
+                let take job = new_cull(mut ctx, camera, N, stride, int.narrow(i))?
                 list.push(mut records, filled_bytes(gpu.buffer_size(job.visible), 0xcd))
                 list.push(mut args, filled_bytes(24, 0xcd))
                 list.push(mut jobs, take job)
-                list.push(mut serial, batch_commands(pipeline, planes, jobs, i, i + 1, timestamps)?)
+                list.push(
+                    mut serial,
+                    batch_commands(pipeline, uniform_buf, jobs, i, i + 1, timestamps)?,
+                )
             }
-            let batch: List[Bytes] = [batch_commands(pipeline, planes, jobs, 0, n, timestamps)?]
+            let batch: List[
+                Bytes,
+            ] = [batch_commands(pipeline, uniform_buf, jobs, 0, n, timestamps)?]
             for sample in 0u64 .. WARM + SAMPLES {
                 let before = host.mono_ns(clock)
                 for i in 0u64 .. n {
-                    compact_cpu(jobs[i].source, equations, mut records[i], mut args[i])
+                    compact_cpu(jobs[i].source, camera, mut records[i], mut args[i])
                 }
                 let cpu = host.mono_ns(clock) - before
                 for i in 0u64 .. n {
@@ -139,15 +154,9 @@ fn resident_batches(
     Ok(())
 }
 
-fn benchmark(
-    f: Foreign[gpu.Gfx],
-    shaders: Dir,
-    clock: Clock,
-    out: Stdout,
-) -> Result[(), gpu.GfxError] {
+fn benchmark(f: Foreign[gpu.Gfx], clock: Clock, out: Stdout) -> Result[(), gpu.GfxError] {
     let start = host.mono_ns(clock)
-    let mut code: Bytes = []
-    result.unwrap(std.file.read(shaders, mut code, "cull.spv"))
+    let code = bindings.shader_cs_voxel_cull(false)
     let loaded = host.mono_ns(clock)
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
     let caps = gpu.compute_capabilities(ctx)?
@@ -163,11 +172,11 @@ fn benchmark(
     )?
     let compiled = host.mono_ns(clock)
     let capacity = (int.widen(N) : u64) * RECORD
-    let input = gpu.create_buffer(mut ctx, (int.widen(N) : u64) * 48, gpu.USAGE_STORAGE)?
-    let planes = gpu.create_buffer(mut ctx, 128, gpu.USAGE_STORAGE)?
+    let input = gpu.create_buffer(mut ctx, RESIDENT_BYTES, gpu.USAGE_STORAGE)?
+    let uniform_buf = gpu.create_buffer(mut ctx, CAMERA_BYTES, gpu.USAGE_STORAGE)?
     let usage = gpu.USAGE_STORAGE | gpu.USAGE_READBACK
     let visible = gpu.create_buffer(mut ctx, capacity + RECORD, usage)?
-    let draw = gpu.create_buffer(mut ctx, 20, usage | gpu.USAGE_INDIRECT)?
+    let draw = gpu.create_buffer(mut ctx, 24, usage | gpu.USAGE_INDIRECT)?
     let mut ranges = result.unwrap(gpu.frame_alloc.for_buffer(visible, 1))
     let setup = host.mono_ns(clock)
     let timestamps = caps.timestamp_valid_bits > 0
@@ -175,41 +184,42 @@ fn benchmark(
         out, "adapter=\(caps.adapter_name) type=\(caps.device_type) driver=\(caps.driver_version) width=\(local[0]) timestamp_bits=\(caps.timestamp_valid_bits)",
     )
     report(
-        out, "setup_ns read=\(loaded-start) context=\(opened-loaded) pipeline=\(compiled-opened) buffers=\(setup-compiled) total=\(setup-start)",
+        out, "setup_ns decode=\(loaded-start) context=\(opened-loaded) pipeline=\(compiled-opened) buffers=\(setup-compiled) total=\(setup-start)",
     )
     report(
         out,
         "raw width stride records sample cpu_ns upload_ns encode_ns submit_ns wait_ns download_ns full_ns cull_ns resident_ns resident_cull_ns",
     )
-    let equations = uniforms()
-    let mut args = filled_bytes(20, 0)
+    let camera = uniforms()
+    let mut args = filled_bytes(24, 0)
     let mut records = filled_bytes(capacity + RECORD, 0xcd)
     for stride in [1u32, 4u32, 0u32] {
-        let source = blocks(N, stride, 0)
+        let source = blocks(camera, N, stride, 0)
         let mut cpu_records = filled_bytes(capacity + RECORD, 0xcd)
-        let mut cpu_args = filled_bytes(20, 0xcd)
+        let mut cpu_args = filled_bytes(24, 0xcd)
         let mut timings: List[Inline[u64, 10]] = []
         let mut survivors = 0u32
         let (
             resident,
             _,
-        ) = cull_commands(pipeline, input, planes, visible, draw, N, capacity, timestamps)?
+        ) = cull_commands(pipeline, input, uniform_buf, visible, draw, N, capacity, timestamps)?
         gpu.upload_u8(mut ctx, visible, 0, filled_bytes(capacity + RECORD, 0xcd))?
+        gpu.upload_u8(mut ctx, draw, 0, filled_bytes(24, 0xcd))?
         for sample in 0u64 .. WARM + SAMPLES {
             let cpu_start = host.mono_ns(clock)
-            compact_cpu(source, equations, mut cpu_records, mut cpu_args)
+            compact_cpu(source, camera, mut cpu_records, mut cpu_args)
             let cpu_ns = host.mono_ns(clock) - cpu_start
             let expected = verify(cpu_records, cpu_args, N, stride, 0)
             survivors = expected / 64
             let before = host.mono_ns(clock)
-            gpu.upload_u8(mut ctx, input, 0, source)?
-            gpu.upload_u8(mut ctx, planes, 0, equations)?
+            upload_blocks(mut ctx, input, source, N)?
+            gpu.upload_u8(mut ctx, uniform_buf, 0, camera)?
             let uploaded = host.mono_ns(clock)
             let h = result.unwrap(gpu.frame_alloc.alloc(mut ranges, capacity, 4))
             let (
                 commands,
                 _,
-            ) = cull_commands(pipeline, input, planes, visible, draw, N, capacity, timestamps)?
+            ) = cull_commands(pipeline, input, uniform_buf, visible, draw, N, capacity, timestamps)?
             let encoded = host.mono_ns(clock)
             let ticket = gpu.frame_alloc.submit(mut ranges, mut ctx, [h], commands)?
             let submitted = host.mono_ns(clock)
@@ -248,7 +258,7 @@ fn benchmark(
             }
         }
         gpu.upload_u8(mut ctx, visible, 0, filled_bytes(capacity + RECORD, 0xcd))?
-        gpu.upload_u8(mut ctx, draw, 0, filled_bytes(20, 0xcd))?
+        gpu.upload_u8(mut ctx, draw, 0, filled_bytes(24, 0xcd))?
         let idle = gpu.idle_wait_count(ctx)?
         for sample in 0u64 .. WARM + SAMPLES {
             let before = host.mono_ns(clock)
@@ -293,14 +303,15 @@ fn benchmark(
         }
         report(out, summary)
     }
-    resident_batches(mut ctx, clock, out, pipeline, planes, timestamps)?
+    resident_batches(mut ctx, clock, out, pipeline, uniform_buf, timestamps)?
+    report_module(out, code)
     gpu.destroy_pipeline(mut ctx, take pipeline)?
     gpu.destroy(take ctx)
     Ok(())
 }
 
-pub fn main(f: Foreign[gpu.Gfx], shaders: Dir, clock: Clock, out: Stdout) -> Result[(), Exit] {
-    match benchmark(f, shaders, clock, out) {
+pub fn main(f: Foreign[gpu.Gfx], clock: Clock, out: Stdout) -> Result[(), Exit] {
+    match benchmark(f, clock, out) {
         Ok(()) => Ok(()),
         Error(e) => {
             report(out, "benchmark failed \(e.code) \(e.message)")
