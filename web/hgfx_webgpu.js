@@ -151,6 +151,111 @@ function patchWgsl(code, useImmediates, f32Filterable) {
   return out;
 }
 
+// Pop before the first await so concurrent calls on the device cannot cross scopes.
+async function validateDirect(device, record) {
+  device.pushErrorScope('validation');
+  let operation;
+  try { operation = record(); }
+  catch (error) { operation = Promise.reject(error); }
+  const [work, scope] = await Promise.allSettled([operation, device.popErrorScope()]);
+  if (scope.status === 'rejected') throw scope.reason;
+  if (scope.value) throw scope.value;
+  if (work.status === 'rejected') throw work.reason;
+  return work.value;
+}
+
+/** Native WGSL with explicit group 0 entries. See docs/webgpu.md for the push ABI. */
+export async function createDirectPipeline(device, descriptor) {
+  const { profile, pushBytes = 0, bindings = [], compute, vertex, fragment, ...state } =
+    structuredClone(descriptor);
+  if (profile !== 'storage' && profile !== 'immediate') throw new TypeError('expected storage or immediate profile');
+  const immediate = profile === 'immediate';
+  if (!Number.isInteger(pushBytes) || pushBytes < 0 || pushBytes % 4 || pushBytes > MAX_PUSH_BYTES ||
+      (immediate && pushBytes > (device.limits.maxImmediateSize ?? 0))) {
+    throw new RangeError('unsupported direct push size');
+  }
+  if (compute ? vertex || fragment : !vertex || !fragment) {
+    throw new TypeError('expected compute or a vertex and fragment pair');
+  }
+  const stages = compute ? { compute } : { vertex, fragment };
+  const names = Object.keys(stages);
+  const initial = {};
+  for (const name of names) {
+    initial[name] = stages[name].code;
+    delete stages[name].code;
+  }
+  const layout = await validateDirect(device, () => {
+    const bindGroupLayouts = [device.createBindGroupLayout({ entries: bindings })];
+    if (!immediate && pushBytes) {
+      const visibility = compute ? GPUShaderStage.COMPUTE : GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
+      bindGroupLayouts.push(device.createBindGroupLayout({ entries: [{
+        binding: 0, visibility, buffer: { type: 'read-only-storage', minBindingSize: pushBytes },
+      }] }));
+    }
+    return device.createPipelineLayout(immediate ? { bindGroupLayouts, immediateSize: pushBytes } : { bindGroupLayouts });
+  });
+  function compile(sources) {
+    if (!sources || Object.keys(sources).length !== names.length) throw new TypeError('expected WGSL for each stage');
+    return validateDirect(device, () => {
+      const next = { ...state, layout };
+      for (const name of names) {
+        const stage = stages[name];
+        const source = sources[name];
+        if (typeof source !== 'string' || !stage.entryPoint) throw new TypeError(`missing ${name} source or entry point`);
+        const module = device.createShaderModule({ label: stage.entryPoint, code: source });
+        next[name] = { ...stage, module };
+      }
+      return compute ? device.createComputePipelineAsync(next) : device.createRenderPipelineAsync(next);
+    });
+  }
+  let current = await compile(initial);
+  let reloading = false;
+  return {
+    async reload(sources) {
+      if (reloading) throw new Error('direct pipeline reload in progress');
+      reloading = true;
+      try { current = await compile(sources); }
+      finally { reloading = false; }
+    },
+    async submit({ entries = [], push = new Uint8Array() }, encode) {
+      if (!ArrayBuffer.isView(push) || push.byteLength !== pushBytes) throw new RangeError('wrong direct push size');
+      const pipeline = current;
+      let storage;
+      try {
+        await validateDirect(device, () => {
+          const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
+          const bytes = new Uint8Array(push.buffer, push.byteOffset, push.byteLength);
+          let params;
+          if (!immediate && pushBytes) {
+            storage = device.createBuffer({ size: pushBytes, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true });
+            new Uint8Array(storage.getMappedRange()).set(bytes);
+            storage.unmap();
+            params = device.createBindGroup({ layout: pipeline.getBindGroupLayout(1),
+              entries: [{ binding: 0, resource: { buffer: storage } }] });
+          }
+          const encoder = device.createCommandEncoder();
+          let bound = false;
+          const result = encode(encoder, pass => {
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, group);
+            if (params) pass.setBindGroup(1, params);
+            if (immediate && pushBytes) pass.setImmediates(0, bytes);
+            bound = true;
+          });
+          if (result?.then) return Promise.resolve(result).then(() => {
+            throw new TypeError('direct command encoding must be synchronous');
+          });
+          if (!bound) throw new TypeError('direct command encoder did not bind a pass');
+          device.queue.submit([encoder.finish()]);
+          return device.queue.onSubmittedWorkDone();
+        });
+      } finally {
+        storage?.destroy();
+      }
+    },
+  };
+}
+
 let decoderModule = null;
 async function loadDecoder(source) {
   if (source instanceof WebAssembly.Module) return source;

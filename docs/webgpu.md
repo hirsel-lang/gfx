@@ -5,6 +5,80 @@ stream as the Vulkan and Metal backends under WebGPU. Shaders keep their
 native source. A build-time specialization maps the bindless heap onto
 fixed WebGPU bindings.
 
+## Native Hirsel entries
+
+`createDirectPipeline` in `web/hgfx_webgpu.js` takes an existing `GPUDevice`
+and WGSL from `shader.wgsl(program, immediates)`. It sends each source to
+WebGPU unchanged. The caller picks the profile before generating the source.
+
+| Profile | Compiler output | Push ABI |
+| --- | --- | --- |
+| `storage` | `hirsel-gpu wgsl` | Group 1 binding 0, read-only storage |
+| `immediate` | `hirsel-gpu wgsl-immediate` | `setImmediates` at byte offset 0 |
+
+Use the immediate profile when the browser supports the
+`immediate_address_space` WGSL feature and the device's `maxImmediateSize`
+covers the push block. Both profiles accept up to 128 bytes in whole words.
+Supply a typed array or DataView covering exactly `pushBytes` bytes.
+
+Group 0 uses each resource's push word index as its binding number. Supply
+WebGPU layout entries in `bindings` and matching bind group entries in
+`submit`. Use `read-only-storage` for read buffers and `storage` for writable
+or atomic buffers. A sampled float texture needs a filterable view and a
+filtering sampler. A fetch-only binding accepts `unfilterable-float`.
+The device validates actual resources against the pipeline's layouts.
+
+For example, a compute entry with a source buffer, destination buffer and
+count in that order can dispatch as follows. The resource slots remain in
+the push block and the actual buffers come from group 0.
+
+```js
+import { createDirectPipeline } from './web/hgfx_webgpu.js';
+
+const visibility = GPUShaderStage.COMPUTE;
+const kernel = await createDirectPipeline(device, {
+  profile: 'storage', pushBytes: 12,
+  bindings: [
+    { binding: 0, visibility, buffer: { type: 'read-only-storage' } },
+    { binding: 1, visibility, buffer: { type: 'storage' } },
+  ],
+  compute: { entryPoint: 'copy_words', code: wgsl },
+});
+const entries = [
+  { binding: 0, resource: { buffer: source } },
+  { binding: 1, resource: { buffer: destination } },
+];
+await kernel.submit({ entries, push: new Uint32Array([0, 0, count]) }, (encoder, bind) => {
+  const pass = encoder.beginComputePass();
+  bind(pass);
+  pass.dispatchWorkgroups(Math.ceil(count / localSizeX));
+  pass.end();
+});
+```
+
+For rendering, supply `vertex` and `fragment` stages with `code` and
+`entryPoint`, plus the usual WebGPU state such as `fragment.targets`.
+Call `bind(pass)` inside a synchronous recording callback. Gfx finishes
+the encoder and submits the work. The returned promise settles after
+queue completion and releases its own push buffer. Callers retain ownership
+of their buffers, textures and device. Binding validation failures reject
+with `GPUValidationError`.
+
+`await kernel.reload({ compute: newSource })` replaces only WGSL. A render
+reload takes both `vertex` and `fragment` source strings. Entry names,
+layouts, profile and pipeline state stay fixed. Keep the workgroup and
+push conventions compatible with the host. A failed reload leaves the last
+valid pipeline active. In-flight submissions retain their original pipeline.
+
+Run `node --test tests/web/test_direct.mjs` for completion and refusal cases.
+The browser probe in `tests/web/direct.js` exports
+`directProbe(device, profile, sources, width, pushWords)`. Supply WGSL
+strings keyed by `vs_post`, `fs_post` and `cs_voxel_cull`, the cull
+workgroup width and the cull push length in words. The default 64 and 8
+match the `wgsl_contract` shader law. Its stdout rows contain the profile,
+entry name and base64-encoded gzip source. The probe checks readback pixels,
+unordered records, draw arguments, incompatible bindings and pipeline reloads.
+
 ## Shaders
 
 `shaders/build_wgsl.py` compiles Slang entry points to WGSL with
@@ -27,8 +101,8 @@ reads, and the SHA-256 of the WGSL. The heap bindings come from Slang
 reflection. The build refuses a heap binding placed anywhere other than
 its slot in the contract below.
 
-Every module starts with `diagnostic(off, derivative_uniformity);`.
-Native shaders call `ddx`, `ddy`, `fwidth` and implicit-LOD `Sample`
+Every Slang heap module starts with `diagnostic(off, derivative_uniformity);`.
+These shaders call `ddx`, `ddy`, `fwidth` and implicit-LOD `Sample`
 under per-pixel branches. Vulkan and Metal define these results per quad,
 and this directive keeps the same semantics. `build_wgsl.py` adds it only
 when absent so compilers that emit it natively are never duplicated.
@@ -45,7 +119,7 @@ read-only storage buffer at `@group(1) @binding(0)` covering the full
 
 ## Bindings
 
-Group 0 holds the whole heap:
+For the Slang shaders, group 0 holds the whole heap.
 
 | Binding | Resource | Stages |
 | --- | --- | --- |
