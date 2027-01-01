@@ -9,3 +9,85 @@ fn command_buffer_lifecycle() {
     }
     assert(e.code == ERR_DEVICE_LOST)
 }
+
+@test
+fn pipeline_workgroups() -> Result[(), GfxError] {
+    assert(valid_workgroup([8, 1, 1]) && valid_workgroup([8, 4, 8]))
+    assert(!valid_workgroup([1, 0, 1]) && !valid_workgroup([1, 1, 65]))
+    assert(!valid_workgroup([8, 4, 9]) && !valid_workgroup([0xffffffff, 2, 1]))
+    let mut t = tables()
+    t.heap = 10
+    list.push(
+        mut t.buffers,
+        Storage(token: unique.new(), obj: 11, size: 32, options: 0, usage: USAGE_INDIRECT),
+    )
+    let _ = install(mut t, 1, StateObject(obj: 12, depth: 0, cull: 0, local_size: Some([8, 1, 1])))
+    let _ = install(mut t, 2, StateObject(obj: 13, depth: 0, cull: 0, local_size: Some([2, 3, 4])))
+    let mut packets: Bytes = []
+    for slot in [1u32, 2u32, 1u32] {
+        let sequence: Inline[
+            u32,
+            10,
+        ] = [0x00080004, slot, 0x00100006, 3, 5, 7, 0x00100007, 1, 16, 0]
+        for word in sequence {
+            list.put_word_le(mut packets, word)
+        }
+    }
+    let mut calls: List[u64] = []
+    lower(
+        t,
+        0,
+        packets,
+        scoped fn(step: Step) -> Result[(), GfxError] {
+            if let Issue(name, args, data) = step {
+                if name == "dispatchThreadgroups:threadsPerThreadgroup:"
+                    || name
+                        == "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:" {
+                    let mut words: List[u64] = []
+                    let _ = project_into(19, name, Nothing, args, data, 0, mut words)?
+                    list.append(mut calls, words)
+                }
+            }
+            Ok(())
+        },
+    )?
+    assert(
+        calls
+            == [
+                3u64,
+                5,
+                7,
+                8,
+                1,
+                1,
+                11,
+                16,
+                8,
+                1,
+                1,
+                3,
+                5,
+                7,
+                2,
+                3,
+                4,
+                11,
+                16,
+                2,
+                3,
+                4,
+                3,
+                5,
+                7,
+                8,
+                1,
+                1,
+                11,
+                16,
+                8,
+                1,
+                1,
+            ],
+    )
+    Ok(())
+}

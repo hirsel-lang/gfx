@@ -1132,7 +1132,11 @@ pub fn observe_probe(
             word(mut p, 0, 1)
             wide(mut p, 8, 102)
         },
-        "vkGetPhysicalDeviceProperties" => word(mut p, 0, 0x00403000),
+        "vkGetPhysicalDeviceProperties" => {
+            word(mut p, 0, 0x00403000)
+            words(mut p, 324, [134217728, 128])
+            words(mut p, 512, [32768, 65535, 65535, 65535, 512, 512, 256, 64])
+        },
         "vkGetPhysicalDeviceQueueFamilyProperties" => {
             word(mut p, 0, 1)
             if mask == 6 {
@@ -1141,6 +1145,7 @@ pub fn observe_probe(
         },
         "vkGetPhysicalDeviceMemoryProperties" => words(mut p, 0, [1, 15]),
         "vkGetDeviceQueue" => wide(mut p, 0, 103),
+        "vkCreateComputePipelines" => wide(mut p, args[5], 106),
         "vkGetBufferMemoryRequirements" | "vkGetImageMemoryRequirements" => {
             wide(mut p, 0, 4096)
             word(mut p, 16, 1)

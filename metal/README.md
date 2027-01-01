@@ -215,7 +215,8 @@ blit, late camera upload, submission and delayed counter resolution through
 the checked dispatch path. This law does not exercise a physical GPU.
 
 On Apple Silicon, stage the root graphics package and `tests/metal` as sibling
-workspace members named `gfx` and `metal`. Point `shaders` at the directory
+workspace members named `gfx` and `metal`. Copy `metal/fixture.hdata` to
+`metal/hirsel.hdata` in that workspace. Point `shaders` at the directory
 containing `hgfx_shaders.metallib` built from `shaders/out/*.metal`.
 
 ```sh

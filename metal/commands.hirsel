@@ -28,6 +28,7 @@ scoped type Encoder {
     stored: u32,
     dynamic: bool,
     bound: bool,
+    local_size: Inline[u32, 3],
     index: u32,
     offset: u64,
     kind: u64
@@ -247,10 +248,13 @@ fn pipeline(mut e: Encoder, t: Tables, id: u32, compute: bool) -> Result[(), Gfx
         return Error(invalid())
     }
     let p = t.pipelines[id]
-    if p.obj == 0 || p.compute != compute {
+    if p.obj == 0 {
         return Error(invalid())
     }
     if compute {
+        let Some(local_size) = p.local_size else {
+            return Error(invalid())
+        }
         if e.mode == Rendering {
             return Error(invalid())
         }
@@ -261,8 +265,9 @@ fn pipeline(mut e: Encoder, t: Tables, id: u32, compute: bool) -> Result[(), Gfx
         }
         issue(e, "setComputePipelineState:", inline.as_list([Word(p.obj)]))?
         issue(e, "setBuffer:offset:atIndex:", inline.as_list([Word(t.heap), Word(0), Word(1)]))?
+        e.local_size = local_size
     } else {
-        if e.mode != Rendering {
+        if e.mode != Rendering || p.local_size != None {
             return Error(invalid())
         }
         issue(e, "setRenderPipelineState:", inline.as_list([Word(p.obj)]))?
@@ -584,6 +589,7 @@ fn lower(
         stored: TEX_ID_NONE,
         dynamic: false,
         bound: false,
+        local_size: [0; 3],
         index: 0,
         offset: 0,
         kind: 0,
@@ -625,9 +631,11 @@ fn lower(
                 constants(e, list.slice(inline.as_list(e.push), 0, e.pushed))?
             },
             6 | 7 => {
-                if e.mode != Computing {
+                if e.mode != Computing || !e.bound {
                     return Error(invalid())
                 }
+                let size = e.local_size
+                let threads = Triple(int.widen(size[0]), int.widen(size[1]), int.widen(size[2]))
                 if op == 6 {
                     issue(
                         e,
@@ -635,7 +643,7 @@ fn lower(
                         inline
                             .as_list([
                             Triple(int.widen(a), int.widen(u(b, i + 8)), int.widen(u(b, i + 12))),
-                            Triple(64, 1, 1),
+                            threads,
                         ]),
                     )?
                 } else {
@@ -644,7 +652,7 @@ fn lower(
                     issue(
                         e,
                         "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:",
-                        inline.as_list([Word(src), Word(off), Triple(64, 1, 1)]),
+                        inline.as_list([Word(src), Word(off), threads]),
                     )?
                 }
             },

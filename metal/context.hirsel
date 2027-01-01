@@ -21,7 +21,7 @@ type StateObject {
     obj: u64,
     depth: u64,
     cull: u64,
-    compute: bool
+    local_size: Option[Inline[u32, 3]]
 }
 
 type Tables {
@@ -48,7 +48,7 @@ fn tables() -> Tables {
                 ),
             ),
         ],
-        pipelines: [StateObject(obj: 0, depth: 0, cull: 0, compute: false)],
+        pipelines: [StateObject(obj: 0, depth: 0, cull: 0, local_size: None)],
         heap: 0,
     )
 }

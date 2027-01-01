@@ -74,8 +74,8 @@ fn math_kernel() -> P {
 }
 
 fn quad_kernel() -> P {
-    let mut p = shader.program("quad_io", Compute(x: 64, y: 1, z: 1), 2)
-    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let mut p = shader.program("quad_io", Compute(x: 8, y: 1, z: 1), 2)
+    let lane = shader.lane(shader.input(GridId, shader.U3, mut p), 0, mut p)
     let src = shader.push(0, mut p)
     let dst = shader.push(1, mut p)
     let v = shader.load4(src, lane, mut p)
@@ -96,10 +96,10 @@ fn report(out: Stdout, text: String) {
     }
 }
 
-fn module(out: Stdout, p: P) -> shader.Compiled {
-    let c = result.unwrap(shader.compile(p))
-    let mut row = "spirv \(c.entry) "
-    string.push_base64(mut row, shader.bytes_le(c))
+fn module(out: Stdout, p: P) -> shader.Artifact {
+    let c = result.unwrap(shader.artifact(p))
+    let mut row = "spirv \(shader.layout(c).entry) "
+    string.push_base64(mut row, shader.spirv_bytes(c))
     report(out, row)
     take c
 }
@@ -135,7 +135,7 @@ const GROUPS: u32 = 4096
 
 fn refuses(mut ctx: gpu.Context, out: Stdout, p: P, name: String) {
     let kernel = module(out, p)
-    let Error(e) = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(kernel)) else {
+    let Error(e) = gpu.create_checked_compute_pipeline(mut ctx, kernel) else {
         fail("pipeline exceeded \(name)")
     }
     assert(e.message == "gfx: compute exceeds \(name)")
@@ -171,16 +171,16 @@ fn run(
     let tile = module(out, tile_kernel())
     let math = module(out, math_kernel())
     let quad = module(out, quad_kernel())
-    let source = "\(tile.metal)\n\(math.metal)\n\(quad.metal)"
+    let source = "\(shader.msl(tile))\n\(shader.msl(math))\n\(shader.msl(quad))"
     let mut row = "metal "
     string.push_base64(mut row, string.as_bytes(source))
     report(out, row)
     if caps.backend_id == gpu.BACKEND_METAL {
         gpu.load_shader_library(mut ctx, string.as_bytes(source))?
     }
-    let rotate = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(tile))?
-    let numbers = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(math))?
-    let quad_pipe = gpu.create_checked_compute_pipeline(mut ctx, shader.bytes_le(quad))?
+    let rotate = gpu.create_checked_compute_pipeline(mut ctx, tile)?
+    let numbers = gpu.create_checked_compute_pipeline(mut ctx, math)?
+    let quad_pipe = gpu.create_checked_compute_pipeline(mut ctx, quad)?
     let quad_in = gpu.create_buffer(mut ctx, 1024, gpu.USAGE_STORAGE | gpu.USAGE_HOST_RING)?
     let quad_out = gpu.create_buffer(mut ctx, 1024, gpu.USAGE_STORAGE | gpu.USAGE_READBACK)?
     let mut quad_seed: List[u32] = []
@@ -192,7 +192,11 @@ fn run(
     list.put_word_le(mut quad_push, gpu.storage_words(ctx, quad_in, 0, 256)?)
     list.put_word_le(mut quad_push, gpu.storage_words(ctx, quad_out, 0, 256)?)
     let mut qbatch = gpu.gfx_core_cmd.new_encoder(256)
-    gpu.dispatch_checked(mut qbatch, quad_pipe, 1, 1, 1, quad_push)?
+    let Error(wrong_push) = gpu.dispatch_checked(mut qbatch, quad_pipe, 8, 1, 1, b"") else {
+        fail("missing binding accepted")
+    }
+    assert(wrong_push.code == gpu.ERR_INVALID_ARG && gpu.gfx_core_cmd.byte_len(qbatch) == 0)
+    gpu.dispatch_checked(mut qbatch, quad_pipe, 8, 1, 1, quad_push)?
     let qticket = gpu.compute_submit(mut ctx, gpu.gfx_core_cmd.finish(take qbatch))?
     if let TimedOut = gpu.compute_wait(
         mut ctx,

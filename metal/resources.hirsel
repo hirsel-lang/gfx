@@ -445,13 +445,30 @@ fn install(mut t: Tables, slot: u32, p: StateObject) -> Pipeline {
     Pipeline(slot: slot, obj: p.obj)
 }
 
+/// Conservative backend limits while the Apple service lacks per-device and per-PSO queries.
+pub const MAX_WORKGROUP_INVOCATIONS: u32 = 256
+
+pub const MAX_WORKGROUP_SIZE: Inline[u32, 3] = [256, 256, 64]
+
+fn valid_workgroup(size: Inline[u32, 3]) -> bool {
+    let mut remaining = MAX_WORKGROUP_INVOCATIONS
+    for axis in 0u64 .. 3 {
+        if size[axis] == 0 || size[axis] > MAX_WORKGROUP_SIZE[axis] {
+            return false
+        }
+        remaining /= size[axis]
+    }
+    remaining > 0
+}
+
 pub fn create_compute_pipeline(
     mut ctx: Context,
     shader_or_entry: Bytes,
     spec_u32: List[u32],
     push_const_bytes: u32,
+    local_size: Inline[u32, 3],
 ) -> Result[Pipeline, GfxError] {
-    if push_const_bytes > 128 {
+    if push_const_bytes > 128 || !valid_workgroup(local_size) {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
     let slot = pipeline_slot(
@@ -469,7 +486,8 @@ pub fn create_compute_pipeline(
         "newComputePipelineStateWithFunction:error:",
         [Word(f), Word(0)],
     )?
-    Ok(install(mut ctx.d.resources, slot, StateObject(obj: pso, depth: 0, cull: 0, compute: true)))
+    let state = StateObject(obj: pso, depth: 0, cull: 0, local_size: Some(local_size))
+    Ok(install(mut ctx.d.resources, slot, state))
 }
 
 fn attachment(os: Gfx, desc: u64) -> Result[u64, GfxError] {
@@ -534,7 +552,7 @@ fn render_pipeline(
     } else {
         bit((p.flags & PSO_CULL_FRONT) != 0)
     }
-    Ok(StateObject(obj: pso, depth: ds, cull: cull, compute: false))
+    Ok(StateObject(obj: pso, depth: ds, cull: cull, local_size: None))
 }
 
 pub fn create_graphics_pipeline(

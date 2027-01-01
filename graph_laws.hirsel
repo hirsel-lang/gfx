@@ -307,3 +307,160 @@ fn ping_pong_chain_needs_two_images() -> Result[(), graph.GraphError] {
     assert(e == TooLarge)
     Ok(())
 }
+
+@test
+fn overlapping_views_preserve_exact_live_bytes() -> Result[(), gfx.GfxError] {
+    let mut ctx = gfx.probe_context()?
+    let mut other = gfx.probe_context()?
+    let storage = gfx.create_compute_storage(mut ctx, 4)?
+    let foreign = gfx.create_compute_storage(mut other, 4)?
+    let mut heap = result.unwrap(frame_alloc.for_buffer(storage, 2))
+    let a = result.unwrap(frame_alloc.alloc(mut heap, 8, 4))
+    let b = result.unwrap(frame_alloc.alloc(mut heap, 8, 4))
+    let mut g = graph.new()
+    let left = result.unwrap(graph.allocation(mut g, heap, a))
+    let right = result.unwrap(graph.allocation(mut g, heap, b))
+    assert(graph.buffer(mut g, foreign, 0, 4) == Error(WrongDevice))
+    assert(graph.buffer(mut g, storage, 1, 0xffffffffffffffff) == Error(InvalidRange))
+    assert(graph.buffer(mut g, storage, 16, 1) == Error(InvalidRange))
+    assert(graph.pass(mut g, [], [left], false) == Ok(0))
+    assert(graph.pass(mut g, [], [right], false) == Ok(1))
+    let middle = result.unwrap(graph.buffer(mut g, storage, 4, 8))
+    assert(graph.pass(mut g, [], [middle], false) == Ok(2))
+    let plan = result.unwrap(graph.plan(g))
+    assert(graph.batch_count(plan) == 2)
+    assert(graph.batch(plan, 0) == [0u64, 1u64] && graph.batch(plan, 1) == [2u64])
+    let full = result.unwrap(graph.buffer(mut g, storage, 0, 16))
+    assert(graph.pass(mut g, [], [full], false) == Ok(3))
+    let replaced = result.unwrap(graph.plan(g))
+    assert(graph.passes(replaced) == [3u64])
+    assert(frame_alloc.retire(mut heap, a, 0) == Ok(()))
+    assert(graph.allocation(mut g, heap, a) == Error(InvalidRange))
+    for start in 0u64 .. 4 {
+        for end in start + 1 .. 5 {
+            for read in 0u64 .. 4 {
+                for stop in read + 1 .. 5 {
+                    let mut pair = graph.new()
+                    let write = result.unwrap(graph.buffer(mut pair, storage, start, end - start))
+                    assert(graph.pass(mut pair, [], [write], true) == Ok(0))
+                    let input = result.unwrap(graph.buffer(mut pair, storage, read, stop - read))
+                    assert(graph.pass(mut pair, [input], [], true) == Ok(1))
+                    let p = result.unwrap(graph.plan(pair))
+                    let mut shared = false
+                    for byte in start .. end {
+                        shared = shared || (read <= byte && byte < stop)
+                    }
+                    assert((graph.batch_count(p) == 2) == shared)
+                }
+            }
+        }
+    }
+    gfx.destroy(take ctx)
+    gfx.destroy(take other)
+    Ok(())
+}
+
+fn cull_program() -> shader.Program {
+    let mut p = shader.program("cull", Compute(x: 32, y: 1, z: 1), 4)
+    let input = shader.push(0, mut p)
+    let output = shader.push(1, mut p)
+    let indirect = shader.push(2, mut p)
+    let count = shader.push(3, mut p)
+    let zero = shader.uint(0, mut p)
+    let value = shader.load(input, zero, mut p)
+    let keep = shader.binary(Gt, value, zero, mut p)
+    let scale = shader.uint(64, mut p)
+    let indices = shader.uint(6, mut p)
+    result.unwrap(shader.compact(output, indirect, count, keep, scale, indices, [value], mut p))
+    take p
+}
+
+@test
+fn cull_metadata_orders_clear_dispatch_and_indirect_draw() -> Result[(), gfx.GfxError] {
+    let mut ctx = gfx.probe_context()?
+    let blocks = gfx.create_compute_storage(mut ctx, 1)?
+    let visible = gfx.create_compute_storage(mut ctx, 65)?
+    let args = gfx.create_buffer(
+        mut ctx,
+        20,
+        gfx.USAGE_STORAGE | gfx.USAGE_INDIRECT | gfx.USAGE_DEVICE_ONLY | vulkan.UNMAPPED,
+    )?
+    let program = cull_program()
+    let artifact = result.unwrap(shader.artifact(program))
+    let pipeline = gfx.create_checked_compute_pipeline(mut ctx, artifact)?
+    let mut g = graph.new()
+    let input = result.unwrap(graph.buffer(mut g, blocks, 0, 4))
+    let output = result.unwrap(graph.buffer(mut g, visible, 0, 260))
+    let indirect = result.unwrap(graph.buffer(mut g, args, 0, 20))
+    let mut push: Bytes = []
+    let indirect_id = gfx.buffer_id(args)
+    list.put_word_le(mut push, gfx.buffer_id(blocks))
+    list.put_word_le(mut push, gfx.buffer_id(visible))
+    list.put_word_le(mut push, indirect_id)
+    list.put_word_le(mut push, 65u32)
+    let swapped: List[(u32, graph.Resource)] = [(0u32, output), (1u32, input), (2u32, indirect)]
+    assert(graph.shader_pass(mut g, artifact, push, swapped, false) == Error(WrongBinding(0)))
+    let mut bad = clone(push)
+    list.set_word_le(mut bad, 4, indirect_id)
+    let aliases: List[(u32, graph.Resource)] = [(0u32, input), (1u32, indirect), (2u32, indirect)]
+    let Error(AliasedBindings(..)) = graph.shader_pass(mut g, artifact, bad, aliases, false) else {
+        fail("overlapping visible records and indirect command")
+    }
+    let clear = result.unwrap(graph.buffer(mut g, args, 0, 20))
+    assert(graph.pass(mut g, [], [clear], false) == Ok(0))
+    let bindings: List[(u32, graph.Resource)] = [(0u32, input), (1u32, output), (2u32, indirect)]
+    assert(graph.shader_pass(mut g, artifact, push, bindings, false) == Ok(1))
+    let draw_args = result.unwrap(graph.buffer(mut g, args, 0, 20))
+    let draw_records = result.unwrap(graph.buffer(mut g, visible, 0, 260))
+    assert(graph.pass(mut g, [draw_args, draw_records], [], true) == Ok(2))
+    let plan = result.unwrap(graph.plan(g))
+    let launch = option
+        .unwrap(shader.compact_dispatch(
+        program,
+        shader.CompactBinding(
+            count: 65,
+            capacity: gfx.buffer_size(visible),
+            output: gfx.buffer_id(visible),
+            indirect: indirect_id,
+            indirect_bytes: gfx.buffer_size(args),
+            cleared: true,
+        ),
+    ))
+    let mut enc = gfx_core_cmd.new_encoder(256)
+    graph.encode(
+        plan,
+        mut enc,
+        scoped fn(mut e: gfx_core_cmd.Encoder, id: u64) -> Result[(), gfx.GfxError] {
+            if id == 0 {
+                gfx_core_cmd.fill_zero(mut e, indirect_id, 0, 20)
+            } else if id == 1 {
+                gfx.dispatch_checked(mut e, pipeline, launch.groups, 1, 1, push)?
+            } else {
+                gfx_core_cmd.draw_indexed_indirect(mut e, indirect_id, 0, 1, 20)
+            }
+            Ok(())
+        },
+    )?
+    let packets = result.unwrap(gfx_core_cmd.decode_all(gfx_core_cmd.finish(take enc)))
+    assert(list.len(packets) == 7)
+    let FillZero(dst_buf: dst, dst_off: 0, size: 20) = packets[0] else {
+        fail("missing clear")
+    }
+    assert(dst == indirect_id)
+    for i in [1u64, 5u64] {
+        let Barrier(flags: flags, ..) = packets[i] else {
+            fail("missing memory barrier")
+        }
+        assert(flags == gfx_core_cmd.BARRIER_ALL)
+    }
+    let Dispatch(gx: 3, gy: 1, gz: 1) = packets[4] else {
+        fail("wrong compute group count")
+    }
+    let DrawIndexedIndirect(buf_id: id, offset: 0, draw_count: 1, stride: 20) = packets[6] else {
+        fail("missing indirect draw")
+    }
+    assert(id == indirect_id)
+    gfx.destroy_pipeline(mut ctx, take pipeline)?
+    gfx.destroy(take ctx)
+    Ok(())
+}

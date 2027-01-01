@@ -1,12 +1,10 @@
 //! Aligned ranges of GPU memory that are reused only after the GPU has finished with them.
 //!
-//! `alloc` returns an aligned offset that fits. `retire` names the last frame whose GPU work uses a
-//! range, and `reclaim_through` returns every range whose last frame has completed and merges it with
-//! free neighbours at once. The allocator only counts offsets: the caller owns the memory and reports
-//! which frames are complete. After `gfx.frame_begin` returns `Ready(timing)`, that is
-//! `int.saturating_sub(timing.frame_id, gfx.FRAME_SLOTS)`.
+//! Use `for_buffer` with `submit` and `reclaim_submission` for a device buffer. Each successful
+//! submission holds its own allocations through the corresponding wait, in any completion order.
+//! For an ordered timeline such as render-graph batches, use `new`, `retire` and `reclaim_through`.
 //!
-//! No call after construction allocates memory. Allocation cost follows the selected
+//! Range bookkeeping needs no allocations after construction. Allocation cost follows the selected
 //! `std.range_alloc` implementation, and reclaiming each retired range updates one free range.
 //!
 //! When every size is a power of two used as its own alignment, a capacity of
@@ -15,11 +13,12 @@
 
 pub opaque type FrameAlloc {
     owner: Unique,
+    backing: Option[(Unique, u32)],
     ranges: std.range_alloc.RangeAlloc,
     slots: List[Slot],
     // Head of the free slots, linked through `Free`. The number of slots ends the list.
     spare: u64,
-    // Min-heap of (last frame, slot) of the retired ranges.
+    // (Last frame, slot), a min-heap only for ordered timelines.
     pending: List[(u64, u64)],
     completed: u64,
 }
@@ -44,6 +43,7 @@ pub type Error: key =
     | TooManyAllocations
     | WrongAllocator
     | DoubleRetire
+    | SubmissionRequired
 
 type Slot {
     generation: u64,
@@ -67,12 +67,29 @@ pub fn new(capacity: u64, max_allocations: u64) -> Result[FrameAlloc, Capacity] 
     list.try_reserve(mut pending, max_allocations)?
     Ok(FrameAlloc(
         owner: unique.new(),
+        backing: None,
         ranges: take ranges,
         slots: take slots,
         spare: 0,
         pending: take pending,
         completed: 0,
     ))
+}
+
+/// Owns the offset space of one buffer. Keep the buffer alive until all submissions finish.
+pub fn for_buffer(buffer: gfx.Buffer, max_allocations: u64) -> Result[FrameAlloc, Capacity] {
+    let mut a = new(gfx.buffer_size(buffer), max_allocations)?
+    a.backing = Some((gfx.buffer_owner(buffer), gfx.buffer_id(buffer)))
+    Ok(take a)
+}
+
+pkg fn backing(a: FrameAlloc, h: Allocation) -> Option[(Unique, u32)] {
+    if h.owner == a.owner && a.slots[h.slot].generation == h.generation {
+        if let Live(_) = a.slots[h.slot].state {
+            return a.backing
+        }
+    }
+    None
 }
 
 pub fn capacity(a: FrameAlloc) -> u64 noalloc {
@@ -149,6 +166,9 @@ pub fn retire(mut a: FrameAlloc, h: Allocation, frame: u64) -> Result[(), Error]
     let Live(range) = a.slots[h.slot].state else {
         return Error(DoubleRetire)
     }
+    if a.backing != None && frame != 0 {
+        return Error(SubmissionRequired)
+    }
     a.slots[h.slot].state = Retired(range)
     if frame <= a.completed {
         release(mut a, h.slot)
@@ -161,6 +181,9 @@ pub fn retire(mut a: FrameAlloc, h: Allocation, frame: u64) -> Result[(), Error]
 /// Frees every range whose last frame is at most `frame`, and returns how many. Frames complete in
 /// order, so a `frame` below an earlier one frees nothing.
 pub fn reclaim_through(mut a: FrameAlloc, frame: u64) -> u64 noalloc {
+    if a.backing != None {
+        return 0
+    }
     a.completed = order.max(a.completed, frame)
     let before = list.len(a.pending)
     while list.len(a.pending) > 0 && a.pending[0].0 <= a.completed {
@@ -169,6 +192,77 @@ pub fn reclaim_through(mut a: FrameAlloc, frame: u64) -> u64 noalloc {
         release(mut a, slot)
     }
     before - list.len(a.pending)
+}
+
+/// Submit the last use of these live allocations. A failed submission leaves every handle live.
+pub fn submit(
+    mut a: FrameAlloc,
+    mut ctx: gfx.Context,
+    allocations: List[Allocation],
+    commands: Bytes,
+) -> Result[gfx.ComputeSubmission, gfx.GfxError] {
+    let Some((device, _)) = a.backing else {
+        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    }
+    if device != gfx.context_owner(ctx) || list.len(allocations) == 0 {
+        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    }
+    for i in 0u64 .. list.len(allocations) {
+        if backing(a, allocations[i]) == None {
+            return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+        }
+        for j in 0u64 .. i {
+            if allocations[i] == allocations[j] {
+                return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+            }
+        }
+    }
+    let submission = gfx.compute_submit(mut ctx, commands)?
+    let frame = gfx.submission_id(submission)
+    for h in allocations {
+        if let Live(range) = a.slots[h.slot].state {
+            a.slots[h.slot].state = Retired(range)
+            assert(list.push_within(mut a.pending, (frame, h.slot)))
+        }
+    }
+    Ok(submission)
+}
+
+/// Returns zero on timeout. A foreign or already reclaimed submission is an error.
+pub fn reclaim_submission(
+    mut a: FrameAlloc,
+    mut ctx: gfx.Context,
+    submission: gfx.ComputeSubmission,
+    timeout_ns: u64,
+    pause: scoped fn(u64),
+) -> Result[u64, gfx.GfxError] {
+    let Some((device, _)) = a.backing else {
+        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    }
+    if device != gfx.submission_owner(submission) || device != gfx.context_owner(ctx) {
+        return Error(gfx.error_for_code(gfx.ERR_INVALID_ARG))
+    }
+    let frame = gfx.submission_id(submission)
+    let mut i = 0u64
+    while i < list.len(a.pending) && a.pending[i].0 != frame {
+        i += 1
+    }
+    if i == list.len(a.pending) {
+        return Error(gfx.GfxError(code: gfx.ERR_INVALID_ARG, message: "gfx: stale submission"))
+    }
+    if let TimedOut = gfx.compute_wait(mut ctx, submission, timeout_ns, pause)? {
+        return Ok(0)
+    }
+    let before = list.len(a.pending)
+    while i < list.len(a.pending) {
+        if a.pending[i].0 == frame {
+            let (_, slot) = list.swap_remove(mut a.pending, i)
+            release(mut a, slot)
+        } else {
+            i += 1
+        }
+    }
+    Ok(before - list.len(a.pending))
 }
 
 fn release(mut a: FrameAlloc, slot: u64) noalloc {

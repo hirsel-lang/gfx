@@ -88,13 +88,14 @@ support. Metal reports its device name and conservative backend limits. Its
 vendor, device and driver numbers are unavailable and reported as zero.
 Use `check_compute_capabilities` for plan requirements.
 
-1. Compile a [shader](shader/README.md). On Metal first call `load_shader_library`
-   with the matching MSL. Pass `shader.bytes_le(compiled)` to
-   `create_checked_compute_pipeline(mut ctx, code)` on both platforms. It reads
-   the builder's single compute entry, fixed local size, workgroup arrays, atomic
-   words and push block. Three-lane vectors reserve four lanes. The Metal encoder
-   dispatches 64×1×1 and requires that shape. Other shader layouts, including
-   specialization-dependent sizes, are outside this API.
+1. Build a [shader](shader/README.md) with `shader.artifact(program)`. On Metal
+   first call `load_shader_library` with the matching MSL from `shader.msl(artifact)`.
+   Pass the artifact to `create_checked_compute_pipeline(mut ctx, artifact)` on
+   both platforms. Its validated layout supplies the entry, local size, shared
+   storage and push block. Three-lane vectors reserve four lanes. Each Metal
+   pipeline supplies its own size to direct and indirect dispatches. The backend
+   advertises conservative ceilings of 256 threads per group and 256×256×64
+   per axis until the Apple service exposes device and pipeline queries.
 2. Allocate unmapped state with `create_compute_storage(mut ctx, words)`. Use
    `cmd.copy_buffer` to transfer to or from staging and readback buffers.
    `storage_words(ctx, buffer, first, count)` checks the buffer and word range

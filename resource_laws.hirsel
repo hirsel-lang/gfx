@@ -1,7 +1,15 @@
-fn resize_context(
-    expected_images: u64,
-    expected_pipelines: u64,
-) -> Result[Context, GfxError] {
+pub fn probe_context() -> Result[Context, GfxError] {
+    let take backend = open_vulkan(
+        vulkan.Virtual(vulkan.observe_probe, None),
+        13,
+        7,
+        FLAG_HEADLESS,
+        "",
+    )?
+    wrap_context(take backend)
+}
+
+fn resize_context(expected_images: u64, expected_pipelines: u64) -> Result[Context, GfxError] {
     let images = cell.new(0u64)
     let pipelines = cell.new(0u64)
     let invoke = fn(
@@ -45,6 +53,36 @@ fn stage_bytes(model: u32) -> Bytes {
 }
 
 @test
+fn compute_artifact_limits() -> Result[(), GfxError] {
+    let mut ctx = probe_context()?
+    let mut fragment = shader.program("color", shader.Fragment, 0)
+    let grey = shader.real(0.5, mut fragment)
+    shader.output(shader.Color, shader.splat(grey, 4, mut fragment), mut fragment)
+    let wrong = result.unwrap(shader.artifact(fragment))
+    let Error(e) = create_checked_compute_pipeline(mut ctx, wrong) else {
+        fail("fragment accepted for compute")
+    }
+    assert(e.code == ERR_UNSUPPORTED)
+    let mut kernel = shader.program("limit", shader.Compute(x: 8, y: 8, z: 8), 2)
+    let _ = shader.shared_array(shader.F3, 2048, mut kernel)
+    let exact = result.unwrap(shader.artifact(kernel))
+    let pipe = create_checked_compute_pipeline(mut ctx, exact)?
+    check_dispatch(pipe, [1, 2, 65535], 8)?
+    assert(!result.is_ok(check_dispatch(pipe, [1, 0, 1], 8)))
+    assert(!result.is_ok(check_dispatch(pipe, [1, 1, 65536], 8)))
+    assert(!result.is_ok(check_dispatch(pipe, [1, 2, 3], 12)))
+    let _ = shader.shared_word(mut kernel)
+    let large = result.unwrap(shader.artifact(kernel))
+    let Error(excess) = create_checked_compute_pipeline(mut ctx, large) else {
+        fail("aligned shared storage beyond the device limit")
+    }
+    assert(excess.message == "gfx: compute exceeds maxComputeSharedMemorySize")
+    destroy_pipeline(mut ctx, take pipe)?
+    destroy(take ctx)
+    Ok(())
+}
+
+@test
 fn resize_resource_reuse() -> Result[(), GfxError] {
     let mut ctx = resize_context(4, 8)?
     let mut other = resize_context(1, 1)?
@@ -74,7 +112,13 @@ fn resize_resource_reuse() -> Result[(), GfxError] {
         assert(texture_id(texture) == 1 && pipeline_id(pipeline) == 1)
         if i == 1 {
             let take foreign_texture = create_texture(mut other, target)?
-            let take foreign_pipeline = create_compute_pipeline(mut other, stage_bytes(5), [1], 0)?
+            let take foreign_pipeline = create_compute_pipeline(
+                mut other,
+                stage_bytes(5),
+                [1],
+                0,
+                [8, 1, 1],
+            )?
             let Error(t) = destroy_texture(mut ctx, take foreign_texture) else {
                 fail("foreign texture released a local slot")
             }
@@ -85,7 +129,7 @@ fn resize_resource_reuse() -> Result[(), GfxError] {
         }
         destroy_texture(mut ctx, take texture)?
         destroy_pipeline(mut ctx, take pipeline)?
-        let take compute = create_compute_pipeline(mut ctx, stage_bytes(5), [1], 0)?
+        let take compute = create_compute_pipeline(mut ctx, stage_bytes(5), [1], 0, [8, 1, 1])?
         assert(pipeline_id(compute) == 1)
         destroy_pipeline(mut ctx, take compute)?
     }

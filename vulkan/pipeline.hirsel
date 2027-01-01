@@ -110,6 +110,7 @@ pub fn create_compute_pipeline(
     code: Bytes,
     spec: List[u32],
     push_bytes: u32,
+    known_entry: Option[String],
 ) -> Result[u32, Failure] {
     if push_bytes > 128 {
         return Error(Invalid)
@@ -122,7 +123,16 @@ pub fn create_compute_pipeline(
             spec[0]
         },
     )?
-    let name = entry(code, 5)?
+    let name = if let Some(label) = known_entry {
+        if string.is_empty(label) || string.contains(label, "\x00") {
+            return Error(Invalid)
+        }
+        let mut encoded = clone(string.as_bytes(label))
+        list.push(mut encoded, 0)
+        take encoded
+    } else {
+        entry(code, 5)?
+    }
     let handle = shader(os, c, code)?
     let mut p = block(96)
     word(mut p, 0, 29)

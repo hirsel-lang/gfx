@@ -526,6 +526,34 @@ pub opaque resource type Pipeline {
     dispatch: Option[Dispatch]
 }
 
+pub fn context_owner(ctx: Context) -> Unique {
+    ctx.owner_id
+}
+
+pub fn buffer_owner(buffer: Buffer) -> Unique {
+    buffer.owner_id
+}
+
+pub fn buffer_size(buffer: Buffer) -> u64 {
+    buffer.size_bytes
+}
+
+pub fn texture_owner(texture: Texture) -> Unique {
+    texture.owner_id
+}
+
+pub fn pipeline_owner(pipeline: Pipeline) -> Unique {
+    pipeline.owner_id
+}
+
+pub fn submission_owner(submission: ComputeSubmission) -> Unique {
+    submission.owner_id
+}
+
+pub fn submission_id(submission: ComputeSubmission) -> u64 {
+    submission.frame_id
+}
+
 pub fn error_for_code(code: i32) -> GfxError {
     if code == ERR_DEVICE_LOST {
         GfxError(code: code, message: "gfx: device lost")
@@ -831,8 +859,8 @@ pub fn compute_capabilities(ctx: Context) -> Result[ComputeCapabilities, GfxErro
                 max_push_constant_bytes: 128,
                 max_shared_memory_bytes: 32768,
                 max_workgroup_count: [65535, 65535, 65535],
-                max_workgroup_invocations: 64,
-                max_workgroup_size: [64, 1, 1],
+                max_workgroup_invocations: metal.MAX_WORKGROUP_INVOCATIONS,
+                max_workgroup_size: metal.MAX_WORKGROUP_SIZE,
                 timestamp_valid_bits: a.timestamp_valid_bits,
                 timestamp_period_ns: match a.timestamp_period_ns {
                     Some(period) => float.narrow(period),
@@ -1349,11 +1377,29 @@ fn wrap_pipeline(
     }
 }
 
+/// For external shaders, supply the local size declared by the shader source.
 pub fn create_compute_pipeline(
     mut ctx: Context,
     shader_or_entry: Bytes,
     spec_u32: List[u32],
     push_const_bytes: u32,
+    local_size: Inline[u32, 3],
+) -> Result[Pipeline, GfxError] {
+    let limits = dispatch_limits(
+        compute_capabilities(ctx)?,
+        local_size,
+        0,
+        int.widen(push_const_bytes),
+    )?
+    install_compute(mut ctx, shader_or_entry, None, spec_u32, limits)
+}
+
+fn install_compute(
+    mut ctx: Context,
+    shader_or_entry: Bytes,
+    entry: Option[String],
+    spec_u32: List[u32],
+    limits: Dispatch,
 ) -> Result[Pipeline, GfxError] {
     let (id, mac) = match ctx.backend {
         Mac(mut m) => {
@@ -1361,7 +1407,8 @@ pub fn create_compute_pipeline(
                 mut m,
                 shader_or_entry,
                 spec_u32,
-                push_const_bytes,
+                limits.push_bytes,
+                limits.local_size,
             )
                 ?=> apple_error
             (metal.pipeline_id(p), Some(p))
@@ -1372,13 +1419,16 @@ pub fn create_compute_pipeline(
                 mut v.gpu,
                 shader_or_entry,
                 spec_u32,
-                push_const_bytes,
+                limits.push_bytes,
+                entry,
             )
                 ?=> map_failure
             (id, None)
         },
     }
-    wrap_pipeline(mut ctx, id, mac)
+    let mut pipeline = wrap_pipeline(mut ctx, id, mac)?
+    pipeline.dispatch = Some(limits)
+    Ok(take pipeline)
 }
 
 pub fn create_graphics_pipeline(

@@ -12,6 +12,7 @@
 
 pub opaque type Graph {
     owner: Unique,
+    device: Option[Unique],
     resources: List[Entry],
     passes: List[Uses],
     // The resources of every pass, its reads and then its writes.
@@ -32,6 +33,12 @@ pub type GraphError: key =
     | WrongGraph
     | ReadBeforeWrite(u64)
     | TooLarge
+    | WrongDevice
+    | InvalidRange
+    | InvalidPushSize
+    | IndirectBinding
+    | WrongBinding(u32)
+    | AliasedBindings(u32, u32)
 
 /// Where a transient lives. `first_pass` and `last_pass` index `Plan.passes` and are the first and
 /// last pass that uses it.
@@ -59,6 +66,15 @@ type Entry {
     size: u64,
     align: u64,
     written: bool,
+    view_range: Option[ByteRange],
+}
+
+type ByteRange: key {
+    id: u32,
+    texture: bool,
+    first: u64,
+    end: u64,
+    capacity: u64,
 }
 
 type Uses {
@@ -69,7 +85,7 @@ type Uses {
 }
 
 pub fn new() -> Graph {
-    Graph(owner: unique.new(), resources: [], passes: [], uses: [])
+    Graph(owner: unique.new(), device: None, resources: [], passes: [], uses: [])
 }
 
 /// Declares a resource that lives only within the frame.
@@ -80,18 +96,152 @@ pub fn transient(mut g: Graph, size: u64, align: u64) -> Result[Resource, GraphE
     if align == 0 || align & (align - 1) != 0 {
         return Error(InvalidAlignment)
     }
-    Ok(declare(mut g, Entry(size: size, align: align, written: false)))
+    Ok(declare(mut g, Entry(size: size, align: align, written: false, view_range: None)))
 }
 
 /// Declares a resource the caller owns, such as the swapchain image or a history buffer. Its last
 /// write in the frame is always kept.
 pub fn external(mut g: Graph) -> Resource {
-    declare(mut g, Entry(size: 0, align: 1, written: true))
+    declare(mut g, Entry(size: 0, align: 1, written: true, view_range: None))
+}
+
+fn register(mut g: Graph, device: Unique, view_range: ByteRange) -> Result[Resource, GraphError] {
+    if g.device != None && g.device != Some(device) {
+        return Error(WrongDevice)
+    }
+    g.device = Some(device)
+    Ok(declare(mut g, Entry(size: 0, align: 1, written: true, view_range: Some(view_range))))
+}
+
+/// A byte range in a buffer. Overlapping declarations share dependencies, even across passes
+/// already recorded when the new range is declared.
+pub fn buffer(mut g: Graph, b: gfx.Buffer, offset: u64, size: u64) -> Result[Resource, GraphError] {
+    let capacity = gfx.buffer_size(b)
+    if size == 0 || offset > capacity || size > capacity - offset {
+        return Error(InvalidRange)
+    }
+    register(
+        mut g,
+        gfx.buffer_owner(b),
+        ByteRange(
+            id: gfx.buffer_id(b),
+            texture: false,
+            first: offset,
+            end: offset + size,
+            capacity,
+        ),
+    )
+}
+
+pub fn allocation(
+    mut g: Graph,
+    a: frame_alloc.FrameAlloc,
+    h: frame_alloc.Allocation,
+) -> Result[Resource, GraphError] {
+    let Some((device, id)) = frame_alloc.backing(a, h) else {
+        return Error(InvalidRange)
+    }
+    let first = frame_alloc.offset(h)
+    register(
+        mut g,
+        device,
+        ByteRange(
+            id,
+            texture: false,
+            first,
+            end: first + frame_alloc.size(h),
+            capacity: frame_alloc.capacity(a),
+        ),
+    )
+}
+
+pub fn texture(mut g: Graph, t: gfx.Texture) -> Result[Resource, GraphError] {
+    register(
+        mut g,
+        gfx.texture_owner(t),
+        ByteRange(id: gfx.texture_id(t), texture: true, first: 0, end: 1, capacity: 1),
+    )
 }
 
 fn declare(mut g: Graph, entry: Entry) -> Resource {
     list.push(mut g.resources, entry)
     Resource(owner: g.owner, index: list.len(g.resources) - 1)
+}
+
+fn binding(
+    g: Graph,
+    bindings: List[(u32, Resource)],
+    word: u32,
+    id: u32,
+    texture: bool,
+) -> Result[Resource, GraphError] {
+    let mut found: Option[Resource] = None
+    for (index, r) in bindings {
+        if index != word {
+            continue
+        }
+        if r.owner != g.owner {
+            return Error(WrongGraph)
+        }
+        let Some(view_range) = g.resources[r.index].view_range else {
+            return Error(WrongBinding(word))
+        }
+        if found != None
+            || view_range.id != id
+            || view_range.texture != texture
+            || view_range.first != 0
+            || view_range.end != view_range.capacity {
+            return Error(WrongBinding(word))
+        }
+        found = Some(r)
+    }
+    let Some(r) = found else {
+        return Error(WrongBinding(word))
+    }
+    Ok(r)
+}
+
+/// Resolve the artifact's descriptor words against the actual packed push constants. Shader
+/// descriptors address the entire resource. A store may only update part of it.
+pub fn shader_pass(
+    mut g: Graph,
+    artifact: shader.Artifact,
+    push: Bytes,
+    bindings: List[(u32, Resource)],
+    keep: bool,
+) -> Result[u64, GraphError] {
+    let layout = shader.layout(artifact)
+    if list.len(push) != layout.push_bytes {
+        return Error(InvalidPushSize)
+    }
+    let mut reads: List[Resource] = []
+    let mut writes: List[Resource] = []
+    let mut buffers: List[(u32, u32, bool)] = []
+    for access in layout.uses {
+        if access.access == SamplerRead {
+            continue
+        }
+        let Some(word) = access.word else {
+            return Error(IndirectBinding)
+        }
+        let id: u32 = list.word_le(push, 4 * (int.widen(word) : u64))
+        let texture = access.access == TextureSample || access.access == TextureFetch
+        let r = binding(g, bindings, word, id, texture)?
+        let write = access.access == BufferWrite || access.access == BufferAtomic
+        if !texture {
+            for (other_word, other_id, other_write) in buffers {
+                if other_word != word && id == other_id && (write || other_write) {
+                    return Error(AliasedBindings(other_word, word))
+                }
+            }
+            list.push(mut buffers, (word, id, write))
+        }
+        list.push(mut reads, r)
+        if write {
+            list.push(mut writes, r)
+        }
+    }
+    pass(mut g, reads, writes, keep)
 }
 
 /// Adds a pass and returns its number, counted from zero. A resource in `writes` alone is replaced
@@ -146,14 +296,56 @@ type Later {
     reader: u64,
 }
 
+type Span {
+    first: u64,
+    end: u64,
+}
+
+// Each adjacent pair of cut points on the same backing has its own liveness and hazards.
+// Treating overlap as equivalence would join disjoint ranges through a third, wider view.
+fn spans(g: Graph, mut later: List[Later]) -> List[Span] {
+    let mut result: List[Span] = list.with_capacity(list.len(g.resources))
+    let mut cuts: List[(u64, u64, u64)] = []
+    for i in 0u64 .. list.len(g.resources) {
+        let r = g.resources[i]
+        let first = list.len(later)
+        list.push(mut result, Span(first, end: first + 1))
+        if let Some(view_range) = r.view_range {
+            let key = (int.widen(view_range.id) : u64) * 2
+                + if view_range.texture {
+                    1
+                } else {
+                    0
+                }
+            list.push(mut cuts, (key, view_range.first, i * 2))
+            list.push(mut cuts, (key, view_range.end, i * 2 + 1))
+        } else {
+            list.push(mut later, Later(needed: r.size == 0, writer: 0, reader: 0))
+        }
+    }
+    list.sort_ordered(mut cuts)
+    let mut previous: Option[(u64, u64)] = None
+    for (key, position, endpoint) in cuts {
+        if previous != Some((key, position)) {
+            list.push(mut later, Later(needed: true, writer: 0, reader: 0))
+            previous = Some((key, position))
+        }
+        let at = list.len(later) - 1
+        if endpoint % 2 == 0 {
+            result[endpoint / 2].first = at
+        } else {
+            result[endpoint / 2].end = at
+        }
+    }
+    take result
+}
+
 // The number of batches that must follow each pass, or DEAD. A pass runs as late as its users allow,
 // which keeps its results in memory for a shorter time.
 fn depths(g: Graph) -> List[u64] {
     let mut depth: List[u64] = list.filled(list.len(g.passes), DEAD)
     let mut later: List[Later] = list.with_capacity(list.len(g.resources))
-    for r in g.resources {
-        list.push(mut later, Later(needed: r.size == 0, writer: 0, reader: 0))
-    }
+    let ranges = spans(g, mut later)
     let mut p = list.len(g.passes)
     while p > 0 {
         p -= 1
@@ -161,24 +353,35 @@ fn depths(g: Graph) -> List[u64] {
         let mut live = u.keep
         let mut d = 0u64
         for i in u.first_read .. u.first_write {
-            d = order.max(d, later[g.uses[i]].writer)
+            let span = ranges[g.uses[i]]
+            for r in span.first .. span.end {
+                d = order.max(d, later[r].writer)
+            }
         }
         for i in u.first_write .. u.end {
-            let l = later[g.uses[i]]
-            live = live || l.needed
-            d = order.max(d, order.max(l.writer, l.reader))
+            let span = ranges[g.uses[i]]
+            for r in span.first .. span.end {
+                let l = later[r]
+                live = live || l.needed
+                d = order.max(d, order.max(l.writer, l.reader))
+            }
         }
         if !live {
             continue
         }
         depth[p] = d
         for i in u.first_write .. u.end {
-            later[g.uses[i]] = Later(needed: false, writer: d + 1, reader: 0)
+            let span = ranges[g.uses[i]]
+            for r in span.first .. span.end {
+                later[r] = Later(needed: false, writer: d + 1, reader: 0)
+            }
         }
         for i in u.first_read .. u.first_write {
-            let r = g.uses[i]
-            later[r].needed = true
-            later[r].reader = order.max(later[r].reader, d + 1)
+            let span = ranges[g.uses[i]]
+            for r in span.first .. span.end {
+                later[r].needed = true
+                later[r].reader = order.max(later[r].reader, d + 1)
+            }
         }
     }
     depth
@@ -295,6 +498,23 @@ pub fn batch_count(p: Plan) -> u64 noalloc {
 /// The passes of one batch, in declaration order.
 pub fn batch(p: Plan, b: u64) -> View[List[u64]] in p noalloc {
     list.slice(p.passes, p.batches[b], p.batches[b + 1])
+}
+
+/// Record each kept pass with a full memory barrier between batches.
+pub fn encode[E](
+    p: Plan,
+    mut enc: gfx_core_cmd.Encoder,
+    record: scoped fn(mut gfx_core_cmd.Encoder, u64) -> Result[(), E],
+) -> Result[(), E] {
+    for b in 0u64 .. batch_count(p) {
+        if b != 0 {
+            gfx_core_cmd.barrier(mut enc, gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
+        }
+        for id in batch(p, b) {
+            record(mut enc, id)?
+        }
+    }
+    Ok(())
 }
 
 /// Every kept pass in execution order.

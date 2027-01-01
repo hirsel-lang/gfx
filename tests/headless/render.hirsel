@@ -1497,7 +1497,7 @@ fn headless_compute_dispatch(
         gpu.ComputeRequirements(
             storage_buffer_bytes: 0,
             push_constant_bytes: 32,
-            shared_memory_bytes: 0,
+            shared_memory_bytes: 8,
             workgroup_invocations: 64,
             timestamps: false,
             require_gpu: false,
@@ -1507,9 +1507,12 @@ fn headless_compute_dispatch(
         Error(_) => fail("capability check"),
     }
     assert(checked.adapter_name == caps.adapter_name)
-    let pipeline = match gpu.create_checked_compute_pipeline(
+    let pipeline = match gpu.create_compute_pipeline(
         mut ctx,
         shader(shaders, "voxel_cull.spv"),
+        [],
+        32,
+        [64, 1, 1],
     ) {
         Ok(p) => p,
         Error(_) => fail("compute pipeline"),

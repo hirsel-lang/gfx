@@ -46,7 +46,23 @@ pkg_v1.Package(
         ("vulkan/input.hirsel", "vulkan"),
         ("vulkan/win32.hirsel", "vulkan"),
     ],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "shader",
+            Published(
+                package: "hirsel.ai/gfx/shader",
+                major: 1,
+                root: "sha256:dec7215c7c00e5e62d9add3624f59b97c1598417e58c6c47118fb2d36224562f",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/gfx",
+                    rev: "0be67338c576acb1153ebeb1b01d5d6085d328b5",
+                    dir: Some("shader"),
+                ),
+                authority: [],
+            ),
+        ),
+    ],
     tests: Some(Tests(
         sources: [
             ("tests.hirsel", "tests"),
@@ -59,7 +75,7 @@ pkg_v1.Package(
             ("vulkan/win32_laws.hirsel", "vulkan"),
         ],
         root_limit: Some(67108864),
-        grants: [ReadOnlyDir("package")],
+        grants: [ReadOnlyDir(".")],
         runs: [],
     )),
     foreign: Some([

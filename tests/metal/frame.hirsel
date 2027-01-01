@@ -8,7 +8,7 @@ type Scene {
 }
 
 fn scene(mut ctx: gpu.Context) -> Result[Scene, gpu.GfxError] {
-    let compute = gpu.create_compute_pipeline(mut ctx, b"cs_voxel_cull", [], 32)?
+    let compute = gpu.create_compute_pipeline(mut ctx, b"cs_voxel_cull", [], 32, [64, 1, 1])?
     let ui = gpu.create_graphics_pipeline(
         mut ctx,
         b"vs_ui",

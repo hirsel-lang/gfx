@@ -17,10 +17,36 @@ mkdir "$work/gfx"
 cp "$root"/*.hirsel "$root/hirsel.hdata" "$work/gfx/"
 cp -R "$root/metal" "$root/vulkan" "$root/gfx_core" "$work/gfx/"
 cp -R "$root/tests/headless" "$work/headless"
+if [ -n "${GFX_CULL_SPV:-}" ] || [ -n "${GFX_CULL_BINDINGS:-}" ]; then
+    mkdir "$work/shaders"
+    cp "${GFX_CULL_SPV:?set GFX_CULL_SPV to the compiled cull module}" "$work/shaders/cull.spv"
+    cp "${GFX_CULL_BINDINGS:-${GFX_CULL_SPV%.spv}.hirsel}" "$work/headless/bindings.hirsel"
+    if [ "${GFX_VALIDATE_SPIRV:-0}" = 1 ]; then
+        spirv-val --target-env vulkan1.3 "$work/shaders/cull.spv"
+    fi
+    cp "$work/headless/cull.hdata" "$work/headless/hirsel.hdata"
+    printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless"])' > "$work/hirsel.hdata"
+    cd "$work"
+    "$hirsel" lock . >/dev/null
+    if [ -n "${VK_DRIVER_FILES:-}" ]; then
+        set -- --vulkan-icd "$VK_DRIVER_FILES" "$@"
+    fi
+    law=local/gfx_headless_law@0/cull/generated_cull
+    "$hirsel" test headless --frozen --exact "$law" \
+        --test-outputs .hirsel/receipts --grant Stdout --grant Clock --fixture shaders="$work/shaders" \
+        --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --grant Fs "$@"
+    receipt=".hirsel/receipts/$law.stdout"
+    test -s "$receipt"
+    cat "$receipt"
+    exit 0
+fi
+cp "$work/headless/fixture.hdata" "$work/headless/hirsel.hdata"
 mkdir "$work/shader"
 cp "$root/shader"/*.hirsel "$root/shader/hirsel.hdata" "$work/shader/"
 printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless", "shader"])' > "$work/hirsel.hdata"
 cd "$work"
+# Both consumers must use the same local shader package in this test workspace.
+(cd gfx && "$hirsel" add ../shader --as shader --offline >/dev/null)
 "$hirsel" lock . >/dev/null
 validate_module() {
     echo "Validating $1 for Vulkan 1.3"

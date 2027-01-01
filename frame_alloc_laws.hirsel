@@ -264,3 +264,70 @@ fn power_of_two_heap_never_fragments_past_its_bound() {
     let step = std.prop.pair(std.prop.u64_in(0, 11), std.prop.u64_in(0, 65535))
     result.unwrap(std.prop.check(cfg, std.prop.list_of(take step, 800, 800), never_refuses))
 }
+
+fn clear_ranges(buffer: gfx.Buffer, ranges: List[frame_alloc.Allocation]) -> Bytes {
+    let mut enc = gfx_core_cmd.new_encoder(64)
+    for h in ranges {
+        gfx_core_cmd.fill_zero(
+            mut enc,
+            gfx.buffer_id(buffer),
+            frame_alloc.offset(h),
+            frame_alloc.size(h),
+        )
+    }
+    gfx_core_cmd.finish(take enc)
+}
+
+fn no_pause(_: u64) {}
+
+@test
+fn exact_submissions_recycle_only_their_own_ranges() -> Result[(), gfx.GfxError] {
+    let mut ctx = gfx.probe_context()?
+    let mut other = gfx.probe_context()?
+    let buffer = gfx.create_compute_storage(mut ctx, 16)?
+    let mut a = result.unwrap(frame_alloc.for_buffer(buffer, 3))
+    let x = result.unwrap(frame_alloc.alloc(mut a, 32, 4))
+    let y = result.unwrap(frame_alloc.alloc(mut a, 16, 4))
+    let z = result.unwrap(frame_alloc.alloc(mut a, 16, 4))
+    let clear = clear_ranges(buffer, [x])
+    let Error(foreign) = frame_alloc.submit(mut a, mut other, [x], clear) else {
+        fail("submitted on the wrong device")
+    }
+    assert(foreign.code == gfx.ERR_INVALID_ARG)
+    let Error(repeated) = frame_alloc.submit(mut a, mut ctx, [x, x], clear) else {
+        fail("two retirements of one allocation")
+    }
+    assert(repeated.code == gfx.ERR_INVALID_ARG)
+    assert(frame_alloc.retire(mut a, x, 1) == Error(SubmissionRequired))
+    let first = frame_alloc.submit(mut a, mut ctx, [x], clear)?
+    let second = frame_alloc.submit(mut a, mut ctx, [y, z], clear_ranges(buffer, [y, z]))?
+    assert(frame_alloc.reclaim_through(mut a, 0xffffffffffffffff) == 0)
+    assert(frame_alloc.pending(a) == 3 && frame_alloc.used(a) == 64)
+    let Error(wrong) = frame_alloc.reclaim_submission(mut a, mut other, first, 0, no_pause) else {
+        fail("reclaimed with a different context")
+    }
+    assert(wrong.code == gfx.ERR_INVALID_ARG)
+    assert(frame_alloc.reclaim_submission(mut a, mut ctx, second, 0, no_pause)? == 2)
+    assert(frame_alloc.pending(a) == 1 && frame_alloc.used(a) == 32)
+    let next = result.unwrap(frame_alloc.alloc(mut a, 32, 4))
+    assert(frame_alloc.offset(next) == frame_alloc.offset(y))
+    let third = frame_alloc.submit(mut a, mut ctx, [next], clear_ranges(buffer, [next]))?
+    let Error(stale) = frame_alloc.reclaim_submission(mut a, mut ctx, second, 0, no_pause) else {
+        fail("replayed completion reclaimed another submission")
+    }
+    assert(stale.code == gfx.ERR_INVALID_ARG)
+    assert(frame_alloc.pending(a) == 2 && frame_alloc.used(a) == 64)
+    assert(frame_alloc.reclaim_submission(mut a, mut ctx, first, 0, no_pause)? == 1)
+    let last = result.unwrap(frame_alloc.alloc(mut a, 32, 4))
+    assert(frame_alloc.offset(last) == frame_alloc.offset(x))
+    let Error(old) = frame_alloc.submit(mut a, mut ctx, [x], clear) else {
+        fail("submitted an allocation from the previous generation")
+    }
+    assert(old.code == gfx.ERR_INVALID_ARG)
+    assert(frame_alloc.reclaim_submission(mut a, mut ctx, third, 0, no_pause)? == 1)
+    assert(frame_alloc.retire(mut a, last, 0) == Ok(()))
+    assert(frame_alloc.pending(a) == 0 && frame_alloc.largest_free(a) == 64)
+    gfx.destroy(take ctx)
+    gfx.destroy(take other)
+    Ok(())
+}
