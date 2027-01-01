@@ -71,6 +71,14 @@ fn wgsl_contract(out: Stdout) -> Result[(), WriteError] {
         assert(string.find(vs, 0, "hPush") == None)
         write_wgsl(vs, "vs_post", immediate, out)?
         let fs = result.unwrap(shader.wgsl(post(), immediate))
+        assert(
+            string.contains(vs, "struct HVertexOutput {")
+                && !string.contains(vs, "HFragmentOutput"),
+        )
+        assert(
+            string.contains(fs, "struct HFragmentOutput {")
+                && !string.contains(fs, "HVertexOutput"),
+        )
         assert(string.find(fs, 0, "@group(0) @binding(2) var hRes2: texture_2d<f32>") != None)
         assert(string.find(fs, 0, "@group(0) @binding(6) var hRes6: sampler") != None)
         assert(string.find(fs, 0, "textureSample(hRes2, hRes6, ") != None)

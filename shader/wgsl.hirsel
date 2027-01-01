@@ -30,7 +30,7 @@ fn wgsl_identifier(name: String) -> bool {
         " firstTrailingBit dpdx dpdy fwidth any all min max pow atan2 step dot cross reflect ",
         " clamp mix smoothstep textureSample textureSampleLevel textureLoad atomicStore ",
         " atomicLoad atomicAdd workgroupBarrier ",
-        " HOutput HParams hPush ",
+        " HVertexOutput HFragmentOutput HParams hPush ",
     ] {
         if string.find(words, 0, token) != None {
             return false
@@ -136,9 +136,14 @@ fn wgsl_signature(p: Program, slots: List[Option[Access]], immediates: bool, mut
     if string.is_empty(outputs) {
         string.push(mut out, "\(stage) fn \(p.name)(\(inputs)) {\n")
     } else {
-        string.push(mut out, "struct HOutput {\n\(outputs)}\n")
+        let output: String = if p.stage == Vertex {
+            "HVertexOutput"
+        } else {
+            "HFragmentOutput"
+        }
+        string.push(mut out, "struct \(output) {\n\(outputs)}\n")
         string.push(
-            mut out, "\(stage) fn \(p.name)(\(inputs)) -> HOutput {\n    var dst: HOutput;\n",
+            mut out, "\(stage) fn \(p.name)(\(inputs)) -> \(output) {\n    var dst: \(output);\n",
         )
     }
 }
