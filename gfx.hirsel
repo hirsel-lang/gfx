@@ -1391,7 +1391,7 @@ pub fn create_compute_pipeline(
         0,
         int.widen(push_const_bytes),
     )?
-    install_compute(mut ctx, shader_or_entry, None, spec_u32, limits)
+    install_compute(mut ctx, shader_or_entry, None, spec_u32, take limits)
 }
 
 fn install_compute(
@@ -1399,7 +1399,7 @@ fn install_compute(
     shader_or_entry: Bytes,
     entry: Option[String],
     spec_u32: List[u32],
-    limits: Dispatch,
+    take limits: Dispatch,
 ) -> Result[Pipeline, GfxError] {
     let (id, mac) = match ctx.backend {
         Mac(mut m) => {
@@ -1427,7 +1427,7 @@ fn install_compute(
         },
     }
     let mut pipeline = wrap_pipeline(mut ctx, id, mac)?
-    pipeline.dispatch = Some(limits)
+    pipeline.dispatch = Some(take limits)
     Ok(take pipeline)
 }
 

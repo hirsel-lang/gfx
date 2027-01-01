@@ -114,6 +114,14 @@ Use `check_compute_capabilities` for plan requirements.
    `TimedOut` preserves the ticket for a second wait. Reuse resources after
    `Completed`. A timeout does not cancel work.
 
+Use `reload_compute_pipeline(mut ctx, mut active, next)` to replace a checked
+compute shader. The entry name, dimensions, push byte count and direct binding
+accesses must agree. Keep the host scalar semantics and packing unchanged.
+The replacement compiles before the swap, using a temporary library on Metal.
+A failure preserves the active pipeline. On success retain the returned old
+pipeline until its last submission completes and then destroy it. Re-encode
+subsequent dispatches with the new pipeline ID.
+
 The caller splits long kernels into bounded tiles and batches, passing the tile
 base through push constants. Only the plan knows which reductions, memory
 dependencies and loop bounds permit a split. Keep buffers and pipelines across

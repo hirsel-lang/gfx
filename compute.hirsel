@@ -2,7 +2,8 @@
 type Dispatch {
     local_size: Inline[u32, 3],
     max_count: Inline[u32, 3],
-    push_bytes: u32
+    push_bytes: u32,
+    layout: Option[shader.Layout]
 }
 
 fn dispatch_limits(
@@ -32,6 +33,7 @@ fn dispatch_limits(
         local_size,
         max_count: caps.max_workgroup_count,
         push_bytes: int.narrow(push_bytes),
+        layout: None,
     ))
 }
 
@@ -44,12 +46,52 @@ pub fn create_checked_compute_pipeline(
     let shader.Compute(..) = layout.stage else {
         return Error(unsupported())
     }
+    checked_pipeline(mut ctx, artifact, take layout, false)
+}
+
+fn checked_pipeline(
+    mut ctx: Context,
+    artifact: shader.Artifact,
+    take layout: shader.Layout,
+    reload: bool,
+) -> Result[Pipeline, GfxError] {
     let caps = compute_capabilities(ctx)?
-    let limits = dispatch_limits(caps, layout.local_size, layout.shared_bytes, layout.push_bytes)?
-    if caps.backend_id == BACKEND_METAL {
-        return install_compute(mut ctx, string.as_bytes(layout.entry), None, [], limits)
+    let mut limits = dispatch_limits(
+        caps,
+        layout.local_size,
+        layout.shared_bytes,
+        layout.push_bytes,
+    )?
+    let name = clone(layout.entry)
+    limits.layout = Some(take layout)
+    if caps.backend_id != BACKEND_METAL {
+        return install_compute(
+            mut ctx,
+            shader.spirv_bytes(artifact),
+            Some(take name),
+            [],
+            take limits,
+        )
     }
-    install_compute(mut ctx, shader.spirv_bytes(artifact), Some(clone(layout.entry)), [], limits)
+    if !reload {
+        return install_compute(mut ctx, string.as_bytes(name), None, [], take limits)
+    }
+    let p = match ctx.backend {
+        Mac(
+            mut m,
+        ) => metal.compile_replacement(
+            mut m,
+            string.as_bytes(shader.msl(artifact)),
+            string.as_bytes(name),
+            limits.push_bytes,
+            limits.local_size,
+        )
+            ?=> apple_error,
+        Vk(_) => return Error(invalid()),
+    }
+    let mut pipe = wrap_pipeline(mut ctx, metal.pipeline_id(p), Some(p))?
+    pipe.dispatch = Some(take limits)
+    Ok(take pipe)
 }
 
 pub fn check_dispatch(
@@ -104,4 +146,50 @@ pub fn storage_words(
         return Error(limit("maxStorageBufferRange"))
     }
     Ok(buffer.id)
+}
+
+fn compatible(old: shader.Layout, next: shader.Layout) -> bool {
+    if old.entry != next.entry
+        || old.stage != next.stage
+        || old.push_bytes != next.push_bytes
+        || list.len(old.uses) != list.len(next.uses) {
+        return false
+    }
+    for use in old.uses {
+        let mut found = false
+        for other in next.uses {
+            if use.word != None && use.word == other.word && use.access == other.access {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+/// On success the caller owns the old pipeline until its last submission completes.
+/// An incompatible or failed build leaves the current pipeline and Metal library unchanged.
+pub fn reload_compute_pipeline(
+    mut ctx: Context,
+    mut current: Pipeline,
+    next: shader.Artifact,
+) -> Result[Pipeline, GfxError] {
+    if current.owner_id != ctx.owner_id {
+        return Error(invalid())
+    }
+    let Some(dispatch) = current.dispatch else {
+        return Error(invalid())
+    }
+    let Some(prior) = dispatch.layout else {
+        return Error(invalid())
+    }
+    let layout = shader.layout(next)
+    if !compatible(prior, layout) {
+        return Error(invalid())
+    }
+    let fresh = checked_pipeline(mut ctx, next, take layout, true)?
+    Ok(replace(mut current, take fresh))
 }

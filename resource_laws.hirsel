@@ -137,3 +137,34 @@ fn resize_resource_reuse() -> Result[(), GfxError] {
     destroy(take other)
     Ok(())
 }
+
+@test
+fn reload_preserves_live_pipeline_on_failure() -> Result[(), GfxError] {
+    let mut ctx = resize_context(0, 2)?
+    let mut p = shader.program("update", shader.Compute(x: 8, y: 1, z: 1), 2)
+    let dst = shader.push(0, mut p)
+    let index = shader.uint(0, mut p)
+    shader.store(dst, index, index, mut p)
+    let original = result.unwrap(shader.artifact(p))
+    let mut active = create_checked_compute_pipeline(mut ctx, original)?
+    let first = pipeline_id(active)
+    let mut changed = shader.program("update", shader.Compute(x: 8, y: 1, z: 1), 2)
+    let moved = shader.push(1, mut changed)
+    let zero = shader.uint(0, mut changed)
+    shader.store(moved, zero, zero, mut changed)
+    let incompatible = result.unwrap(shader.artifact(changed))
+    let Error(e) = reload_compute_pipeline(mut ctx, mut active, incompatible) else {
+        fail("moved output accepted")
+    }
+    assert(e.code == ERR_INVALID_ARG && pipeline_id(active) == first)
+    let value = shader.uint(1, mut p)
+    shader.store(dst, index, value, mut p)
+    let next = result.unwrap(shader.artifact(p))
+    let prior = reload_compute_pipeline(mut ctx, mut active, next)?
+    assert(pipeline_id(prior) == first && pipeline_id(active) != first)
+    check_dispatch(active, [1, 1, 1], 8)?
+    destroy_pipeline(mut ctx, take prior)?
+    destroy_pipeline(mut ctx, take active)?
+    destroy(take ctx)
+    Ok(())
+}

@@ -605,3 +605,20 @@ pub fn destroy_pipeline(mut ctx: Context, take p: Pipeline) -> Result[(), GfxErr
     ctx.d.resources.pipelines[p.slot] = ctx.d.resources.pipelines[0]
     Ok(())
 }
+
+pkg fn compile_replacement(
+    mut ctx: Context,
+    source: Bytes,
+    entry: Bytes,
+    push_bytes: u32,
+    size: Inline[u32, 3],
+) -> Result[Pipeline, GfxError] {
+    let saved = replace(mut ctx.d.library, 0)
+    let built = match load_shader_library(mut ctx, source) {
+        Ok(()) => create_compute_pipeline(mut ctx, entry, [], push_bytes, size),
+        Error(take reason) => Error(take reason),
+    }
+    let temporary = replace(mut ctx.d.library, saved)
+    release(ctx.d.os, temporary)
+    take built
+}
