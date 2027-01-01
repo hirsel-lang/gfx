@@ -113,6 +113,7 @@ fn valid_math(n: Node) -> bool {
             Neg | Abs | Sign => fp || a.kind == Sint,
             Complement => integer,
             FirstBitLow => a == U,
+            RoundF16 => a == F,
             Normalize | Length => fp && a.lanes > 1,
             shader.Floor
                 | shader.Ceil
@@ -566,6 +567,7 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
                         | shader.Sign
                         | shader.Floor
                         | shader.Ceil
+                        | shader.RoundF16
                         | shader.RoundEven
                         | shader.Fract
                         | shader.Sin

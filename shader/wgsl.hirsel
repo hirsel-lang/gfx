@@ -25,7 +25,7 @@ fn wgsl_identifier(name: String) -> bool {
         " template this thread_local throw trait try type typedef typeid typename typeof ",
         " union unless unorm unsafe unsized use using varying virtual volatile wgsl where ",
         " with writeonly yield ",
-        " atomic array u32 f32 i32 bool vec2 vec3 vec4 sampler texture_2d bitcast select abs ",
+        " atomic array u32 f16 f32 i32 bool vec2 vec3 vec4 sampler texture_2d bitcast select abs ",
         " sign floor ceil round fract sin cos exp log tanh sqrt inverseSqrt length normalize ",
         " firstTrailingBit dpdx dpdy fwidth any all min max pow atan2 step dot cross reflect ",
         " clamp mix smoothstep textureSample textureSampleLevel textureLoad atomicStore ",
@@ -168,6 +168,9 @@ fn wgsl_unary(op: Unary, arg: Value) -> String {
     }
     if op == Rsqrt {
         return "inverseSqrt(v\(a))"
+    }
+    if op == RoundF16 {
+        return "f32(f16(v\(a)))"
     }
     if op == RoundEven {
         return "round(v\(a))"
@@ -374,6 +377,7 @@ fn wgsl_source(
     }
     let slots = wgsl_slots(p.push_words, meta.uses)?
     let mut out = string.new()
+    if requires_f16(p) { string.push(mut out, "enable f16;\n") }
     let returns_value = wgsl_signature(p, slots, immediates, mut out)
     // Keep literal let bindings in scope. Substituting their text can change
     // WGSL runtime expressions into constant expressions with different rules.

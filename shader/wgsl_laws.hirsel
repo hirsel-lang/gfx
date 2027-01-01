@@ -190,3 +190,37 @@ fn wgsl_literals_keep_their_type_scope_and_original_instruction() {
     }
     assert(d.reason == BadType && d.instruction == 2)
 }
+
+@test
+fn half_rounding_requires_only_the_selected_stages_device_features() {
+    for half in [false, true] {
+        let mut p = shader.program("narrow", Compute(x: 1, y: 1, z: 1), 2)
+        let input = shader.push(0, mut p)
+        let output = shader.push(1, mut p)
+        let x = shader.bits(Float, input, mut p)
+        let y = if half { shader.unary(RoundF16, x, mut p) } else { x }
+        shader.store(output, shader.uint(0, mut p), shader.bits(Uint, y, mut p), mut p)
+        let source = result.unwrap(shader.wgsl(p, false))
+        assert(shader.requires_f16(p) == half)
+        assert(string.starts_with(source, "enable f16;\n") == half)
+        assert(string.contains(source, "f32(f16(") == half)
+        let c = result.unwrap(shader.compile(p))
+        assert(string.contains(c.metal, "float(half(") == half)
+        let mut arithmetic = false
+        let mut storage = false
+        let mut ops = 0u64
+        let mut i = 5u64
+        while i < list.len(c.words) {
+            let count: u64 = int.widen(c.words[i] >> 16)
+            assert(count > 0 && count <= list.len(c.words) - i)
+            let op = c.words[i] & 65535
+            if op == 17 {
+                arithmetic = arithmetic || c.words[i+1] == 9
+                storage = storage || c.words[i+1] == 4433
+            } else if op == 115 { ops += 1 }
+            i += count
+        }
+        assert(arithmetic == half && storage == half)
+        assert(ops == (if half { 2u64 } else { 0u64 }))
+    }
+}
