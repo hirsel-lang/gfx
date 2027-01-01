@@ -427,9 +427,25 @@ pub fn artifact(p: Program) -> Result[Artifact, Diagnostic] {
     Ok(Artifact(compiled: take compiled, metadata: take metadata))
 }
 
+/// Compile just the Vulkan module, without constructing a Metal source string.
+pub fn emit_spirv(p: Program) -> Result[Bytes, Diagnostic] {
+    validate(p)?
+    Ok(words_le(spirv(p, resources(p))))
+}
+
+/// Compile just the Metal library source, without constructing a SPIR-V module.
+pub fn emit_msl(p: Program) -> Result[String, Diagnostic] {
+    validate(p)?
+    Ok(metal_source(p, resources(p)))
+}
+
 pub fn bytes_le(compiled: Compiled) -> Bytes {
-    let mut data: Bytes = list.with_capacity(4 * list.len(compiled.words))
-    for word in compiled.words {
+    words_le(compiled.words)
+}
+
+fn words_le(words: List[u32]) -> Bytes {
+    let mut data: Bytes = list.with_capacity(4 * list.len(words))
+    for word in words {
         std.codec.put_u32(mut data, word)
     }
     take data

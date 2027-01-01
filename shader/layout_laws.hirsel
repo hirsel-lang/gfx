@@ -1,6 +1,9 @@
 fn layout_refusals() {
     let huge = shader.program("huge", Compute(x: 65536, y: 1, z: 65536), 0)
     rejects(huge, BadLayout)
+    assert(result.is_err(shader.validated_layout(huge)))
+    assert(result.is_err(shader.emit_spirv(huge)))
+    assert(result.is_err(shader.emit_msl(huge)))
     let mut overflow = shader.program("overflow", Compute(x: 1, y: 1, z: 1), 0)
     let _ = shader.shared_array(shader.F3, 0x0fffffff, mut overflow)
     let _ = shader.shared_array(shader.U, 4, mut overflow)
@@ -53,6 +56,9 @@ fn artifact_layout() {
     assert(shader.layout(a).uses[0].word == Some(5))
     let c = result.unwrap(shader.compile(p))
     assert(shader.msl(a) == c.metal && shader.spirv_bytes(a) == shader.bytes_le(c))
+    assert(result.unwrap(shader.emit_spirv(p)) == shader.spirv_bytes(a))
+    assert(result.unwrap(shader.emit_msl(p)) == shader.msl(a))
+    assert(result.unwrap(shader.validated_layout(p)).uses == shader.layout(a).uses)
     let mut at = 5u64
     let mut found = false
     while at < list.len(c.words) {

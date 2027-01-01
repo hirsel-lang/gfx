@@ -335,7 +335,8 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
     Ok(())
 }
 
-fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
+/// Check a program and return its interface without emitting any target code.
+pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
     if !identifier(p.name) {
         return Error(Diagnostic(instruction: 0, reason: BadName))
     }
