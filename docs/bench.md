@@ -34,7 +34,9 @@ done
 ```
 
 With `GFX_CULL_BENCH` unset, the same SPIR-V and bindings select the
-correctness law covering 0, 1, 63, 64, 65 and mixed 65 inputs. The law requests
+correctness law covering 0, 1, 63, 64, 65 and mixed 65 inputs. A second case
+in the same law submits five independent jobs together, including a zero-count
+clear, a partial group, a mixed group and an all-rejected job. The law requests
 validation layers. The release benchmark runs without those layers.
 
 ## Workload and checks
@@ -78,3 +80,30 @@ Divide a median by the surviving record count for nanoseconds per output on
 nonempty workloads. Mapped copies on integrated devices include synchronization
 and host memory costs. This benchmark measures one synchronized submission at
 a time. It does not measure overlap with drawing or pipelined frame throughput.
+
+## Independent resident culls
+
+The `batch` rows compare the same 1, 4 or 8 jobs with serial submissions and
+one combined submission. Each job has 8,192 descriptors in its own input
+buffer, a job tag in the emitted chunk coordinates, its own visible records
+and its own indirect command. Only the pipeline and read-only planes are
+shared. One job gives a control with identical GPU work in both paths.
+
+The combined stream clears every indirect command, issues one transfer
+barrier and dispatches once per job. It waits once. The serial path repeats
+that sequence for each job and waits after each submission. Both use
+pre-encoded streams and dedicated buffers. Each iteration runs the scalar CPU
+reference first and alternates which GPU path goes first. Every GPU path
+starts with poisoned outputs and ends with a readback. The fixture oracle
+checks each job after every iteration, including a guard word past each
+20-byte command and a guard record past each visible buffer's usable range.
+
+Each time covers **all jobs** in the sample. Divide by `jobs` for cost per
+cull. `cpu_ns` covers the scalar loop with separate preallocated outputs.
+`serial_ns` sums each submit-through-completion interval. `batch_ns` measures
+the single submit-through-completion interval. `serial_dispatch_ns` sums the
+per-submission device intervals. `batch_dispatch_ns` spans all dispatches
+after the shared barrier. Poisoning, command preparation, timestamp retrieval,
+readback and verification are outside the timed intervals. These measurements
+estimate costs when independent work is already resident. They exclude work
+to prepare a frame, consume the indirect draws and present it.

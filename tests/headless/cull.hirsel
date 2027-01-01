@@ -25,7 +25,7 @@ fn uniforms() -> Bytes {
 
 // Plane x >= 0, eye at the origin. Every fourth mixed block survives, followed by
 // one empty block, one back face, and one entirely outside the plane.
-fn blocks(n: u32, stride: u32) -> Bytes {
+fn blocks(n: u32, stride: u32, tag: u32) -> Bytes {
     let mut data: Bytes = []
     for i in 0u32 .. n {
         let kind = if stride == 0 {
@@ -57,7 +57,7 @@ fn blocks(n: u32, stride: u32) -> Bytes {
             float.to_bits32(1.0),
             float.to_bits32(1.0),
             count | (direction << 8),
-            13u32 + i,
+            13u32 + i + tag,
             0xffffffffu32 - i,
             i * 41u32,
             0u32,
@@ -68,7 +68,7 @@ fn blocks(n: u32, stride: u32) -> Bytes {
     take data
 }
 
-fn verify(records: Bytes, args: Bytes, count: u32, stride: u32) -> u32 {
+fn verify(records: Bytes, args: Bytes, count: u32, stride: u32, tag: u32) -> u32 {
     let survivors = if stride == 0 {
         0
     } else {
@@ -88,6 +88,9 @@ fn verify(records: Bytes, args: Bytes, count: u32, stride: u32) -> u32 {
         fail("count=\(count) stride=\(stride) indices=\(indices) instances=\(instances)")
     }
     assert(list.slice(args, 8, 20) == filled_bytes(12, 0))
+    for i in 20u64 .. list.len(args) {
+        assert(args[i] == 0xcd)
+    }
     let mut seen: List[bool] = list.filled(int.widen(count), false)
     let written: u64 = int.widen(survivors)
     for slot in 0u64 .. written {
@@ -101,7 +104,7 @@ fn verify(records: Bytes, args: Bytes, count: u32, stride: u32) -> u32 {
         let expected = [
             64u32 * i,
             1u32 + i % 64,
-            13u32 + i,
+            13u32 + i + tag,
             0xffffffffu32 - i,
             i * 41u32,
             6u32,
@@ -137,6 +140,26 @@ fn cull_commands(
     let mut enc = gpu.gfx_core_cmd.new_encoder(256)
     gpu.gfx_core_cmd.fill_zero(mut enc, gpu.buffer_id(draw), 0, 20)
     gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
+    if timestamps {
+        gpu.gfx_core_cmd.timestamp(mut enc, 0)
+    }
+    let groups = dispatch_cull(mut enc, pipeline, input, planes, visible, draw, count, capacity)?
+    if timestamps {
+        gpu.gfx_core_cmd.timestamp(mut enc, 1)
+    }
+    Ok((gpu.gfx_core_cmd.finish(take enc), groups))
+}
+
+fn dispatch_cull(
+    mut enc: gpu.gfx_core_cmd.Encoder,
+    pipeline: gpu.Pipeline,
+    input: gpu.Buffer,
+    planes: gpu.Buffer,
+    visible: gpu.Buffer,
+    draw: gpu.Buffer,
+    count: u32,
+    capacity: u64,
+) -> Result[u32, gpu.GfxError] {
     let groups = option
         .unwrap(bindings.groups_cs_voxel_cull(
         count,
@@ -159,15 +182,126 @@ fn cull_commands(
                 block_count: count,
             ),
         ))
-        if timestamps {
-            gpu.gfx_core_cmd.timestamp(mut enc, 0)
-        }
         gpu.dispatch_checked(mut enc, pipeline, groups, 1, 1, push)?
-        if timestamps {
-            gpu.gfx_core_cmd.timestamp(mut enc, 1)
-        }
     }
-    Ok((gpu.gfx_core_cmd.finish(take enc), groups))
+    Ok(groups)
+}
+
+type Cull {
+    count: u32,
+    stride: u32,
+    tag: u32,
+    source: Bytes,
+    input: gpu.Buffer,
+    visible: gpu.Buffer,
+    draw: gpu.Buffer
+}
+
+fn new_cull(mut ctx: gpu.Context, count: u32, stride: u32, tag: u32) -> Result[Cull, gpu.GfxError] {
+    let n: u64 = int.widen(count)
+    let source = blocks(count, stride, tag)
+    let input = gpu.create_buffer(mut ctx, order.max(1u64, n) * 48, gpu.USAGE_STORAGE)?
+    if count > 0 {
+        gpu.upload_u8(mut ctx, input, 0, source)?
+    }
+    let usage = gpu.USAGE_STORAGE | gpu.USAGE_READBACK
+    Ok(Cull(
+        count: count,
+        stride: stride,
+        tag: tag,
+        source: take source,
+        input: take input,
+        visible: gpu.create_buffer(mut ctx, (n + 1) * RECORD, usage)?,
+        draw: gpu.create_buffer(mut ctx, 24, usage | gpu.USAGE_INDIRECT)?,
+    ))
+}
+
+fn batch_commands(
+    pipeline: gpu.Pipeline,
+    planes: gpu.Buffer,
+    jobs: List[Cull],
+    start: u64,
+    end: u64,
+    timestamps: bool,
+) -> Result[Bytes, gpu.GfxError] {
+    assert(start < end && end <= list.len(jobs))
+    let mut enc = gpu.gfx_core_cmd.new_encoder(256 * (end - start))
+    for i in start .. end {
+        gpu.gfx_core_cmd.fill_zero(mut enc, gpu.buffer_id(jobs[i].draw), 0, 20)
+    }
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
+    if timestamps {
+        gpu.gfx_core_cmd.timestamp(mut enc, 0)
+    }
+    for i in start .. end {
+        let job = view jobs[i]
+        let _ = dispatch_cull(
+            mut enc,
+            pipeline,
+            job.input,
+            planes,
+            job.visible,
+            job.draw,
+            job.count,
+            gpu.buffer_size(job.visible) - RECORD,
+        )?
+    }
+    if timestamps {
+        gpu.gfx_core_cmd.timestamp(mut enc, 1)
+    }
+    Ok(gpu.gfx_core_cmd.finish(take enc))
+}
+
+fn run_culls(
+    mut ctx: gpu.Context,
+    clock: Clock,
+    jobs: List[Cull],
+    count: u64,
+    streams: List[Bytes],
+) -> Result[(u64, u64), gpu.GfxError] {
+    for i in 0u64 .. count {
+        let job = view jobs[i]
+        gpu.upload_u8(mut ctx, job.visible, 0, filled_bytes(gpu.buffer_size(job.visible), 0xcd))?
+        gpu.upload_u8(mut ctx, job.draw, 0, filled_bytes(24, 0xcd))?
+    }
+    let idle = gpu.idle_wait_count(ctx)?
+    let mut elapsed = 0u64
+    let mut device = 0u64
+    for commands in streams {
+        let before = host.mono_ns(clock)
+        let ticket = gpu.compute_submit(mut ctx, commands)?
+        let done = gpu.compute_wait(
+            mut ctx,
+            ticket,
+            1000000000,
+            scoped fn(ns: u64) {
+                std.clock.sleep_ns(clock, ns)
+            },
+        )?
+        elapsed += host.mono_ns(clock) - before
+        if let TimedOut = done {
+            fail("resident cull timed out")
+        }
+        device += device_time(mut ctx, ticket)?
+    }
+    assert(gpu.idle_wait_count(ctx)? == idle)
+    for i in 0u64 .. count {
+        let job = view jobs[i]
+        let mut args = filled_bytes(24, 0)
+        let mut records = filled_bytes(gpu.buffer_size(job.visible), 0)
+        gpu.download_u8(mut ctx, job.draw, 0, mut args)?
+        gpu.download_u8(mut ctx, job.visible, 0, mut records)?
+        let _ = verify(records, args, job.count, job.stride, job.tag)
+    }
+    Ok((elapsed, device))
+}
+
+fn device_time(mut ctx: gpu.Context, ticket: gpu.ComputeSubmission) -> Result[u64, gpu.GfxError] {
+    match gpu.gpu_time(mut ctx, gpu.submission_id(ticket), 0, 1)? {
+        Nanoseconds(ns) => Ok(result.unwrap(float.to_int(float.round(ns)))),
+        Unsupported => Ok(0),
+        NotReady | Expired => fail("missing timestamp on completed submission"),
+    }
 }
 
 @test
@@ -210,7 +344,7 @@ fn generated_cull(
         } else {
             1u32
         }
-        gpu.upload_u8(mut ctx, input, 0, blocks(int.narrow(CAPACITY), stride))?
+        gpu.upload_u8(mut ctx, input, 0, blocks(int.narrow(CAPACITY), stride, 0))?
         gpu.upload_u8(mut ctx, visible, 0, filled_bytes(gpu.buffer_size(visible), 0xcd))?
         gpu.upload_u8(mut ctx, draw, 0, filled_bytes(20, 0xcd))?
         let (
@@ -241,11 +375,23 @@ fn generated_cull(
         let mut records = filled_bytes(gpu.buffer_size(visible), 0)
         gpu.download_u8(mut ctx, draw, 0, mut args)?
         gpu.download_u8(mut ctx, visible, 0, mut records)?
-        let instances = verify(records, args, count, stride)
+        let instances = verify(records, args, count, stride, 0)
         report(
             out, "count=\(count) mixed=\(mixed) groups=\(groups) records=\(instances / 64) instances=\(instances)",
         )
     }
+    let mut jobs: List[Cull] = []
+    for (
+        count,
+        stride,
+    ) in [(0u32, 1u32), (63u32, 1u32), (64u32, 4u32), (65u32, 0u32), (65u32, 1u32)] {
+        let take job = new_cull(mut ctx, count, stride, int.narrow(list.len(jobs)))?
+        list.push(mut jobs, take job)
+    }
+    let n = list.len(jobs)
+    let stream = batch_commands(pipeline, planes, jobs, 0, n, caps.timestamp_valid_bits > 0)?
+    let (_, ns) = run_culls(mut ctx, clock, jobs, n, [stream])?
+    report(out, "batch=\(n) dispatch_ns=\(ns)")
     match gpu.validation_counts(ctx) {
         Ok(v) => {
             report(out, "validation errors=\(v.errors) warnings=\(v.warnings)")

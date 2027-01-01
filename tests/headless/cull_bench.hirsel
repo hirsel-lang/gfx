@@ -82,12 +82,61 @@ fn compact_cpu(data: Bytes, planes: Bytes, mut dst: Bytes, mut draw: Bytes) {
     list.set_word_le(mut draw, 16, 0u32)
 }
 
-fn device_time(mut ctx: gpu.Context, ticket: gpu.ComputeSubmission) -> Result[u64, gpu.GfxError] {
-    match gpu.gpu_time(mut ctx, gpu.submission_id(ticket), 0, 1)? {
-        Nanoseconds(ns) => Ok(result.unwrap(float.to_int(float.round(ns)))),
-        Unsupported => Ok(0),
-        NotReady | Expired => fail("missing timestamp on completed submission"),
+fn resident_batches(
+    mut ctx: gpu.Context,
+    clock: Clock,
+    out: Stdout,
+    pipeline: gpu.Pipeline,
+    planes: gpu.Buffer,
+    timestamps: bool,
+) -> Result[(), gpu.GfxError] {
+    let equations = uniforms()
+    gpu.upload_u8(mut ctx, planes, 0, equations)?
+    let width = bindings.local_size_cs_voxel_cull()[0]
+    report(
+        out,
+        "batch width stride jobs sample serial_first cpu_ns serial_ns batch_ns serial_dispatch_ns batch_dispatch_ns",
+    )
+    for stride in [1u32, 4u32, 0u32] {
+        let mut jobs: List[Cull] = []
+        let mut records: List[Bytes] = []
+        let mut args: List[Bytes] = []
+        let mut serial: List[Bytes] = []
+        for n in [1u64, 4u64, 8u64] {
+            for i in list.len(jobs) .. n {
+                let take job = new_cull(mut ctx, N, stride, int.narrow(i))?
+                list.push(mut records, filled_bytes(gpu.buffer_size(job.visible), 0xcd))
+                list.push(mut args, filled_bytes(24, 0xcd))
+                list.push(mut jobs, take job)
+                list.push(mut serial, batch_commands(pipeline, planes, jobs, i, i + 1, timestamps)?)
+            }
+            let batch: List[Bytes] = [batch_commands(pipeline, planes, jobs, 0, n, timestamps)?]
+            for sample in 0u64 .. WARM + SAMPLES {
+                let before = host.mono_ns(clock)
+                for i in 0u64 .. n {
+                    compact_cpu(jobs[i].source, equations, mut records[i], mut args[i])
+                }
+                let cpu = host.mono_ns(clock) - before
+                for i in 0u64 .. n {
+                    let _ = verify(records[i], args[i], N, stride, jobs[i].tag)
+                }
+                let serial_first = sample % 2 == 0
+                let ((s, sd), (b, bd)) = if serial_first {
+                    let single = run_culls(mut ctx, clock, jobs, n, serial)?
+                    (single, run_culls(mut ctx, clock, jobs, n, batch)?)
+                } else {
+                    let combined = run_culls(mut ctx, clock, jobs, n, batch)?
+                    (run_culls(mut ctx, clock, jobs, n, serial)?, combined)
+                }
+                if sample >= WARM {
+                    report(
+                        out, "batch \(width) \(stride) \(n) \(sample - WARM) \(serial_first) \(cpu) \(s) \(b) \(sd) \(bd)",
+                    )
+                }
+            }
+        }
     }
+    Ok(())
 }
 
 fn benchmark(
@@ -136,7 +185,7 @@ fn benchmark(
     let mut args = filled_bytes(20, 0)
     let mut records = filled_bytes(capacity + RECORD, 0xcd)
     for stride in [1u32, 4u32, 0u32] {
-        let source = blocks(N, stride)
+        let source = blocks(N, stride, 0)
         let mut cpu_records = filled_bytes(capacity + RECORD, 0xcd)
         let mut cpu_args = filled_bytes(20, 0xcd)
         let mut timings: List[Inline[u64, 10]] = []
@@ -150,7 +199,7 @@ fn benchmark(
             let cpu_start = host.mono_ns(clock)
             compact_cpu(source, equations, mut cpu_records, mut cpu_args)
             let cpu_ns = host.mono_ns(clock) - cpu_start
-            let expected = verify(cpu_records, cpu_args, N, stride)
+            let expected = verify(cpu_records, cpu_args, N, stride, 0)
             survivors = expected / 64
             let before = host.mono_ns(clock)
             gpu.upload_u8(mut ctx, input, 0, source)?
@@ -179,7 +228,7 @@ fn benchmark(
             gpu.download_u8(mut ctx, visible, 0, mut records)?
             let after = host.mono_ns(clock)
             let dispatch_ns = device_time(mut ctx, ticket)?
-            assert(verify(records, args, N, stride) == expected && args == cpu_args)
+            assert(verify(records, args, N, stride, 0) == expected && args == cpu_args)
             if sample >= WARM {
                 list.push(
                     mut timings,
@@ -225,7 +274,7 @@ fn benchmark(
         assert(gpu.idle_wait_count(ctx)? == idle)
         gpu.download_u8(mut ctx, draw, 0, mut args)?
         gpu.download_u8(mut ctx, visible, 0, mut records)?
-        assert(verify(records, args, N, stride) == survivors * 64 && args == cpu_args)
+        assert(verify(records, args, N, stride, 0) == survivors * 64 && args == cpu_args)
         for i in 0u64 .. SAMPLES {
             let mut line = "raw \(local[0]) \(stride) \(survivors) \(i)"
             for ns in timings[i] {
@@ -244,6 +293,7 @@ fn benchmark(
         }
         report(out, summary)
     }
+    resident_batches(mut ctx, clock, out, pipeline, planes, timestamps)?
     gpu.destroy_pipeline(mut ctx, take pipeline)?
     gpu.destroy(take ctx)
     Ok(())
