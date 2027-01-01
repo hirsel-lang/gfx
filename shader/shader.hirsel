@@ -270,7 +270,7 @@ pub fn unary(op: Unary, x: Value, mut p: Program) -> Value {
 }
 
 pub fn binary(op: Binary, x: Value, y: Value, mut p: Program) -> Value {
-    if op == Rem && x.ty.kind == Uint && x.ty == y.ty {
+    if (op == Rem || op == Div) && x.ty.kind == Uint && x.ty == y.ty {
         if let Some(divisor) = constant_uint(y, p) {
             if divisor == 0 {
                 return leaf(Invalid, x.ty, mut p)
@@ -278,7 +278,7 @@ pub fn binary(op: Binary, x: Value, y: Value, mut p: Program) -> Value {
         } else {
             let one = splat(uint(1, mut p), y.ty.lanes, mut p)
             let safe = emit(Two(Max), y.ty, y, one, NONE, NONE, mut p)
-            return emit(Two(Rem), x.ty, x, safe, NONE, NONE, mut p)
+            return emit(Two(op), x.ty, x, safe, NONE, NONE, mut p)
         }
     }
     let ty = match op {

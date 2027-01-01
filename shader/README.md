@@ -22,6 +22,8 @@ Write the returned source into a consumer module. It needs only `std@1` and prov
 
 For in-memory use, `let asset = shader.embed(textured())` freezes the same data at initialization. Read the fields with `bytebuf.as_bytes(asset.spirv)`, `asset.metal` and `bytebuf.as_bytes(asset.entry)`. Hirsel constant evaluation cannot run this builder yet. The library never runs a compiler tool or loads a shader file.
 
+Unsigned `Div` and `Rem` share one divisor rule. A scalar zero literal is rejected. Each dynamic zero lane uses a divisor of one, yielding the dividend for division and zero for remainder. The rules apply to SPIR-V, MSL and WGSL.
+
 ## Native dispatch and resource access
 
 `let a = shader.artifact(p)?` validates the program and returns an opaque value containing the entry layout and native shader outputs. `shader.spirv_bytes(a)` returns little-endian SPIR-V 1.6 and `shader.msl(a)` returns Metal 3 source. For compute, pass `a` to `gfx.create_checked_compute_pipeline(mut ctx, a)?`. Load the matching library first on Metal.
