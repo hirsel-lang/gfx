@@ -272,6 +272,7 @@ async function loadDecoder(source) {
  * is a status code and whose message names the missing capability.
  *   opts.width, opts.height  headless extent (canvas mode reads the canvas)
  *   opts.flags               HGFX_FLAG_*
+ *   opts.shaders             stages from hirsel-gpu web, selected before device creation
  *   opts.canvas              HTMLCanvasElement or OffscreenCanvas (omit with FLAG_HEADLESS)
  *   opts.arenaBytes          general buffer region (default 64 MiB)
  *   opts.atomicBytes         region for HGFX_USAGE_INDIRECT buffers (default 1 MiB)
@@ -301,6 +302,10 @@ export async function create(opts = {}) {
   const L = adapter.limits;
   const maxImmediateSize = L.maxImmediateSize > 0 ? L.maxImmediateSize : 0;
   const features = ['indirect-first-instance'];
+  if (opts.shaders?.some(stage => stage.requiredFeatures?.includes('shader-f16'))) {
+    if (!adapter.features.has('shader-f16')) fail(ERR_UNSUPPORTED, 'WebGPU adapter lacks shader-f16');
+    features.push('shader-f16');
+  }
   if (adapter.features.has('float32-filterable')) features.push('float32-filterable');
   const requiredLimits = {
     maxStorageBufferBindingSize: L.maxStorageBufferBindingSize,

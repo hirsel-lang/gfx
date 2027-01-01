@@ -60,6 +60,7 @@ pub type Unary: key =
     | Floor
     | Ceil
     | RoundEven
+    | RoundF16
     | Fract
     | Sin
     | Cos
@@ -180,6 +181,13 @@ pub fn program(name: String, stage: Stage, push_words: u32) -> Program {
     )
 }
 
+pub fn requires_f16(p: Program) -> bool noalloc {
+    for n in p.nodes {
+        if n.code == One(RoundF16) { return true }
+    }
+    false
+}
+
 pub fn instruction_count(p: Program) -> u64 {
     list.len(p.nodes)
 }
@@ -251,6 +259,7 @@ pub fn unary(op: Unary, x: Value, mut p: Program) -> Value {
             | shader.Sign
             | shader.Floor
             | shader.Ceil
+            | shader.RoundF16
             | shader.RoundEven
             | shader.Fract
             | shader.Sin

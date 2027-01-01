@@ -56,6 +56,7 @@ enum {
     HGFX_FLAG_VALIDATION      = 1u << 2,
     HGFX_FLAG_FAIL_ON_PSO_MISS = 1u << 3,
     HGFX_FLAG_HEADLESS        = 1u << 4, /* offscreen device without WSI / window */
+    HGFX_FLAG_SHADER_F16      = 1u << 6, /* pipeline set uses Float16 and StorageBuffer16BitAccess */
     HGFX_FLAG_VALIDATION_INFO = 1u << 5, /* Vulkan validation, including INFO */
 };
 

@@ -1008,11 +1008,15 @@ void *hgfx_create(
     VkPhysicalDeviceFeatures2 feat2;
     memset(&feat2, 0, sizeof(feat2));
     feat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    feat2.pNext = &feat12;
+    VkPhysicalDeviceVulkan11Features feat11 = {0};
+    feat11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    feat11.pNext = &feat12;
+    feat2.pNext = &feat11;
     ctx->fn.vkGetPhysicalDeviceFeatures2(ctx->phys, &feat2);
 
     if (!feat13.dynamicRendering || !feat13.synchronization2 || !feat12.timelineSemaphore ||
-        !feat12.descriptorIndexing)
+        !feat12.descriptorIndexing ||
+        ((flags & HGFX_FLAG_SHADER_F16) && (!feat12.shaderFloat16 || !feat11.storageBuffer16BitAccess)))
     {
         hgfx_destroy(ctx);
         return NULL;
@@ -1075,6 +1079,10 @@ void *hgfx_create(
     en11.sType                = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
     en11.pNext                = &en12;
     en11.shaderDrawParameters = VK_TRUE;
+    if (flags & HGFX_FLAG_SHADER_F16) {
+        en11.storageBuffer16BitAccess = VK_TRUE;
+        en12.shaderFloat16 = VK_TRUE;
+    }
 
     VkPhysicalDeviceFeatures2 en2;
     memset(&en2, 0, sizeof(en2));

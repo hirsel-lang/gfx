@@ -53,6 +53,8 @@ const GROUP_SCOPE: u32 = 98
 
 const GROUP_ACQUIRE_RELEASE: u32 = 99
 
+const F16_ID: u32 = 100
+
 const VALUE_BASE: u32 = 100
 
 type Branch {
@@ -230,15 +232,16 @@ fn descriptor(
 
 const MAX_RESOURCE_ANNOTATIONS: u64 = 23 + 8 + 8 + 12 + 4
 
-const MAX_GLOBAL_DECLARATIONS: u64 = 282 + 22 + 21 + 21 + 19
+const MAX_GLOBAL_DECLARATIONS: u64 = 285 + 22 + 21 + 21 + 19
 
 const MAX_RESOURCE_VARIABLES: u64 = 4
 
 const FUNCTION_WORDS: u64 = 5 + 2 + 1 + 1
 
-const MAX_PREFIX_WORDS: u64 = 5 + 8 + 6 + 3 + 1 + 6
+const MAX_PREFIX_WORDS: u64 = 5 + 12 + 6 + 3 + 1 + 6
 
 type Resources {
+    half: bool,
     buffers: bool,
     writes_buffers: bool,
     buffers4: bool,
@@ -256,6 +259,7 @@ type Resources {
 
 fn resources(p: Program) -> Resources noalloc {
     let mut r = Resources(
+        half: requires_f16(p),
         buffers: false,
         writes_buffers: false,
         buffers4: false,
@@ -368,6 +372,7 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
     inst1(mut m.globals, 19, VOID_ID)
     inst2(mut m.globals, 33, FN_TYPE, VOID_ID)
     inst2(mut m.globals, 22, tid(F), 32)
+    if r.half { inst2(mut m.globals, 22, F16_ID, 16) }
     inst3(mut m.globals, 21, tid(U), 32, 0)
     inst3(mut m.globals, 21, tid(I), 32, 1)
     inst1(mut m.globals, 20, tid(B))
@@ -626,7 +631,13 @@ fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
             }
             inst3(mut m.body, op, ty, id, a)
         },
-        One(op) => calc1(unary_op(op, kind), ty, id, a, mut m.body),
+        One(op) => if op == RoundF16 {
+            let half = fresh(mut m)
+            inst3(mut m.body, 115, F16_ID, half, a)
+            inst3(mut m.body, 115, ty, id, half)
+        } else {
+            calc1(unary_op(op, kind), ty, id, a, mut m.body)
+        },
         Two(op) => {
             calc2(binary_op(op, kind), ty, id, a, b, mut m.body)
             if protected_math(p, n) {
@@ -804,6 +815,10 @@ fn spirv(p: Program, r: Resources) -> Words {
     put_word(mut out, m.next)
     put_word(mut out, 0)
     inst1(mut out, 17, 1)
+    if r.half {
+        inst1(mut out, 17, 9)
+        inst1(mut out, 17, 4433)
+    }
     if r.buffers || r.buffers4 || r.textures {
         inst1(mut out, 17, 5301)
     }

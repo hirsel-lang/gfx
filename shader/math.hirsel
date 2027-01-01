@@ -57,6 +57,7 @@ fn unary_op(op: Unary, kind: Scalar) -> Operation noalloc {
         ),
         Floor => glsl_op(8, "floor"),
         Ceil => glsl_op(9, "ceil"),
+        RoundF16 => intrinsic(115, "half"),
         RoundEven => glsl_op(2, "rint"),
         Fract => glsl_op(10, "fract"),
         Sin => glsl_op(13, "sin"),

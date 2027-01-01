@@ -162,6 +162,7 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
                 _ => "\(ty)(v\(a), v\(b), v\(c), v\(d))",
             }
         },
+        One(RoundF16) => "float(half(v\(a)))",
         One(FirstBitLow) => "v\(a) == 0u ? 0xffffffffu : ctz(v\(a))",
         One(Sign) if kind == Sint => {
             let ty = metal_type(n.ty)
@@ -211,6 +212,7 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
                     | shader.Sign
                     | shader.Floor
                     | shader.Ceil
+                    | shader.RoundF16
                     | shader.RoundEven
                     | shader.Fract
                     | shader.Sin

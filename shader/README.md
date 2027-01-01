@@ -116,3 +116,13 @@ On Apple hardware, pass `library.metal` to `MTLDevice.makeLibrary(source:options
 The [graphics examples](graphics_law.hirsel) also cover a full-screen triangle and display grade, a water vertex transform, a depth fragment and a filtered atlas fragment. The last combines a shadow texel read with a bit-mask loop and explicit-LOD distance-field sampling. It exercises shader operations in isolation from the full material and lighting passes.
 
 The [voxel examples](voxel_law.hirsel) share packed Quad8 corner selection, ambient occlusion and face orientation across three instanced vertex programs. The sun pass reads full blocks, the main pass reads compacted blocks and the glass pass unpacks signed coordinates from translucent instance records.
+
+For a scalar float, `shader.unary(RoundF16, x, mut p)` rounds to binary16
+and returns that value in a float register. `shader.requires_f16(p)` reports
+whether this stage needs half precision. WGSL then includes `enable f16;`
+and SPIR-V declares Float16 and StorageBuffer16BitAccess. A program without
+that operation requests neither capability. Before creating a Vulkan
+device, combine the feature requirements of the stages that will run on
+it and set `HGFX_FLAG_SHADER_F16` if any requires it. Pass the selected
+hirsel-gpu web stage objects in `opts.shaders` when creating a WebGPU
+device. An adapter missing a requested feature is rejected before use.
