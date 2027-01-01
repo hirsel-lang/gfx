@@ -1,0 +1,231 @@
+//! One indexed-draw stream per dispatch. Each live invocation contributes one packed record.
+
+type CompactLayout {
+    output: u32,
+    indirect: u32,
+    count: u32,
+    scale: u32,
+    stride: u32,
+    width: u32,
+    start: u64,
+    finish: u64
+}
+
+pub type CompactBinding {
+    count: u32,
+    capacity: u64,
+    output: u32,
+    indirect: u32,
+    indirect_bytes: u64,
+    cleared: bool
+}
+
+pub type CompactDispatch: key {
+    groups: u32,
+    max_instances: u32
+}
+
+pub fn constant_uint(value: Value, p: Program) -> Option[u32] {
+    if value.ty == U && value.id != 0 && int.widen(value.id) <= list.len(p.nodes) {
+        let n = p.nodes[value.id - 1]
+        if n.ty == U {
+            if let Literal(word) = n.code {
+                return Some(word)
+            }
+        }
+    }
+    None
+}
+
+fn validate_compaction(p: Program) -> Result[(), Diagnostic] {
+    if let Some(layout) = p.compaction {
+        for i in 0u64 .. list.len(p.nodes) {
+            if i >= layout.start && i < layout.finish {
+                continue
+            }
+            let n = p.nodes[i]
+            if n.code == Store || n.code == Store4 || n.code == AtomicAdd {
+                return Error(Diagnostic(instruction: i + 1, reason: BadLayout))
+            }
+            if n.code == Load || n.code == Load4 {
+                let word = binding_word(p, n.args[0])
+                if word == None
+                    || word == Some(layout.output)
+                    || word == Some(layout.indirect)
+                    || word == Some(layout.count) {
+                    return Error(Diagnostic(instruction: i + 1, reason: BadLayout))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn compact_input(port: Port, ty: Ty, mut p: Program) -> Value {
+    for i in 0u64 .. list.len(p.nodes) {
+        if p.nodes[i].code == Input(port) {
+            return Value(id: int.narrow(i + 1), ty)
+        }
+    }
+    input(port, ty, mut p)
+}
+
+/// Compact at entry scope, once, after all candidate records have been computed.
+/// Only lanes below count may reserve a record, including in the last partial group.
+pub fn compact(
+    output: Value,
+    indirect: Value,
+    count: Value,
+    keep: Value,
+    scale: Value,
+    vertices: Value,
+    words: List[Value],
+    mut p: Program,
+) -> Result[(), String] {
+    let Compute(x, y, z) = p.stage else {
+        return Error("compaction requires a compute entry")
+    }
+    if x == 0 || y != 1 || z != 1 {
+        return Error("compaction requires a nonempty one-dimensional workgroup")
+    }
+    if let Some(_) = p.compaction {
+        return Error("a dispatch may compact only once")
+    }
+    let mut depth = 0u64
+    for n in p.nodes {
+        if n.code == BeginIf || n.code == BeginLoop {
+            depth += 1
+        } else if n.code == End {
+            if depth == 0 {
+                return Error("unmatched end before compaction")
+            }
+            depth -= 1
+        }
+    }
+    if depth != 0 {
+        return Error("all lanes must reach compaction at entry scope")
+    }
+    let Some(dst) = binding_word(p, output) else {
+        return Error("compaction output must be a direct binding")
+    }
+    let Some(args) = binding_word(p, indirect) else {
+        return Error("indirect draw buffer must be a direct binding")
+    }
+    let Some(size) = binding_word(p, count) else {
+        return Error("compaction count must be a direct parameter")
+    }
+    if dst == args || dst == size || args == size {
+        return Error("compaction output, indirect draw and count require distinct parameters")
+    }
+    let factor = option.unwrap_or(constant_uint(scale, p), 0u32)
+    if factor == 0 || option.unwrap_or(constant_uint(vertices, p), 0u32) == 0 {
+        return Error("instance scale and draw index count must be positive u32 literals")
+    }
+    if keep.ty != B || list.is_empty(words) || list.len(words) > 200000 {
+        return Error("compaction requires a boolean predicate and a nonempty record")
+    }
+    for word in words {
+        if word.ty != U {
+            return Error("compaction records must contain only u32 words")
+        }
+    }
+    let start = list.len(p.nodes)
+    let stride: u32 = int.narrow(list.len(words))
+    let grid = compact_input(GridId, U3, mut p)
+    let lane_id = compact_input(LocalIndex, U, mut p)
+    let index = lane(grid, 0, mut p)
+    let zero = uint(0, mut p)
+    let one = uint(1, mut p)
+    let leader = binary(Eq, lane_id, zero, mut p)
+    let live = binary(And, binary(Lt, index, count, mut p), keep, mut p)
+    let total = shared_word(mut p)
+    let first = shared_word(mut p)
+    let rank = local(zero, mut p)
+    begin_if(leader, mut p)
+    shared_store(total, zero, mut p)
+    end(mut p)
+    group_barrier(mut p)
+
+    begin_if(live, mut p)
+    set(rank, shared_add(total, one, mut p), mut p)
+    end(mut p)
+    group_barrier(mut p)
+
+    let survivors = shared_load(total, mut p)
+    let nonempty = binary(Gt, survivors, zero, mut p)
+    begin_if(binary(And, leader, nonempty, mut p), mut p)
+    let delta = binary(Mul, survivors, scale, mut p)
+    let previous = atomic_add(indirect, one, delta, mut p)
+    begin_if(binary(Eq, previous, zero, mut p), mut p)
+    store(indirect, zero, vertices, mut p)
+    end(mut p)
+    shared_store(first, binary(Div, previous, scale, mut p), mut p)
+    end(mut p)
+    group_barrier(mut p)
+
+    begin_if(live, mut p)
+    let dest = binary(Add, shared_load(first, mut p), get(rank, mut p), mut p)
+    let base = binary(Mul, dest, uint(stride, mut p), mut p)
+    for i in 0u64 .. list.len(words) {
+        let address = binary(Add, base, uint(int.narrow(i), mut p), mut p)
+        store(output, address, words[i], mut p)
+    }
+    end(mut p)
+    p
+        .compaction = Some(CompactLayout(
+        output: dst,
+        indirect: args,
+        count: size,
+        scale: factor,
+        stride,
+        width: x,
+        start,
+        finish: list.len(p.nodes),
+    ))
+    Ok(())
+}
+
+fn compact_limit(layout: CompactLayout) -> u64 noalloc {
+    let width: u64 = int.widen(layout.width)
+    let scaled = 0xffffffffu64 / (int.widen(layout.scale) : u64)
+    let addressed = 0x100000000u64 / (int.widen(layout.stride) : u64)
+    let dispatched = (0x100000000u64 / width) * width
+    order.min(scaled, order.min(addressed, dispatched))
+}
+
+/// Capacities are bytes. The entire indexed draw command must have been reset before dispatch.
+pub fn compact_dispatch(p: Program, binding: CompactBinding) -> Option[CompactDispatch] noalloc {
+    let Some(layout) = p.compaction else {
+        return None
+    }
+    let count: u64 = int.widen(binding.count)
+    let width: u64 = int.widen(layout.width)
+    if !binding.cleared
+        || binding.output == binding.indirect
+        || binding.indirect_bytes < 20
+        || count > compact_limit(layout)
+        || binding.capacity < count * (int.widen(layout.stride) : u64) * 4 {
+        return None
+    }
+    Some(CompactDispatch(
+        groups: int.narrow((count + width - 1) / width),
+        max_instances: binding.count * layout.scale,
+    ))
+}
+
+pub fn compact_guard(p: Program, suffix: String) -> String {
+    let Some(layout) = p.compaction else {
+        return ""
+    }
+    let record_bytes = (int.widen(layout.stride) : u64) * 4
+    let mut out = "pub fn groups_\(suffix)(count: u32, capacity: u64, output: u32, indirect: u32, indirect_bytes: u64, cleared: bool) -> Option[u32] noalloc {\n"
+    string.push(mut out, "    let n: u64 = int.widen(count)\n")
+    string.push(mut out, "    if !cleared || output == indirect || indirect_bytes < 20u64\n")
+    string.push(
+        mut out, "        || n > \(compact_limit(layout))u64 || capacity < n * \(record_bytes)u64 { return None }\n",
+    )
+    string.push(
+        mut out, "    Some(int.narrow((n + \(layout.width - 1)u64) / \(layout.width)u64))\n}\n\n",
+    )
+    take out
+}

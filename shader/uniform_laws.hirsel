@@ -1,0 +1,261 @@
+fn workgroup_program() -> P {
+    shader.program("convergence", Compute(x: 8, y: 1, z: 1), 1)
+}
+
+fn guarded_barrier(condition: V, mut p: P) {
+    shader.begin_if(condition, mut p)
+    shader.group_barrier(mut p)
+    shader.end(mut p)
+}
+
+fn control_error_at(p: P, instruction: u64) {
+    let Error(d) = shader.compile(p) else {
+        fail("nonuniform operation compiled")
+    }
+    assert(d.reason == BadControl && d.instruction == instruction)
+}
+
+fn branch_merges() {
+    let mut p = workgroup_program()
+    let index = shader.input(LocalIndex, shader.U, mut p)
+    let word = shader.push(0, mut p)
+    let zero = shader.uint(0, mut p)
+    let decision = shader.binary(Eq, word, zero, mut p)
+    let variable = shader.local(index, mut p)
+    shader.begin_if(decision, mut p)
+    shader.group_barrier(mut p)
+    shader.set(variable, zero, mut p)
+    shader.otherwise(mut p)
+    shader.set(variable, word, mut p)
+    shader.end(mut p)
+    let prior = shader.get(variable, mut p)
+    let leader = shader.binary(Eq, index, zero, mut p)
+    shader.begin_if(leader, mut p)
+    shader.set(variable, shader.uint(1, mut p), mut p)
+    shader.end(mut p)
+    shader.group_barrier(mut p)
+    guarded_barrier(shader.binary(Eq, prior, zero, mut p), mut p)
+    let split = shader.get(variable, mut p)
+    shader.set(variable, zero, mut p)
+    guarded_barrier(shader.binary(Eq, shader.get(variable, mut p), zero, mut p), mut p)
+    result.unwrap(shader.validate(p))
+    guarded_barrier(shader.binary(Eq, split, zero, mut p), mut p)
+    rejects(p, BadControl)
+
+    for in_then in [true, false] {
+        let mut q = workgroup_program()
+        let lane = shader.input(LocalIndex, shader.U, mut q)
+        let n = shader.push(0, mut q)
+        let state = shader.local(n, mut q)
+        shader.begin_if(shader.binary(Eq, n, shader.uint(0, mut q), mut q), mut q)
+        shader.set(
+            state,
+            if in_then {
+                lane
+            } else {
+                n
+            },
+            mut q,
+        )
+        shader.otherwise(mut q)
+        shader.set(
+            state,
+            if in_then {
+                n
+            } else {
+                lane
+            },
+            mut q,
+        )
+        shader.end(mut q)
+        guarded_barrier(shader.binary(Eq, shader.get(state, mut q), n, mut q), mut q)
+        rejects(q, BadControl)
+    }
+}
+
+fn iteration_exits() {
+    for before in [true, false] {
+        let mut p = workgroup_program()
+        let lane = shader.input(LocalIndex, shader.U, mut p)
+        let step = shader.local(shader.uint(0, mut p), mut p)
+        shader.begin_loop(mut p)
+        let i = shader.get(step, mut p)
+        let stop = shader.binary(Eq, lane, i, mut p)
+        if before {
+            shader.group_barrier(mut p)
+        }
+        shader.break_if(stop, mut p)
+        if !before {
+            shader.group_barrier(mut p)
+        }
+        shader.set(step, shader.binary(Add, i, shader.uint(1, mut p), mut p), mut p)
+        shader.end(mut p)
+        control_error_at(
+            p,
+            if before {
+                7
+            } else {
+                8
+            },
+        )
+    }
+    for leaving in [true, false] {
+        let mut p = workgroup_program()
+        let grid = shader.input(GridId, shader.U3, mut p)
+        let word = shader.push(0, mut p)
+        let zero = shader.uint(0, mut p)
+        let step = shader.local(zero, mut p)
+        shader.begin_loop(mut p)
+        let i = shader.get(step, mut p)
+        let first = shader.binary(Eq, i, zero, mut p)
+        shader.set(step, shader.binary(Add, i, shader.uint(1, mut p), mut p), mut p)
+        shader.begin_if(shader.binary(Eq, shader.lane(grid, 0, mut p), word, mut p), mut p)
+        shader.begin_if(first, mut p)
+        if leaving {
+            shader.break_if(first, mut p)
+        } else {
+            shader.continue_if(first, mut p)
+        }
+        shader.end(mut p)
+        shader.end(mut p)
+        shader.group_barrier(mut p)
+        shader.break_if(shader.unary(Not, first, mut p), mut p)
+        shader.end(mut p)
+        rejects(p, BadControl)
+    }
+}
+
+fn loop_values() {
+    let mut p = workgroup_program()
+    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let zero = shader.uint(0, mut p)
+    let one = shader.uint(1, mut p)
+    let count = shader.local(zero, mut p)
+    let next = shader.local(zero, mut p)
+    let last = shader.local(zero, mut p)
+    let bias = shader.local(zero, mut p)
+    shader.begin_loop(mut p)
+    shader.group_barrier(mut p)
+    shader.break_if(shader.binary(Gt, shader.get(count, mut p), zero, mut p), mut p)
+    shader.set(count, shader.get(next, mut p), mut p)
+    shader.set(next, shader.get(last, mut p), mut p)
+    shader.set(last, shader.binary(Add, lane, shader.get(bias, mut p), mut p), mut p)
+    shader.set(bias, one, mut p)
+    shader.end(mut p)
+    control_error_at(p, 9)
+
+    let mut q = workgroup_program()
+    let i = shader.input(LocalIndex, shader.U, mut q)
+    let n = shader.uint(0, mut q)
+    let counter = shader.local(n, mut q)
+    shader.begin_loop(mut q)
+    let current = shader.get(counter, mut q)
+    shader.break_if(shader.binary(Eq, i, current, mut q), mut q)
+    shader.set(counter, shader.binary(Add, current, shader.uint(1, mut q), mut q), mut q)
+    shader.end(mut q)
+    shader.group_barrier(mut q)
+    result.unwrap(shader.validate(q))
+    guarded_barrier(shader.binary(Eq, n, shader.get(counter, mut q), mut q), mut q)
+    rejects(q, BadControl)
+}
+
+fn transferred_values() {
+    let mut p = workgroup_program()
+    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let zero = shader.uint(0, mut p)
+    let limit = shader.push(0, mut p)
+    let step = shader.local(zero, mut p)
+    let state = shader.local(zero, mut p)
+    shader.begin_loop(mut p)
+    let i = shader.get(step, mut p)
+    shader.break_if(shader.binary(Ge, i, limit, mut p), mut p)
+    shader.set(step, shader.binary(Add, i, shader.uint(1, mut p), mut p), mut p)
+    guarded_barrier(shader.binary(Eq, shader.get(state, mut p), zero, mut p), mut p)
+    shader.set(state, lane, mut p)
+    shader.continue_if(shader.binary(Eq, i, zero, mut p), mut p)
+    shader.set(state, zero, mut p)
+    shader.end(mut p)
+    rejects(p, BadControl)
+
+    let mut q = workgroup_program()
+    let initial = shader.input(LocalIndex, shader.U, mut q)
+    let n = shader.uint(0, mut q)
+    let word = shader.push(0, mut q)
+    let variable = shader.local(initial, mut q)
+    shader.begin_loop(mut q)
+    shader.break_if(shader.binary(Eq, word, n, mut q), mut q)
+    shader.set(variable, n, mut q)
+    shader.break_if(shader.binary(Ne, word, n, mut q), mut q)
+    shader.end(mut q)
+    guarded_barrier(shader.binary(Eq, shader.get(variable, mut q), n, mut q), mut q)
+    rejects(q, BadControl)
+}
+
+fn reconverged_iteration() {
+    let mut p = workgroup_program()
+    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let zero = shader.uint(0, mut p)
+    let limit = shader.push(0, mut p)
+    let counter = shader.local(zero, mut p)
+    let split = shader.binary(Eq, lane, zero, mut p)
+    shader.begin_loop(mut p)
+    let i = shader.get(counter, mut p)
+    shader.break_if(shader.binary(Ge, i, limit, mut p), mut p)
+    shader.begin_if(split, mut p)
+    shader.begin_loop(mut p)
+    shader.break_if(split, mut p)
+    shader.end(mut p)
+    shader.end(mut p)
+    shader.group_barrier(mut p)
+    shader.set(counter, shader.binary(Add, i, shader.uint(1, mut p), mut p), mut p)
+    shader.continue_if(split, mut p)
+    shader.end(mut p)
+    shader.group_barrier(mut p)
+    result.unwrap(shader.validate(p))
+}
+
+fn fragment_quads() {
+    for op in [shader.Ddx, shader.Ddy, shader.Fwidth] {
+        let mut p = shader.program("quad", Fragment, 0)
+        let x = shader.input(Smooth(0), shader.F, mut p)
+        let positive = shader.binary(Gt, x, shader.real(0.0, mut p), mut p)
+        shader.begin_if(positive, mut p)
+        let _ = shader.unary(op, x, mut p)
+        shader.end(mut p)
+        shader.output(Color, shader.splat(x, 4, mut p), mut p)
+        control_error_at(p, 5)
+    }
+    for implicit in [true, false] {
+        let mut p = shader.program("texture", Fragment, 2)
+        let uv = shader.input(Smooth(0), shader.F2, mut p)
+        let t = shader.push(0, mut p)
+        let s = shader.push(1, mut p)
+        let zero = shader.real(0.0, mut p)
+        let x = shader.lane(uv, 0, mut p)
+        let split = shader.binary(Gt, x, zero, mut p)
+        shader.begin_if(split, mut p)
+        if implicit {
+            let _ = shader.sample(t, s, uv, mut p)
+        } else {
+            let _ = shader.sample_lod(t, s, uv, zero, mut p)
+        }
+        shader.end(mut p)
+        let color = shader.sample(t, s, uv, mut p)
+        shader.output(Color, shader.unary(Fwidth, color, mut p), mut p)
+        if implicit {
+            control_error_at(p, 8)
+        } else {
+            result.unwrap(shader.validate(p))
+        }
+    }
+}
+
+@test
+fn shader_uniformity() {
+    branch_merges()
+    iteration_exits()
+    loop_values()
+    transferred_values()
+    reconverged_iteration()
+    fragment_quads()
+}

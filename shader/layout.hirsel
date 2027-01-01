@@ -1,0 +1,133 @@
+//! A native artifact keeps the validated layout and both backends together.
+
+pub opaque type Artifact {
+    metadata: Layout,
+    compiled: Compiled
+}
+
+pub type Layout {
+    entry: String,
+    stage: Stage,
+    local_size: Inline[u32, 3],
+    shared_bytes: u64,
+    push_bytes: u64,
+    uses: List[BindingUse]
+}
+
+pub type Access: key =
+    BufferRead
+    | BufferWrite
+    | BufferAtomic
+    | TextureSample
+    | TextureFetch
+    | SamplerRead
+
+/// One use per (push word, access) pair. None requires conservative heap access.
+pub type BindingUse: key {
+    word: Option[u32],
+    access: Access,
+    instruction: u64
+}
+
+pub fn layout(a: Artifact) -> Layout {
+    clone(a.metadata)
+}
+
+pub fn spirv_bytes(a: Artifact) -> Bytes {
+    bytes_le(a.compiled)
+}
+
+pub fn msl(a: Artifact) -> String {
+    string.from(a.compiled.metal)
+}
+
+fn binding_word(p: Program, value: Value) -> Option[u32] {
+    if value.ty == U && value.id != 0 && int.widen(value.id) <= list.len(p.nodes) {
+        let n = p.nodes[value.id - 1]
+        if let Push(word) = n.code {
+            if n.ty == U && word < p.push_words {
+                return Some(word)
+            }
+        }
+    }
+    None
+}
+
+type HeapClass: key = BufferHeap | TextureHeap | SamplerHeap
+
+fn heap_class(access: Access) -> HeapClass {
+    match access {
+        BufferRead | BufferWrite | BufferAtomic => BufferHeap,
+        TextureSample | TextureFetch => TextureHeap,
+        SamplerRead => SamplerHeap,
+    }
+}
+
+fn record_use(
+    word: Option[u32],
+    access: Access,
+    instruction: u64,
+    mut uses: List[BindingUse],
+) -> Result[(), Diagnostic] {
+    for previous in uses {
+        if previous.word == word {
+            if previous.access == access {
+                return Ok(())
+            }
+            if word != None && heap_class(previous.access) != heap_class(access) {
+                return Error(Diagnostic(instruction, reason: BadLayout))
+            }
+        }
+    }
+    list.push(mut uses, BindingUse(word, access, instruction))
+    Ok(())
+}
+
+fn derive_layout(p: Program) -> Result[Layout, Diagnostic] {
+    let mut local_size: Inline[u32, 3] = [0, 0, 0]
+    if let Compute(x, y, z) = p.stage {
+        if x > 0xffffffffu32 / y / z {
+            return Error(Diagnostic(instruction: 0, reason: BadLayout))
+        }
+        local_size = [x, y, z]
+    }
+    let mut shared_bytes = 0u64
+    let mut uses: List[BindingUse] = list.new()
+    for i in 0u64 .. list.len(p.nodes) {
+        let n = p.nodes[i]
+        let instruction = i + 1
+        if n.code == SharedVar {
+            shared_bytes += 4
+        } else if let SharedArray(count) = n.code {
+            let stride: u64 = if n.ty.lanes >= 3 {
+                16
+            } else {
+                4 * int.widen(n.ty.lanes)
+            }
+            shared_bytes = (shared_bytes + stride - 1) / stride * stride
+            shared_bytes += stride * int.widen(count)
+        } else if n.code == Load || n.code == Load4 {
+            record_use(binding_word(p, n.args[0]), BufferRead, instruction, mut uses)?
+        } else if n.code == Store || n.code == Store4 {
+            record_use(binding_word(p, n.args[0]), BufferWrite, instruction, mut uses)?
+        } else if n.code == AtomicAdd {
+            record_use(binding_word(p, n.args[0]), BufferAtomic, instruction, mut uses)?
+        } else if n.code == Fetch {
+            record_use(binding_word(p, n.args[0]), TextureFetch, instruction, mut uses)?
+        } else if n.code == Sample || n.code == SampleLod {
+            record_use(binding_word(p, n.args[0]), TextureSample, instruction, mut uses)?
+            record_use(binding_word(p, n.args[1]), SamplerRead, instruction, mut uses)?
+        }
+        if shared_bytes > 0xffffffffu64 {
+            return Error(Diagnostic(instruction, reason: BadLayout))
+        }
+    }
+    Ok(Layout(
+        entry: string.from(p.name),
+        stage: p.stage,
+        local_size,
+        shared_bytes,
+        push_bytes: 4 * int.widen(p.push_words),
+        uses: take uses,
+    ))
+}

@@ -1,0 +1,203 @@
+//! A varying value or control decision propagates to all its users, including loop backedges.
+
+type Uses = List[List[u32]]
+
+fn requires_uniform_control(code: Code) -> bool {
+    if let Barrier | Sample | One(Ddx | Ddy | Fwidth) = code {
+        return true
+    }
+    false
+}
+
+type UniformScope {
+    start: u32,
+    after: u32,
+    looping: bool,
+    has_break: bool,
+    incoming: Map[u32, u32],
+    alternate: Map[u32, u32]
+}
+
+fn join_value(mut uses: Uses) -> u32 {
+    let id: u32 = int.narrow(list.len(uses))
+    list.push(mut uses, [])
+    id
+}
+
+fn capture_local(slot: u32, mut scopes: List[UniformScope], mut values: List[u32], mut uses: Uses) {
+    for i in 0u64 .. list.len(scopes) {
+        if slot >= scopes[i].start || map.get(scopes[i].incoming, slot) != None {
+            continue
+        }
+        if scopes[i].looping {
+            let header = join_value(mut uses)
+            let exit = join_value(mut uses)
+            list.push(mut uses[values[slot]], header)
+            if scopes[i].has_break {
+                list.push(mut uses[header], exit)
+            }
+            values[slot] = header
+            map.insert(mut scopes[i].alternate, slot, exit)
+        }
+        map.insert(mut scopes[i].incoming, slot, values[slot])
+    }
+}
+
+fn switch_branch(mut scope: UniformScope, mut values: List[u32]) {
+    for (slot, original) in scope.incoming {
+        map.insert(mut scope.alternate, slot, values[slot])
+        values[slot] = original
+    }
+}
+
+fn merge_scope(scope: UniformScope, mut values: List[u32], mut uses: Uses) {
+    for (slot, initial) in scope.incoming {
+        let other = if let Some(value) = map.get(scope.alternate, slot) {
+            value
+        } else {
+            initial
+        }
+        let current = values[slot]
+        if scope.looping {
+            if current != initial {
+                list.push(mut uses[current], initial)
+            }
+            values[slot] = other
+        } else if other != current {
+            let merged = join_value(mut uses)
+            list.push(mut uses[current], merged)
+            list.push(mut uses[other], merged)
+            values[slot] = merged
+        }
+    }
+}
+
+fn loop_jump(
+    id: u32,
+    leaving: bool,
+    mut scopes: List[UniformScope],
+    values: List[u32],
+    mut uses: Uses,
+) {
+    let mut depth = list.len(scopes)
+    while depth > 0 {
+        depth -= 1
+        if !scopes[depth].looping {
+            list.push(mut uses[id], scopes[depth].after)
+            continue
+        }
+        if leaving {
+            scopes[depth].has_break = true
+            list.push(mut uses[id], scopes[depth].start)
+            for (slot, exit) in scopes[depth].alternate {
+                list.push(mut uses[values[slot]], exit)
+            }
+        } else {
+            for (slot, header) in scopes[depth].incoming {
+                if values[slot] != header {
+                    list.push(mut uses[values[slot]], header)
+                }
+            }
+        }
+        return
+    }
+}
+
+fn validate_uniformity(p: Program) -> Result[(), Diagnostic] {
+    let count = list.len(p.nodes)
+    let mut uses: Uses = list.with_capacity(count + 2)
+    for _ in 0u64 .. count + 1 {
+        list.push(mut uses, [])
+    }
+    let mut control = join_value(mut uses)
+    let mut scopes: List[UniformScope] = []
+    let mut values = list.filled(count + 1, 0u32)
+    let mut required: List[(u64, u32)] = []
+    for i in 0u64 .. count {
+        let id: u32 = int.narrow(i + 1)
+        let n = p.nodes[i]
+        let a = n.args[0].id
+        let depth = list.len(scopes)
+        if requires_uniform_control(n.code) {
+            list.push(mut required, (i + 1, control))
+        }
+        if let Input(_)
+            | Load
+            | Load4
+            | Sample
+            | SampleLod
+            | Fetch
+            | SharedLoad
+            | SharedLoadAt
+            | SharedAdd
+            | AtomicAdd = n.code {
+            list.push(mut uses[0], id)
+        } else if n.code == BeginIf || n.code == BeginLoop {
+            let after = join_value(mut uses)
+            list.push(mut uses[control], after)
+            list.push(mut uses[control], id)
+            if n.code == BeginIf {
+                list.push(mut uses[a], id)
+            }
+            list.push(
+                mut scopes,
+                UniformScope(
+                    start: id,
+                    after,
+                    looping: n.code == BeginLoop,
+                    has_break: false,
+                    incoming: map.new(),
+                    alternate: map.new(),
+                ),
+            )
+            control = id
+        } else if n.code == Otherwise {
+            switch_branch(mut scopes[depth - 1], mut values)
+            control = scopes[depth - 1].start
+        } else if n.code == End {
+            let take scope = option.unwrap(list.pop(mut scopes))
+            merge_scope(scope, mut values, mut uses)
+            control = scope.after
+        } else if n.code == BreakIf || n.code == ContinueIf {
+            list.push(mut uses[control], id)
+            list.push(mut uses[a], id)
+            loop_jump(id, n.code == BreakIf, mut scopes, values, mut uses)
+            control = id
+        } else if n.code == LocalVar {
+            list.push(mut uses[a], id)
+            values[id] = id
+        } else if n.code == LocalGet || n.code == LocalSet {
+            capture_local(a, mut scopes, mut values, mut uses)
+            if n.code == LocalGet {
+                list.push(mut uses[values[a]], id)
+            } else {
+                list.push(mut uses[control], id)
+                list.push(mut uses[n.args[1].id], id)
+                values[a] = id
+            }
+        } else {
+            for j in 0u64 .. 4u64 {
+                let arg = n.args[j].id
+                if arg != 0 {
+                    list.push(mut uses[arg], id)
+                }
+            }
+        }
+    }
+    let mut varying = list.filled(list.len(uses), false)
+    let mut work: List[u32] = [0]
+    while let Some(source) = list.pop(mut work) {
+        for user in uses[source] {
+            if !varying[user] {
+                varying[user] = true
+                list.push(mut work, user)
+            }
+        }
+    }
+    for (instruction, path) in required {
+        if varying[path] {
+            return Error(Diagnostic(instruction, reason: BadControl))
+        }
+    }
+    Ok(())
+}

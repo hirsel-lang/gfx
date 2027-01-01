@@ -1,0 +1,360 @@
+fn wgsl_identifier(name: String) -> bool {
+    if name == "_"
+        || string.starts_with(name, "__")
+        || string.starts_with(name, "hTile")
+        || string.starts_with(name, "hRes") {
+        return false
+    }
+    let token = " \(name) "
+    for words in [
+        " alias break case const const_assert continue continuing default diagnostic discard ",
+        " else enable false fn for if let loop override requires return struct switch true ",
+        " var while ",
+        " NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto ",
+        " await become cast catch class co_await co_return co_yield coherent column_major ",
+        " common compile compile_fragment concept const_cast consteval constexpr constinit ",
+        " crate debugger decltype delete demote demote_to_helper do dynamic_cast enum ",
+        " explicit export extends extern external fallthrough filter final finally friend ",
+        " from fxgroup get goto groupshared highp impl implements import inline instanceof ",
+        " interface layout lowp macro macro_rules match mediump meta mod module move mut ",
+        " mutable namespace new nil noinline nointerpolation non_coherent noncoherent ",
+        " noperspective null nullptr of operator package packoffset partition pass patch ",
+        " pixelfragment precise precision premerge priv protected pub public readonly ref ",
+        " regardless register reinterpret_cast require resource restrict self set shared ",
+        " sizeof smooth snorm static static_assert static_cast std subroutine super target ",
+        " template this thread_local throw trait try type typedef typeid typename typeof ",
+        " union unless unorm unsafe unsized use using varying virtual volatile wgsl where ",
+        " with writeonly yield ",
+        " atomic array u32 f32 i32 bool vec2 vec3 vec4 sampler texture_2d bitcast select abs ",
+        " sign floor ceil round fract sin cos exp log tanh sqrt inverseSqrt length normalize ",
+        " firstTrailingBit dpdx dpdy fwidth any all min max pow atan2 step dot cross reflect ",
+        " clamp mix smoothstep textureSample textureSampleLevel textureLoad atomicStore ",
+        " atomicLoad atomicAdd workgroupBarrier ",
+        " HOutput HParams hPush ",
+    ] {
+        if string.find(words, 0, token) != None {
+            return false
+        }
+    }
+    true
+}
+
+fn wgsl_type(ty: Ty) -> String {
+    let base: String = match ty.kind {
+        Float => "f32",
+        Uint => "u32",
+        Sint => "i32",
+        Truth => "bool",
+    }
+    if ty.lanes == 1 {
+        take base
+    } else {
+        "vec\(ty.lanes)<\(base)>"
+    }
+}
+
+fn wgsl_port(port: Port) -> String {
+    match port {
+        Position => "@builtin(position)",
+        VertexId => "@builtin(vertex_index)",
+        InstanceId => "@builtin(instance_index)",
+        GridId => "@builtin(global_invocation_id)",
+        LocalIndex => "@builtin(local_invocation_index)",
+        Color => "@location(0)",
+        Smooth(k) => "@location(\(k))",
+        Flat(k) => "@location(\(k)) @interpolate(flat)",
+    }
+}
+
+fn wgsl_declare(word: u64, access: Access) -> String {
+    let declaration = match access {
+        BufferRead => "var<storage, read> hRes\(word): array<u32>",
+        BufferWrite => "var<storage, read_write> hRes\(word): array<u32>",
+        BufferAtomic => "var<storage, read_write> hRes\(word): array<atomic<u32>>",
+        TextureSample | TextureFetch => "var hRes\(word): texture_2d<f32>",
+        SamplerRead => "var hRes\(word): sampler",
+    }
+    "@group(0) @binding(\(word)) \(declaration);\n"
+}
+
+fn wgsl_signature(p: Program, slots: List[Option[Access]], immediates: bool, mut out: String) {
+    let mut pushed = false
+    for n in p.nodes {
+        if let Push(_) = n.code {
+            pushed = true
+            break
+        }
+    }
+    if pushed {
+        if immediates {
+            string.push(mut out, "requires immediate_address_space;\n")
+        }
+        string.push(mut out, "struct HParams {\n")
+        for i in 0u32 .. p.push_words {
+            string.push(mut out, "    w\(i): u32,\n")
+        }
+        string.push(mut out, "}\n")
+        if immediates {
+            string.push(mut out, "var<immediate> hPush: HParams;\n")
+        } else {
+            string.push(mut out, "@group(1) @binding(0) var<storage, read> hPush: HParams;\n")
+        }
+    }
+    for i in 0u64 .. list.len(slots) {
+        if let Some(access) = slots[i] {
+            string.push(mut out, wgsl_declare(i, access))
+        }
+    }
+    let mut inputs = string.new()
+    let mut outputs = string.new()
+    for i in 0u64 .. list.len(p.nodes) {
+        let n = p.nodes[i]
+        let id = i + 1
+        if let Input(port) = n.code {
+            if !string.is_empty(inputs) {
+                string.push(mut inputs, ", ")
+            }
+            string.push(mut inputs, "\(wgsl_port(port)) v\(id): \(wgsl_type(n.ty))")
+        }
+        if let Output(port) = n.code {
+            string.push(mut outputs, "    \(wgsl_port(port)) a\(id): \(wgsl_type(n.ty)),\n")
+        }
+        if let SharedArray(count) = n.code {
+            string.push(
+                mut out, "var<workgroup> hTile\(id): array<\(wgsl_type(n.ty)), \(count)>;\n",
+            )
+        }
+        if n.code == SharedVar {
+            string.push(mut out, "var<workgroup> hTile\(id): atomic<u32>;\n")
+        }
+    }
+    let stage: String = match p.stage {
+        Vertex => "@vertex",
+        Fragment => "@fragment",
+        Compute(x, y, z) => "@compute @workgroup_size(\(x), \(y), \(z))",
+    }
+    if string.is_empty(outputs) {
+        string.push(mut out, "\(stage) fn \(p.name)(\(inputs)) {\n")
+    } else {
+        string.push(mut out, "struct HOutput {\n\(outputs)}\n")
+        string.push(
+            mut out, "\(stage) fn \(p.name)(\(inputs)) -> HOutput {\n    var dst: HOutput;\n",
+        )
+    }
+}
+
+fn wgsl_unary(op: Unary, arg: Value) -> String {
+    let a = arg.id
+    if op == Ddx {
+        return "dpdx(v\(a))"
+    }
+    if op == Ddy {
+        return "dpdy(v\(a))"
+    }
+    if op == FirstBitLow {
+        return "firstTrailingBit(v\(a))"
+    }
+    if op == Rsqrt {
+        return "inverseSqrt(v\(a))"
+    }
+    if op == RoundEven {
+        return "round(v\(a))"
+    }
+    let f = unary_op(op, arg.ty.kind)
+    "\(f.token)(v\(a))"
+}
+
+fn wgsl_binary(op: Binary, x: Value, y: Value) -> String {
+    let a = x.id
+    let b = y.id
+    if op == And {
+        return "v\(a) & v\(b)"
+    }
+    if op == Or {
+        return "v\(a) | v\(b)"
+    }
+    let f = binary_op(op, x.ty.kind)
+    if (op == Shl || op == Shr) && x.ty.kind == Sint {
+        let unsigned = wgsl_type(Ty(kind: Uint, lanes: x.ty.lanes))
+        return "v\(a) \(f.token) \(unsigned)(v\(b))"
+    }
+    if f.operator {
+        "v\(a) \(f.token) v\(b)"
+    } else {
+        "\(f.token)(v\(a), v\(b))"
+    }
+}
+
+fn wgsl_load(word: u32, atomic: bool, index: String) -> String {
+    if atomic {
+        "atomicLoad(&hRes\(word)[\(index)])"
+    } else {
+        "hRes\(word)[\(index)]"
+    }
+}
+
+fn wgsl_store(word: u32, atomic: bool, index: String, data: String) -> String {
+    if atomic {
+        "atomicStore(&hRes\(word)[\(index)], \(data));"
+    } else {
+        "hRes\(word)[\(index)] = \(data);"
+    }
+}
+
+fn wgsl_statement(
+    p: Program,
+    slots: List[Option[Access]],
+    n: Node,
+    id: u64,
+) -> Result[String, Diagnostic] {
+    let a = n.args[0].id
+    let b = n.args[1].id
+    let c = n.args[2].id
+    let d = n.args[3].id
+    let bad = Diagnostic(instruction: id, reason: BadType)
+    let expr: String = match n.code {
+        Invalid => return Error(bad),
+        Input(_) | SharedVar | SharedArray(_) => return Ok(""),
+        Literal(word) => if n.ty == U {
+            "\(word)u"
+        } else {
+            if (word & 0x7f800000) == 0x7f800000 {
+                return Error(bad)
+            }
+            "bitcast<f32>(\(word)u)"
+        },
+        Push(word) => "hPush.w\(word)",
+        Output(_) => return Ok("dst.a\(id) = v\(a);"),
+        Cast => "\(wgsl_type(n.ty))(v\(a))",
+        Reinterpret => "bitcast<\(wgsl_type(n.ty))>(v\(a))",
+        Lane(k) => "v\(a)[\(k)]",
+        Pack => {
+            let ty = wgsl_type(n.ty)
+            match n.ty.lanes {
+                2 => "\(ty)(v\(a), v\(b))",
+                3 => "\(ty)(v\(a), v\(b), v\(c))",
+                _ => "\(ty)(v\(a), v\(b), v\(c), v\(d))",
+            }
+        },
+        One(op) => wgsl_unary(op, n.args[0]),
+        Two(op) => wgsl_binary(op, n.args[0], n.args[1]),
+        Three(op) => if op == Choose {
+            "select(v\(c), v\(b), v\(a))"
+        } else {
+            let f = ternary_op(op, n.args[0].ty.kind)
+            "\(f.token)(v\(a), v\(b), v\(c))"
+        },
+        Load | Store | Load4 | Store4 | AtomicAdd => {
+            let word = option.unwrap(binding_word(p, n.args[0]))
+            let atomic = slots[word] == Some(BufferAtomic)
+            if n.code == AtomicAdd {
+                return Ok("let v\(id) = atomicAdd(&hRes\(word)[v\(b)], v\(c));")
+            }
+            if n.code == Store {
+                return Ok(wgsl_store(word, atomic, "v\(b)", "v\(c)"))
+            }
+            if n.code == Load {
+                wgsl_load(word, atomic, "v\(b)")
+            } else {
+                let mut lanes = string.new()
+                for k in 0u32 .. 4u32 {
+                    let index = "v\(b) * 4u + \(k)u"
+                    if n.code == Store4 {
+                        string.push(mut lanes, wgsl_store(word, atomic, index, "v\(c)[\(k)]"))
+                    } else {
+                        if k > 0 {
+                            string.push(mut lanes, ", ")
+                        }
+                        string.push(mut lanes, wgsl_load(word, atomic, index))
+                    }
+                }
+                if n.code == Store4 {
+                    return Ok(take lanes)
+                }
+                "vec4<u32>(\(lanes))"
+            }
+        },
+        Sample | SampleLod => {
+            let texture = option.unwrap(binding_word(p, n.args[0]))
+            let sampler = option.unwrap(binding_word(p, n.args[1]))
+            if n.code == Sample {
+                "textureSample(hRes\(texture), hRes\(sampler), v\(c))"
+            } else {
+                "textureSampleLevel(hRes\(texture), hRes\(sampler), v\(c), v\(d))"
+            }
+        },
+        Fetch => {
+            let texture = option.unwrap(binding_word(p, n.args[0]))
+            "textureLoad(hRes\(texture), v\(b), v\(c))"
+        },
+        LocalVar => return Ok("var v\(id) = v\(a);"),
+        LocalGet => "v\(a)",
+        LocalSet => return Ok("v\(a) = v\(b);"),
+        SharedLoad => "atomicLoad(&hTile\(a))",
+        SharedStore => return Ok("atomicStore(&hTile\(a), v\(b));"),
+        SharedAdd => "atomicAdd(&hTile\(a), v\(b))",
+        SharedLoadAt => "hTile\(a)[v\(b)]",
+        SharedStoreAt => return Ok("hTile\(a)[v\(b)] = v\(c);"),
+        Barrier => return Ok("workgroupBarrier();"),
+        BeginLoop => return Ok("loop {"),
+        BreakIf => return Ok("if (v\(a)) { break; }"),
+        ContinueIf => return Ok("if (v\(a)) { continue; }"),
+        BeginIf => return Ok("if (v\(a)) {"),
+        Otherwise => return Ok("} else {"),
+        End => return Ok("}"),
+    }
+    Ok("let v\(id) = \(expr);")
+}
+
+fn wgsl_slots(count: u32, uses: List[BindingUse]) -> Result[List[Option[Access]], Diagnostic] {
+    let mut slots: List[Option[Access]] = list.filled(int.widen(count), None)
+    for binding in uses {
+        let bad = Diagnostic(instruction: binding.instruction, reason: BadLayout)
+        let Some(word) = binding.word else {
+            return Error(bad)
+        }
+        let previous = slots[word]
+        if previous == Some(BufferAtomic)
+            || (previous == Some(BufferWrite) && binding.access == BufferRead)
+            || previous == Some(TextureSample) {
+            continue
+        }
+        slots[word] = Some(binding.access)
+    }
+    Ok(take slots)
+}
+
+/// Each direct resource occupies its push word's binding in group 0. TextureSample
+/// needs a filterable view, while a TextureFetch-only binding also accepts unfilterable
+/// float. Without immediates the same push words are read from group 1 binding 0.
+pub fn wgsl(p: Program, immediates: bool) -> Result[String, Diagnostic] {
+    let meta = validated_layout(p)?
+    if !wgsl_identifier(p.name) {
+        return Error(Diagnostic(instruction: 0, reason: BadName))
+    }
+    let slots = wgsl_slots(p.push_words, meta.uses)?
+    let mut out = string.new()
+    wgsl_signature(p, slots, immediates, mut out)
+    let mut depth = 1u64
+    for i in 0u64 .. list.len(p.nodes) {
+        let n = p.nodes[i]
+        let statement = wgsl_statement(p, slots, n, i + 1)?
+        if string.is_empty(statement) {
+            continue
+        }
+        if n.code == End || n.code == Otherwise {
+            depth -= 1
+        }
+        string.push_fill(mut out, ' ', 4 * depth)
+        string.push(mut out, statement)
+        string.push(mut out, "\n")
+        if n.code == BeginIf || n.code == BeginLoop || n.code == Otherwise {
+            depth += 1
+        }
+    }
+    if p.stage == Vertex || p.stage == Fragment {
+        string.push(mut out, "    return dst;\n")
+    }
+    string.push(mut out, "}\n")
+    Ok(take out)
+}

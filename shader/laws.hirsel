@@ -168,7 +168,7 @@ fn write_module(c: shader.Compiled, out: Stdout) -> Result[(), WriteError] {
     let expected: String = match c.entry {
         "vs_ui" => "9e85823b9f11be40fec970364b44a1e5171b5ee623cae41ded95acb637cef88e",
         "fs_ui_srgb" => "7d572d6fc4e304b314ab5a42dffeed91fd31604ddb64a604743cfb941f368615",
-        "cs_voxel_cull" => "9ee5af7512d0e3d5506f510e8d338f6c63482450a57743d8122492b04ebba98f",
+        "cs_voxel_cull" => "1c326cc20ed4ea66cdf97615ba1cab737fc68445042a78831e3540632dd6fa8e",
         "vs_post" => "1a9cb30e832481d11645189a028c813d7209ea12f6ce723d6f6dc0c47b62d2fc",
         "fs_post" => "9ed54a896df0bbcc7074a5ab7e1ec51cdae7fe7b6307e0c2da0efc536ffdc54c",
         "vs_water" => "6539b0a9925f70360851f54d67086c8799434fdb129d0f043992b92e7fec1537",
@@ -379,7 +379,7 @@ fn shader_contract(out: Stdout) -> Result[(), WriteError] {
     )?
     assert(!result.is_ok(shader.bundle([("a", depth()), ("b", depth())])))
     assert(!result.is_ok(shader.bundle([("a", depth()), ("a", fullscreen())])))
-    let wrong_group = shader.program("other", Compute(x: 8, y: 1, z: 1), 0)
+    let wrong_group = shader.program("other", Compute(x: 0, y: 1, z: 1), 0)
     assert(!result.is_ok(shader.bundle([("stage", take wrong_group)])))
     for bad_field in [(0u32, 0u32), (31u32, 2u32), (0xffffffffu32, 1u32), (0u32, 0xffffffffu32)] {
         let (start, width) = bad_field

@@ -1,6 +1,6 @@
 # Hirsel shaders for gfx
 
-Bind `hirsel.ai/gfx/shader@1` from the gfx repository's `shader` directory under the alias `shader`. The library needs only `std@1`. Build a program once in Hirsel. `shader.compile` returns the entry name, stage, SPIR-V 1.6 words and Metal 3 source. `shader.bytes_le` serializes the words for Vulkan.
+Bind `hirsel.ai/gfx/shader@1` from the gfx repository's `shader` directory under the alias `shader`. The library needs only `std@1`. Build a program once in Hirsel. Use `shader.artifact` for checked native dispatch, `shader.wgsl` for WebGPU, or `shader.hirsel_source` to generate static assets.
 
 ```hirsel
 fn textured() -> shader.Program {
@@ -22,6 +22,20 @@ Write the returned source into a consumer module. It needs only `std@1` and prov
 
 For in-memory use, `let asset = shader.embed(textured())` freezes the same data at initialization. Read the fields with `bytebuf.as_bytes(asset.spirv)`, `asset.metal` and `bytebuf.as_bytes(asset.entry)`. Hirsel constant evaluation cannot run this builder yet. The library never runs a compiler tool or loads a shader file.
 
+## Native dispatch and resource access
+
+`let a = shader.artifact(p)?` validates the program and returns an opaque value containing the entry layout and native shader outputs. `shader.spirv_bytes(a)` returns little-endian SPIR-V 1.6 and `shader.msl(a)` returns Metal 3 source. For compute, pass `a` to `gfx.create_checked_compute_pipeline(mut ctx, a)?`. Load the matching library first on Metal.
+
+`shader.layout(a)` returns a copy. `entry` and `stage` identify the entry point. `local_size` contains its three compute dimensions, or three zeros for graphics. `push_bytes` covers the full declared block. `shared_bytes` includes alignment between workgroup declarations and a 16-byte stride for three-lane vectors. Device limits apply at pipeline creation.
+
+Each item in `uses` identifies the first instruction for a distinct push word and access. The possible accesses are `BufferRead`, `BufferWrite`, `BufferAtomic`, `TextureSample`, `TextureFetch` and `SamplerRead`. A buffer read followed by a write produces two items. A single word cannot select different resource classes. `Some(i)` identifies word `i` of the push block. An indirect selector gives `None`. Consumers must account for every possible resource of that class or reject the operation.
+
+For code export, `shader.compile(p)?` exposes the entry, stage, SPIR-V words and Metal source. `shader.bytes_le` serializes the words for Vulkan.
+
+## WebGPU
+
+`shader.wgsl(p, false)?` binds each resource in group 0 at its push word index and reads the push block from group 1 binding 0. Use `shader.wgsl(p, true)?` only with immediate address space support. It reads the same words from immediates. Indirect resource selectors fail validation for this backend. Sampled textures require a filterable view. A fetch-only texture also accepts unfilterable floats.
+
 ## Standalone backends
 
 For multiple stages use a bundle. The [law](laws.hirsel) builds one for eleven entries. This smaller example takes a matching fullscreen vertex program and a culling kernel from the caller.
@@ -34,11 +48,11 @@ fn build(take vs: shader.Program, take cs: shader.Program) -> Result[shader.Bund
 }
 ```
 
-The `hirsel` field contains a complete module with the stage accessors and a `metal_library() -> Option[Bytes]` function. The `metal` field contains the same combined UTF-8 MSL that this function returns. Order follows the input list. The bundle rejects duplicate suffixes or entry names and requires the Metal backend's 64×1×1 compute group. Use `compile` for a different host dispatch size.
+The `hirsel` field contains a complete module with the stage accessors and a `metal_library() -> Option[Bytes]` function. The `metal` field contains the same combined UTF-8 MSL that this function returns. Order follows the input list. The bundle rejects duplicate suffixes or entry names. Each compute entry can use its own group size.
 
-* [Metal](../metal/README.md) accepts UTF-8 MSL. Load the combined bytes once with `gfx.load_shader_library(mut ctx, library)?`. A later call replaces the active library. Use `gfx.create_graphics_pipeline(mut ctx, shader_screen_vs(true), shader_textured_fs(true), desc)?` and `gfx.create_compute_pipeline(mut ctx, shader_cull(true), list.new(), 32)?`. The stage arguments are UTF-8 function names. The separate top-level native archive loader still requires a metallib.
-* [Vulkan](../vulkan/README.md) takes little-endian SPIR-V bytes. Use `vulkan.create_graphics_pipeline(os, mut ctx, shader_screen_vs(false), shader_textured_fs(false), desc_bytes)?` and `vulkan.create_compute_pipeline(os, mut ctx, shader_cull(false), list.new(), 32)?`. The backend reads the function name from the matching execution model's `OpEntryPoint`.
-* Both examples assume a 32-byte cull push block and the corresponding platform service. Neither the shader package nor the generated module provides a platform service.
+* [Metal](../metal/README.md) accepts UTF-8 MSL. Load the combined bytes once with `gfx.load_shader_library(mut ctx, library)?`. A later call replaces the active library. Use `gfx.create_graphics_pipeline(mut ctx, shader_screen_vs(true), shader_textured_fs(true), desc)?` and `gfx.create_compute_pipeline(mut ctx, shader_cull(true), list.new(), 32, [64, 1, 1])?`. The stage arguments are UTF-8 function names.
+* [Vulkan](../vulkan/README.md) takes little-endian SPIR-V bytes. Use `vulkan.create_graphics_pipeline(os, mut ctx, shader_screen_vs(false), shader_textured_fs(false), desc_bytes)?` and `vulkan.create_compute_pipeline(os, mut ctx, shader_cull(false), list.new(), 32, None)?`. With `None`, the backend reads the function name from the matching execution model's `OpEntryPoint`.
+* Both examples assume a 32-byte cull push block, a 64×1×1 group and the corresponding platform service. Neither the shader package nor the generated module provides a platform service.
 
 ## Layout and values
 
@@ -49,15 +63,15 @@ The `hirsel` field contains a complete module with the stage accessors and a `me
 * Values are local to the program that created them. Use equal shapes for arithmetic, `splat` for scalar broadcast and `scale` for vector times scalar. `Choose` selects already evaluated operands. Use `begin_if`, optional `otherwise` and `end` to guard memory operations. Validation errors identify the one-based instruction, or zero for the stage as a whole.
 * `read_vector` reads consecutive 32-bit words. `read_mat4` reads four float4 columns. Feed these and a float4 into `transform`. For short tables such as a palette, `lookup` selects an already evaluated value and clamps the unsigned index to the last element.
 * `field(word, start, width, mut p)` extracts an unsigned field from a uint. `signed_field` sign-extends the result into an int. Both count bits from the least significant bit and check the range during validation.
-* `sample` uses implicit derivatives in a fragment stage. `sample_lod` accepts a float level and `fetch` reads a texel by int2 coordinate and unsigned mip. Keep derivative operations in uniform control flow where their values matter. The validator checks stages, types and lexical scope, without proving uniformity or runtime address bounds.
+* `sample` uses implicit derivatives in a fragment stage. `sample_lod` accepts a float level and `fetch` reads a texel by int2 coordinate and unsigned mip. The validator checks stages, types, lexical scope and uniform control flow at implicit samples, derivatives and group barriers. Callers must establish runtime address bounds.
 
 ## Compute and control flow
 
-* `Compute(x: 64, y: 1, z: 1)` matches the gfx Metal dispatch size. SPIR-V records the local size in the entry execution mode. Metal dispatch dimensions come from the host. Read `GridId` as `shader.U3` and `LocalIndex` as `shader.U`.
+* `Compute(x: 8, y: 1, z: 1)` declares eight invocations per group. SPIR-V records the local size in the entry execution mode. Metal uses the pipeline's local size for direct and indirect dispatch. Read `GridId` as `shader.U3` and `LocalIndex` as `shader.U`.
 * Use `local` with an initial value and `get` and `set` to carry values across branches and loop iterations. `begin_loop` repeats through `end`. Include a `break_if` for the innermost loop. `continue_if` jumps to its next iteration. A value defined in a branch or loop expires at its end.
 * In 1.1, `shared_array(element, count, mut p)` declares a plain workgroup array of numeric scalars or vectors. Each has its own length. Use `shared_store_at(array, index, value, mut p)` and `shared_load_at(array, index, mut p)` in any block. Indices must be unsigned scalar words. Literal bounds are checked. The caller proves dynamic bounds.
 * `shared_word` declares an independent atomic uint at entry. Initialize it with `shared_store` from one invocation before other invocations read it. `shared_add` and storage-buffer `atomic_add` are relaxed and return the previous value.
-* `group_barrier` synchronizes workgroup memory. Place one after filling a tile and another before overwriting it. Every invocation must reach the same barriers in the same order. The builder rejects barriers inside branches. In loops the caller must ensure uniform iteration and exit.
+* `group_barrier` synchronizes workgroup memory. Place one after filling a tile and another before overwriting it. Every invocation must reach the same barriers in the same order. The validator checks branch conditions and loop exits for uniformity at each barrier.
 
 ## Floating point
 

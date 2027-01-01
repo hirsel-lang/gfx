@@ -16,6 +16,22 @@ pub type Diagnostic {
     reason: Reason
 }
 
+pub fn reason_text(reason: Reason) -> String {
+    match reason {
+        BadName => "invalid shader entry name",
+        BadLayout => "invalid shader resource or workgroup layout",
+        BadPort => "invalid shader stage port",
+        DuplicatePort => "duplicate shader stage port",
+        DuplicateEntry => "duplicate shader entry",
+        MissingOutput => "missing shader stage output",
+        VaryingMismatch => "fragment input does not match a vertex output",
+        BadReference => "invalid or out-of-scope shader value",
+        BadType => "invalid shader operand type",
+        BadStage => "operation is unavailable in this shader stage",
+        BadControl => "invalid control flow or divergent barrier, derivative, or implicit sample",
+    }
+}
+
 fn identifier(name: String) -> bool {
     let chars = string.as_bytes(name)
     if list.len(chars) == 0 || list.len(chars) >= 128 {
@@ -315,6 +331,11 @@ fn invalidate(mut live: List[bool], start: u64) {
 }
 
 pub fn validate(p: Program) -> Result[(), Diagnostic] {
+    let _ = validated_layout(p)?
+    Ok(())
+}
+
+fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
     if !identifier(p.name) {
         return Error(Diagnostic(instruction: 0, reason: BadName))
     }
@@ -322,6 +343,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
     if p.push_words > PUSH_BYTES / 4 || list.len(p.nodes) > 200000 {
         return Error(layout)
     }
+    validate_compaction(p)?
     let compute = if let Compute(x, y, z) = p.stage {
         if x == 0 || y == 0 || z == 0 {
             return Error(layout)
@@ -331,6 +353,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
         false
     }
     let mut complete = compute
+    let mut needs_uniformity = false
     let mut ports: List[Port] = list.new()
     let mut live: List[bool] = list.new()
     let mut scopes: List[Scope] = list.new()
@@ -358,6 +381,7 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
         let b = n.args[1].ty
         let c = n.args[2].ty
         let depth = list.len(scopes)
+        needs_uniformity = needs_uniformity || requires_uniform_control(n.code)
         match n.code {
             Input(port) | Output(port) => {
                 let writing = if let Output(_) = n.code {
@@ -420,13 +444,6 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
                 }
                 if n.code == SharedVar && depth != 0 {
                     return Error(control)
-                }
-                if n.code == Barrier {
-                    for scope in scopes {
-                        if !scope.looping {
-                            return Error(control)
-                        }
-                    }
                 }
                 if (n.code == SharedStore || n.code == SharedAdd) && b != U {
                     return Error(bad)
@@ -590,7 +607,10 @@ pub fn validate(p: Program) -> Result[(), Diagnostic] {
     if !complete {
         return Error(Diagnostic(instruction: 0, reason: MissingOutput))
     }
-    Ok(())
+    if needs_uniformity {
+        validate_uniformity(p)?
+    }
+    derive_layout(p)
 }
 
 pub fn link(vertex: Program, fragment: Program) -> Result[(), Diagnostic] {

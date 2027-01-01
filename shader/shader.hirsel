@@ -117,6 +117,7 @@ pub opaque type Program {
     stage: Stage,
     push_words: u32,
     strict: bool,
+    compaction: Option[CompactLayout],
     nodes: List[Node],
 }
 
@@ -168,7 +169,18 @@ type Node {
 const NONE: Value = Value(id: 0, ty: U)
 
 pub fn program(name: String, stage: Stage, push_words: u32) -> Program {
-    Program(name: string.from(name), stage, push_words, strict: false, nodes: list.new())
+    Program(
+        name: string.from(name),
+        stage,
+        push_words,
+        strict: false,
+        compaction: None,
+        nodes: list.new(),
+    )
+}
+
+pub fn instruction_count(p: Program) -> u64 {
+    list.len(p.nodes)
 }
 
 /// Select fast floating-point contraction for this program.
@@ -398,14 +410,21 @@ pub type Embedded {
 }
 
 pub fn compile(p: Program) -> Result[Compiled, Diagnostic] {
-    validate(p)?
+    let take a = artifact(p)?
+    let Artifact(compiled: take compiled, ..) = take a
+    Ok(take compiled)
+}
+
+pub fn artifact(p: Program) -> Result[Artifact, Diagnostic] {
+    let take metadata = validated_layout(p)?
     let r = resources(p)
-    Ok(Compiled(
+    let take compiled = Compiled(
         entry: string.from(p.name),
         stage: p.stage,
         words: spirv(p, r),
         metal: metal_source(p, r),
-    ))
+    )
+    Ok(Artifact(compiled: take compiled, metadata: take metadata))
 }
 
 pub fn bytes_le(compiled: Compiled) -> Bytes {
@@ -542,11 +561,6 @@ pub fn bundle(entries: List[(String, Program)]) -> Result[Bundle, Diagnostic] {
         let (suffix, p) = view entries[i]
         if !identifier(suffix) {
             return Error(Diagnostic(instruction: 0, reason: BadName))
-        }
-        if let Compute(x, y, z) = p.stage {
-            if x != 64 || y != 1 || z != 1 {
-                return Error(Diagnostic(instruction: 0, reason: BadLayout))
-            }
         }
         for j in 0u64 .. i {
             let (other, program) = view entries[j]

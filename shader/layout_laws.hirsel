@@ -1,0 +1,83 @@
+fn layout_refusals() {
+    let huge = shader.program("huge", Compute(x: 65536, y: 1, z: 65536), 0)
+    rejects(huge, BadLayout)
+    let mut overflow = shader.program("overflow", Compute(x: 1, y: 1, z: 1), 0)
+    let _ = shader.shared_array(shader.F3, 0x0fffffff, mut overflow)
+    let _ = shader.shared_array(shader.U, 4, mut overflow)
+    rejects(overflow, BadLayout)
+    for pair in [(0u32, 1u32), (1u32, 0u32), (1u32, 1u32)] {
+        let (texture, sampler) = pair
+        let mut p = shader.program("conflict", Fragment, 2)
+        let uv = shader.input(Smooth(0), shader.F2, mut p)
+        let _ = shader.load(shader.push(0, mut p), shader.uint(0, mut p), mut p)
+        let tex = shader.push(texture, mut p)
+        let smp = shader.push(sampler, mut p)
+        let color = shader.sample(tex, smp, uv, mut p)
+        shader.output(Color, color, mut p)
+        match shader.artifact(p) {
+            Error(d) => assert(d.instruction == 7 && d.reason == BadLayout),
+            Ok(_) => fail("one push word selected incompatible resource classes"),
+        }
+    }
+}
+
+@test
+fn artifact_layout() {
+    let stage: shader.Stage = Compute(x: 8, y: 3, z: 2)
+    let mut p = shader.program("tiles", stage, 8)
+    let _ = shader.shared_word(mut p)
+    let _ = shader.shared_array(shader.F2, 3, mut p)
+    let _ = shader.shared_array(shader.F3, 2, mut p)
+    let src = shader.push(5, mut p)
+    let dst = shader.push(1, mut p)
+    let counter = shader.push(6, mut p)
+    let index = shader.input(LocalIndex, shader.U, mut p)
+    let data = shader.load4(src, index, mut p)
+    let count = shader.load(src, index, mut p)
+    shader.store4(dst, index, data, mut p)
+    let _ = shader.atomic_add(counter, index, count, mut p)
+    assert(shader.instruction_count(p) == 11)
+    let a = result.unwrap(shader.artifact(p))
+    let mut meta = shader.layout(a)
+    assert(meta.entry == "tiles" && meta.stage == stage && meta.local_size == [8, 3, 2])
+    assert(meta.shared_bytes == 64 && meta.push_bytes == 32)
+    assert(
+        meta.uses
+            == [
+                shader.BindingUse(word: Some(5), access: BufferRead, instruction: 8),
+                shader.BindingUse(word: Some(1), access: BufferWrite, instruction: 10),
+                shader.BindingUse(word: Some(6), access: BufferAtomic, instruction: 11),
+            ],
+    )
+    meta.uses[0].word = Some(2)
+    assert(shader.layout(a).uses[0].word == Some(5))
+    let c = result.unwrap(shader.compile(p))
+    assert(shader.msl(a) == c.metal && shader.spirv_bytes(a) == shader.bytes_le(c))
+    let mut at = 5u64
+    let mut found = false
+    while at < list.len(c.words) {
+        if c.words[at] == 0x00060010 && c.words[at + 2] == 17 {
+            assert(c.words[at + 3] == 8 && c.words[at + 4] == 3 && c.words[at + 5] == 2)
+            found = true
+        }
+        at += int.widen(c.words[at] >> 16)
+    }
+    assert(found)
+    let bundle = result.unwrap(shader.bundle([("tiles", take p)]))
+    assert(bundle.metal == string.as_bytes(c.metal))
+    let fs = shader.layout(result.unwrap(shader.artifact(post())))
+    assert(fs.stage == Fragment && fs.local_size == [0, 0, 0])
+    assert(
+        fs.uses
+            == [
+                shader.BindingUse(word: Some(2), access: TextureSample, instruction: 4),
+                shader.BindingUse(word: Some(6), access: SamplerRead, instruction: 4),
+            ],
+    )
+    let chain = shader.layout(result.unwrap(shader.artifact(texture_chain())))
+    assert(list.len(chain.uses) == 3)
+    assert(chain.uses[0].word == Some(0) && chain.uses[0].access == BufferRead)
+    assert(chain.uses[1].word == None && chain.uses[1].access == TextureSample)
+    assert(chain.uses[2].word == Some(1) && chain.uses[2].access == SamplerRead)
+    layout_refusals()
+}

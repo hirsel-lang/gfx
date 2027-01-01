@@ -1,0 +1,129 @@
+fn web_fetch() -> P {
+    let mut p = shader.program("fs_fetch", Fragment, 1)
+    let uv = shader.input(Smooth(0), shader.F2, mut p)
+    let texture = shader.push(0, mut p)
+    let cell = shader.cast(Sint, uv, mut p)
+    let zero = shader.real(0.0, mut p)
+    let color = shader.local(shader.splat(zero, 4, mut p), mut p)
+    let x = shader.lane(uv, 0, mut p)
+    shader.begin_if(shader.binary(Ge, x, zero, mut p), mut p)
+    shader.set(color, shader.fetch(texture, cell, shader.uint(0, mut p), mut p), mut p)
+    shader.end(mut p)
+    let gradient = shader.unary(Ddx, shader.get(color, mut p), mut p)
+    shader.output(Color, gradient, mut p)
+    take p
+}
+
+fn web_tiles() -> P {
+    let mut p = shader.program("cs_tiles", Compute(x: 8, y: 1, z: 1), 2)
+    let index = shader.lane(shader.input(GridId, shader.U3, mut p), 0, mut p)
+    let local_id = shader.input(LocalIndex, shader.U, mut p)
+    let source = shader.push(0, mut p)
+    let destination = shader.push(1, mut p)
+    let tile = shader.shared_array(shader.U4, 8, mut p)
+    let data = shader.load4(source, index, mut p)
+    shader.shared_store_at(tile, local_id, data, mut p)
+    shader.group_barrier(mut p)
+    let partner = shader.binary(Xor, local_id, shader.uint(1, mut p), mut p)
+    shader.store4(destination, index, shader.shared_load_at(tile, partner, mut p), mut p)
+    take p
+}
+
+fn write_wgsl(
+    source: String,
+    entry: String,
+    immediate: bool,
+    out: Stdout,
+) -> Result[(), WriteError] {
+    assert(string.find(source, 0, "diagnostic(") == None)
+    assert(string.find(source, 0, "fn \(entry)(") != None)
+    let mut row = if immediate {
+        "immediate \(entry) "
+    } else {
+        "storage \(entry) "
+    }
+    artifact(mut row, string.as_bytes(source))
+    stdout.write_line(out, row)
+}
+
+@test
+fn wgsl_contract(out: Stdout) -> Result[(), WriteError] {
+    for name in ["_", "__reserved", "fn", "for", "target", "workgroupBarrier"] {
+        let bad = shader.program(name, Compute(x: 1, y: 1, z: 1), 0)
+        let Error(d) = shader.wgsl(bad, false) else {
+            fail("invalid WGSL entry point")
+        }
+        assert(d.reason == BadName)
+    }
+    for bits in [0x7f800000u32, 0x7fc00000u32, 0xff800000u32] {
+        let mut bad = shader.program("non_finite", Fragment, 0)
+        let x = shader.real(float.from_bits32(bits), mut bad)
+        shader.output(Color, shader.splat(x, 4, mut bad), mut bad)
+        let Error(d) = shader.wgsl(bad, true) else {
+            fail("non-finite WGSL constant")
+        }
+        assert(d.reason == BadType && d.instruction == 1)
+    }
+    for immediate in [false, true] {
+        let vs = result.unwrap(shader.wgsl(fullscreen(), immediate))
+        assert(string.find(vs, 0, "@builtin(vertex_index)") != None)
+        assert(string.find(vs, 0, "@builtin(position)") != None)
+        assert(string.find(vs, 0, "hPush") == None)
+        write_wgsl(vs, "vs_post", immediate, out)?
+        let fs = result.unwrap(shader.wgsl(post(), immediate))
+        assert(string.find(fs, 0, "@group(0) @binding(2) var hRes2: texture_2d<f32>") != None)
+        assert(string.find(fs, 0, "@group(0) @binding(6) var hRes6: sampler") != None)
+        assert(string.find(fs, 0, "textureSample(hRes2, hRes6, ") != None)
+        assert(string.find(fs, 0, "hPush.w7") != None)
+        assert((string.find(fs, 0, "var<immediate> hPush") != None) == immediate)
+        assert(string.starts_with(fs, "requires immediate_address_space;") == immediate)
+        assert(
+            (string.find(fs, 0, "@group(1) @binding(0) var<storage, read> hPush") == None)
+                == immediate,
+        )
+        write_wgsl(fs, "fs_post", immediate, out)?
+        let cs = result.unwrap(shader.wgsl(cull(), immediate))
+        assert(string.find(cs, 0, "@workgroup_size(64, 1, 1)") != None)
+        assert(string.find(cs, 0, "var<storage, read> hRes1: array<u32>") != None)
+        assert(string.find(cs, 0, "var<storage, read_write> hRes2: array<u32>") != None)
+        assert(string.find(cs, 0, "var<storage, read_write> hRes3: array<atomic<u32>>") != None)
+        assert(string.find(cs, 0, "atomicAdd(&hRes3[") != None)
+        assert(string.find(cs, 0, "atomicStore(&hRes3[") != None)
+        assert(string.find(cs, 0, "workgroupBarrier();") != None)
+        write_wgsl(cs, "cs_voxel_cull", immediate, out)?
+        write_wgsl(result.unwrap(shader.wgsl(ui_vertex(), immediate)), "vs_ui", immediate, out)?
+        write_wgsl(
+            result.unwrap(shader.wgsl(ui_fragment(), immediate)),
+            "fs_ui_srgb",
+            immediate,
+            out,
+        )?
+        let fetch = result.unwrap(shader.wgsl(web_fetch(), immediate))
+        assert(string.find(fetch, 0, "textureLoad(hRes0, ") != None)
+        assert(string.find(fetch, 0, "sampler") == None)
+        assert(string.find(fetch, 0, "dpdx(") != None)
+        write_wgsl(fetch, "fs_fetch", immediate, out)?
+        let tiles = result.unwrap(shader.wgsl(web_tiles(), immediate))
+        assert(string.find(tiles, 0, "array<vec4<u32>, 8>") != None)
+        assert(string.find(tiles, 0, "@workgroup_size(8, 1, 1)") != None)
+        write_wgsl(tiles, "cs_tiles", immediate, out)?
+        let Error(dynamic) = shader.wgsl(texture_chain(), immediate) else {
+            fail("indirect texture selection has no WebGPU binding")
+        }
+        assert(dynamic.reason == BadLayout && dynamic.instruction != 0)
+        let mut p = shader.program("divergent", Fragment, 2)
+        let uv = shader.input(Smooth(0), shader.F2, mut p)
+        let texture = shader.push(0, mut p)
+        let sampler = shader.push(1, mut p)
+        let zero = shader.real(0.0, mut p)
+        shader.begin_if(shader.binary(Gt, shader.lane(uv, 0, mut p), zero, mut p), mut p)
+        let _ = shader.sample(texture, sampler, uv, mut p)
+        shader.end(mut p)
+        shader.output(Color, shader.splat(zero, 4, mut p), mut p)
+        let Error(divergent) = shader.wgsl(p, immediate) else {
+            fail("implicit derivatives under varying control")
+        }
+        assert(divergent.reason == BadControl)
+    }
+    Ok(())
+}

@@ -1,0 +1,136 @@
+fn compact_stream(width: u32, scale: u32) -> P {
+    let mut p = shader.program("compact_stream", Compute(x: width, y: 1, z: 1), 3)
+    let grid = shader.input(GridId, shader.U3, mut p)
+    let index = shader.lane(grid, 0, mut p)
+    let zero = shader.uint(0, mut p)
+    let keep = shader.binary(Eq, zero, zero, mut p)
+    let dst = shader.push(0, mut p)
+    let indirect = shader.push(1, mut p)
+    let count = shader.push(2, mut p)
+    let factor = shader.uint(scale, mut p)
+    let vertices = shader.uint(6, mut p)
+    let words: List[V] = [index, zero, zero, zero, zero, index, zero, zero]
+    result.unwrap(shader.compact(dst, indirect, count, keep, factor, vertices, words, mut p))
+    take p
+}
+
+fn compact_binding(count: u32) -> shader.CompactBinding {
+    shader.CompactBinding(
+        count,
+        capacity: (int.widen(count) : u64) * 32,
+        output: 7,
+        indirect: 11,
+        indirect_bytes: 20,
+        cleared: true,
+    )
+}
+
+/// Check the generated SPIR-V data flow from the device reservation through the
+/// first-writer branch. A store by every nonempty group would race on draw word 0.
+fn compact_reservation(words: List[u32]) {
+    let mut constants: List[Option[u32]] = list.filled(int.widen(words[3]), None)
+    let mut label = 0u32
+    let mut scaled = 0u32
+    let mut previous = 0u32
+    let mut first = 0u32
+    let mut writer = 0u32
+    let mut initialized = false
+    let mut converted = false
+    let mut at = 5u64
+    while at < list.len(words) {
+        let op = words[at] & 65535
+        let size: u64 = int.widen(words[at] >> 16)
+        assert(size > 0 && at + size <= list.len(words))
+        if op == 43 {
+            constants[words[at + 2]] = Some(words[at + 3])
+        } else if op == 132 && constants[words[at + 4]] == Some(64) {
+            scaled = words[at + 2]
+        } else if op == 234 && constants[words[at + 4]] == Some(1) {
+            assert(previous == 0 && scaled != 0 && words[at + 6] == scaled)
+            previous = words[at + 2]
+        } else if op == 170 && words[at + 3] == previous && constants[words[at + 4]] == Some(0) {
+            first = words[at + 2]
+        } else if op == 250 && words[at + 1] == first {
+            writer = words[at + 2]
+        } else if op == 248 {
+            label = words[at + 1]
+        } else if op == 62 && constants[words[at + 2]] == Some(6) {
+            assert(!initialized && writer != 0 && label == writer)
+            initialized = true
+        } else if op == 134 && words[at + 3] == previous && constants[words[at + 4]] == Some(64) {
+            converted = true
+        }
+        at += size
+    }
+    assert(initialized && converted)
+}
+
+fn compact_rejections() {
+    let mut p = shader.program("bad_compact", Compute(x: 8, y: 1, z: 1), 3)
+    let dst = shader.push(0, mut p)
+    let indirect = shader.push(1, mut p)
+    let n = shader.push(2, mut p)
+    let k = shader.uint(6, mut p)
+    let zero = shader.uint(0, mut p)
+    let keep = shader.binary(Ne, n, zero, mut p)
+    assert(!result.is_ok(shader.compact(dst, dst, n, keep, k, k, [n], mut p)))
+    assert(!result.is_ok(shader.compact(dst, indirect, zero, keep, k, k, [n], mut p)))
+    assert(!result.is_ok(shader.compact(dst, indirect, n, keep, zero, k, [n], mut p)))
+    assert(!result.is_ok(shader.compact(dst, indirect, n, keep, n, k, [n], mut p)))
+    assert(!result.is_ok(shader.compact(dst, indirect, n, keep, k, k, [keep], mut p)))
+    shader.begin_if(keep, mut p)
+    assert(!result.is_ok(shader.compact(dst, indirect, n, keep, k, k, [n], mut p)))
+    shader.end(mut p)
+    result.unwrap(shader.compact(dst, indirect, n, keep, k, k, [n], mut p))
+    assert(!result.is_ok(shader.compact(dst, indirect, n, keep, k, k, [n], mut p)))
+    shader.store(dst, zero, n, mut p)
+    rejects(p, BadLayout)
+}
+
+@test
+fn compact_contract() {
+    let p = compact_stream(64, 64)
+    for (
+        count,
+        groups,
+        instances,
+    ) in [
+        (0u32, 0u32, 0u32),
+        (1u32, 1u32, 64u32),
+        (63u32, 1u32, 4032u32),
+        (64u32, 1u32, 4096u32),
+        (65u32, 2u32, 4160u32),
+    ] {
+        let d = option.unwrap(shader.compact_dispatch(p, compact_binding(count)))
+        assert(d.groups == groups && d.max_instances == instances)
+    }
+    let narrow = compact_stream(8, 64)
+    let d = option.unwrap(shader.compact_dispatch(narrow, compact_binding(65)))
+    assert(d.groups == 9 && d.max_instances == 4160)
+    compact_reservation(result.unwrap(shader.compile(narrow)).words)
+    assert(string.contains(result.unwrap(shader.wgsl(p, false)), "atomicStore("))
+    let guard = shader.compact_guard(narrow, "stream")
+    assert(string.contains(guard, "groups_stream("))
+    assert(string.contains(guard, "capacity < n * 32u64"))
+    assert(string.contains(guard, "(n + 7u64) / 8u64"))
+
+    let mut b = compact_binding(65)
+    b.capacity -= 1
+    assert(shader.compact_dispatch(p, b) == None)
+    b = compact_binding(65)
+    b.indirect_bytes = 16
+    assert(shader.compact_dispatch(p, b) == None)
+    b = compact_binding(65)
+    b.indirect = b.output
+    assert(shader.compact_dispatch(p, b) == None)
+    b = compact_binding(65)
+    b.cleared = false
+    assert(shader.compact_dispatch(p, b) == None)
+    let last = option.unwrap(shader.compact_dispatch(p, compact_binding(67108863)))
+    assert(last.max_instances == 4294967232)
+    assert(shader.compact_dispatch(p, compact_binding(67108864)) == None)
+    let unscaled = compact_stream(64, 1)
+    assert(shader.compact_dispatch(unscaled, compact_binding(536870912)) != None)
+    assert(shader.compact_dispatch(unscaled, compact_binding(536870913)) == None)
+    compact_rejections()
+}
