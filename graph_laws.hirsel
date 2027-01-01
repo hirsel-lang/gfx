@@ -406,38 +406,51 @@ fn cull_metadata_orders_clear_dispatch_and_indirect_draw() -> Result[(), gfx.Gfx
     let Error(AliasedBindings(..)) = graph.shader_pass(mut g, artifact, bad, aliases, false) else {
         fail("overlapping visible records and indirect command")
     }
-    let clear = result.unwrap(graph.buffer(mut g, args, 0, 20))
-    assert(graph.pass(mut g, [], [clear], false) == Ok(0))
-    let bindings: List[(u32, graph.Resource)] = [(0u32, input), (1u32, output), (2u32, indirect)]
-    assert(graph.shader_pass(mut g, artifact, push, bindings, false) == Ok(1))
-    let draw_args = result.unwrap(graph.buffer(mut g, args, 0, 20))
-    let draw_records = result.unwrap(graph.buffer(mut g, visible, 0, 260))
-    assert(graph.pass(mut g, [draw_args, draw_records], [], true) == Ok(2))
+    let layout: Inline[u32, 8] = [32, 64, 1, 1, 2, 3, 4, 1]
+    let source = graph.CompactRead(word: 0, buffer: input, fixed_words: 1, words_per_item: 0)
+    let short = result.unwrap(graph.buffer(mut g, visible, 0, 256))
+    let shifted = result.unwrap(graph.buffer(mut g, visible, 4, 256))
+    let partial = result.unwrap(graph.buffer(mut g, args, 0, 16))
+    let mut other = graph.new()
+    let foreign = result.unwrap(graph.buffer(mut other, visible, 0, 260))
+    for (
+        records,
+        command,
+    ) in [
+        (short, indirect),
+        (shifted, indirect),
+        (foreign, indirect),
+        (input, indirect),
+        (output, partial),
+        (output, output),
+        (indirect, indirect),
+    ] {
+        assert(
+            !result.is_ok(graph.compact(mut g, pipeline, layout, push, [source], records, command)),
+        )
+    }
+    let oversized = graph.CompactRead(word: 0, buffer: input, fixed_words: 0, words_per_item: 1)
+    let wrong = graph.CompactRead(word: 0, buffer: output, fixed_words: 1, words_per_item: 0)
+    let invalid_inputs: List[List[graph.CompactRead]] = [[], [source, source], [oversized], [wrong]]
+    for reads in invalid_inputs {
+        assert(!result.is_ok(graph.compact(mut g, pipeline, layout, push, reads, output, indirect)))
+    }
+    let mut stale = clone(push)
+    list.set_word_le(mut stale, 0, indirect_id)
+    assert(!result.is_ok(graph.compact(mut g, pipeline, layout, stale, [source], output, indirect)))
+    assert(graph.compact(mut g, pipeline, layout, push, [source], output, indirect) == Ok(2))
     let plan = result.unwrap(graph.plan(g))
-    let launch = option
-        .unwrap(shader.compact_dispatch(
-        program,
-        shader.CompactBinding(
-            count: 65,
-            capacity: gfx.buffer_size(visible),
-            output: gfx.buffer_id(visible),
-            indirect: indirect_id,
-            indirect_bytes: gfx.buffer_size(args),
-            cleared: true,
-        ),
-    ))
     let mut enc = gfx_core_cmd.new_encoder(256)
     graph.encode(
         plan,
         mut enc,
-        scoped fn(mut e: gfx_core_cmd.Encoder, id: u64) -> Result[(), gfx.GfxError] {
-            if id == 0 {
-                gfx_core_cmd.fill_zero(mut e, indirect_id, 0, 20)
-            } else if id == 1 {
-                gfx.dispatch_checked(mut e, pipeline, launch.groups, 1, 1, push)?
-            } else {
-                gfx_core_cmd.draw_indexed_indirect(mut e, indirect_id, 0, 1, 20)
-            }
+        scoped fn(
+            mut e: gfx_core_cmd.Encoder,
+            id: u64,
+            draw: Option[gfx_core_cmd.CompactDraw],
+        ) -> Result[(), gfx.GfxError] {
+            assert(id == 2)
+            result.unwrap(gfx_core_cmd.draw_compacted(mut e, option.unwrap(draw)))
             Ok(())
         },
     )?

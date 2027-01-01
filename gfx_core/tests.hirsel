@@ -21,3 +21,91 @@ fn target_sizes_reject_invalid() {
         }
     }
 }
+
+fn arguments(count: u32) -> Bytes {
+    let mut push: Bytes = []
+    for word in [13u32, 7u32, 11u32, count] {
+        list.put_word_le(mut push, word)
+    }
+    take push
+}
+
+@test
+fn compact_limits_epoch_and_indirect_reader() {
+    let mut enc = cmd.new_encoder(256)
+    let mut foreign = cmd.new_encoder(256)
+    let args = (11u32, 20u64)
+    for width in [1u32, 7u32, 64u32] {
+        let shape: Inline[u32, 8] = [width, 64, 8, 1, 2, 3, 4, 1]
+        for n in [0u32, 1u32, 63u32, 64u32, 65u32, 8192u32] {
+            let push = arguments(n)
+            let capacity = 32 * (int.widen(n) : u64)
+            let output = (7u32, capacity)
+            let checked = bound bytes 0 {
+                cmd.compact(mut enc, 5, shape, push, output, args)
+            }
+            let draw = result.unwrap(result.unwrap(checked))
+            assert(cmd.max_instances(draw) == n * 64)
+            let groups = cmd.compact_groups(draw)
+            if n == 0 {
+                assert(groups == 0)
+            } else {
+                assert(groups != 0 && (groups - 1) * width < n && n <= groups * width)
+            }
+            assert(cmd.draw_compacted(mut foreign, draw) == Error(InvalidCmd()))
+            result.unwrap(cmd.draw_compacted(mut enc, draw))
+            result.unwrap(cmd.draw_compacted(mut enc, draw))
+            let packets = result.unwrap(cmd.decode_all(enc.buf))
+            let FillZero(dst_buf: 11, dst_off: 0, size: 20) = packets[0] else {
+                fail("wrong command clear")
+            }
+            if n == 0 {
+                assert(list.len(packets) == 2)
+            } else {
+                assert(list.len(packets) == 8)
+                for i in [6u64, 7u64] {
+                    let DrawIndexedIndirect(
+                        buf_id: 11,
+                        offset: 0,
+                        draw_count: 1,
+                        stride: 20,
+                    ) = packets[i] else {
+                        fail("wrong indirect range")
+                    }
+                }
+            }
+            cmd.fill_zero(mut enc, 11, 0, 20)
+            assert(cmd.draw_compacted(mut enc, draw) == Error(InvalidCmd()))
+            cmd.reset(mut enc)
+            assert(cmd.draw_compacted(mut enc, draw) == Error(InvalidCmd()))
+            if n != 0 {
+                assert(
+                    cmd.compact(mut enc, 5, shape, push, (7, capacity - 1), args)
+                        == Error(InvalidArg()),
+                )
+            }
+            assert(cmd.compact(mut enc, 5, shape, push, output, (11, 19)) == Error(InvalidArg()))
+            assert(cmd.compact(mut enc, 5, shape, push, output, (7, 20)) == Error(InvalidArg()))
+            assert(cmd.byte_len(enc) == 0)
+        }
+    }
+    let huge = (7u32, 0xffffffffffffffffu64)
+    let scaled: Inline[u32, 8] = [64, 64, 8, 1, 2, 3, 4, 1]
+    let words: Inline[u32, 8] = [64, 1, 8, 1, 2, 3, 4, 1]
+    let grid: Inline[u32, 8] = [7, 1, 1, 1, 2, 3, 4, 1]
+    for (shape, last) in [(scaled, 67108863u32), (words, 536870912u32), (grid, 4294967292u32)] {
+        let draw = result.unwrap(cmd.compact(mut enc, 5, shape, arguments(last), huge, args))
+        cmd.reset(mut enc)
+        assert(cmd.draw_compacted(mut enc, draw) == Error(InvalidCmd()))
+        assert(
+            cmd.compact(mut enc, 5, shape, arguments(last + 1), huge, args) == Error(InvalidArg()),
+        )
+        assert(cmd.byte_len(enc) == 0)
+    }
+    for id in [7u32, 11u32] {
+        let mut bad = arguments(65)
+        list.set_word_le(mut bad, 0, id)
+        assert(cmd.compact(mut enc, 5, scaled, bad, huge, args) == Error(InvalidArg()))
+        assert(cmd.byte_len(enc) == 0)
+    }
+}

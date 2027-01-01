@@ -1,7 +1,5 @@
 //! Exercise an externally compiled cull module and its matching generated bindings on Vulkan.
 
-const CAPACITY: u64 = 65
-
 const RECORD: u64 = 32
 
 fn report(out: Stdout, text: String) {
@@ -127,6 +125,76 @@ fn verify(records: Bytes, args: Bytes, count: u32, stride: u32, tag: u32) -> u32
     instances
 }
 
+fn bad_graph(take _: gpu.graph.GraphError) -> gpu.GfxError {
+    gpu.error_for_code(gpu.ERR_INVALID_ARG)
+}
+
+fn add_cull(
+    mut g: gpu.graph.Graph,
+    pipeline: gpu.Pipeline,
+    input: gpu.Buffer,
+    planes: gpu.Buffer,
+    visible: gpu.Buffer,
+    draw: gpu.Buffer,
+    count: u32,
+    capacity: u64,
+) -> Result[u64, gpu.graph.GraphError] {
+    let source = gpu.graph.buffer(mut g, input, 0, gpu.buffer_size(input))?
+    let uniforms = gpu.graph.buffer(mut g, planes, 0, gpu.buffer_size(planes))?
+    let output = gpu.graph.buffer(mut g, visible, 0, capacity)?
+    let command = gpu.graph.buffer(mut g, draw, 0, gpu.buffer_size(draw))?
+    let mut push: Bytes = list.with_capacity(int.widen(bindings.push_bytes_cs_voxel_cull()))
+    if !bindings.pack_cs_voxel_cull(
+        mut push,
+        bindings.Args_cs_voxel_cull(
+            blocks: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(input)),
+            uniforms: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(planes)),
+            visible: bindings.WriteBuffer_cs_voxel_cull(slot: gpu.buffer_id(visible)),
+            indirect: bindings.AtomicBuffer_cs_voxel_cull(slot: gpu.buffer_id(draw)),
+            block_count: count,
+        ),
+    ) {
+        return Error(InvalidCompaction)
+    }
+    gpu.graph.compact(
+        mut g,
+        pipeline,
+        bindings.compact_cs_voxel_cull(),
+        push,
+        [
+            gpu.graph.CompactRead(word: 0, buffer: source, fixed_words: 0, words_per_item: 12),
+            gpu.graph.CompactRead(word: 1, buffer: uniforms, fixed_words: 32, words_per_item: 0),
+        ],
+        output,
+        command,
+    )
+}
+
+fn compute_culls(g: gpu.graph.Graph, timestamps: bool) -> Result[(Bytes, u32), gpu.GfxError] {
+    let plan = gpu.graph.plan(g) ?=> bad_graph
+    let mut enc = gpu.gfx_core_cmd.new_encoder(128 * list.len(gpu.graph.passes(plan)))
+    if timestamps {
+        gpu.gfx_core_cmd.timestamp(mut enc, 0)
+    }
+    let groups = cell.new(0u32)
+    gpu.graph.encode(
+        plan,
+        mut enc,
+        scoped fn(
+            mut _: gpu.gfx_core_cmd.Encoder,
+            _: u64,
+            draw: Option[gpu.gfx_core_cmd.CompactDraw],
+        ) -> Result[(), gpu.GfxError] {
+            cell.set(groups, gpu.gfx_core_cmd.compact_groups(option.unwrap(draw)))
+            Ok(())
+        },
+    )?
+    if timestamps {
+        gpu.gfx_core_cmd.timestamp(mut enc, 1)
+    }
+    Ok((gpu.gfx_core_cmd.finish(take enc), cell.get(groups)))
+}
+
 fn cull_commands(
     pipeline: gpu.Pipeline,
     input: gpu.Buffer,
@@ -137,54 +205,9 @@ fn cull_commands(
     capacity: u64,
     timestamps: bool,
 ) -> Result[(Bytes, u32), gpu.GfxError] {
-    let mut enc = gpu.gfx_core_cmd.new_encoder(256)
-    gpu.gfx_core_cmd.fill_zero(mut enc, gpu.buffer_id(draw), 0, 20)
-    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
-    if timestamps {
-        gpu.gfx_core_cmd.timestamp(mut enc, 0)
-    }
-    let groups = dispatch_cull(mut enc, pipeline, input, planes, visible, draw, count, capacity)?
-    if timestamps {
-        gpu.gfx_core_cmd.timestamp(mut enc, 1)
-    }
-    Ok((gpu.gfx_core_cmd.finish(take enc), groups))
-}
-
-fn dispatch_cull(
-    mut enc: gpu.gfx_core_cmd.Encoder,
-    pipeline: gpu.Pipeline,
-    input: gpu.Buffer,
-    planes: gpu.Buffer,
-    visible: gpu.Buffer,
-    draw: gpu.Buffer,
-    count: u32,
-    capacity: u64,
-) -> Result[u32, gpu.GfxError] {
-    let groups = option
-        .unwrap(bindings.groups_cs_voxel_cull(
-        count,
-        capacity,
-        gpu.buffer_id(visible),
-        gpu.buffer_id(draw),
-        gpu.buffer_size(draw),
-        true,
-    ))
-    assert((groups == 0) == (count == 0))
-    if groups != 0 {
-        let mut push: Bytes = list.with_capacity(int.widen(bindings.push_bytes_cs_voxel_cull()))
-        assert(bindings.pack_cs_voxel_cull(
-            mut push,
-            bindings.Args_cs_voxel_cull(
-                blocks: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(input)),
-                uniforms: bindings.ReadBuffer_cs_voxel_cull(slot: gpu.buffer_id(planes)),
-                visible: bindings.WriteBuffer_cs_voxel_cull(slot: gpu.buffer_id(visible)),
-                indirect: bindings.AtomicBuffer_cs_voxel_cull(slot: gpu.buffer_id(draw)),
-                block_count: count,
-            ),
-        ))
-        gpu.dispatch_checked(mut enc, pipeline, groups, 1, 1, push)?
-    }
-    Ok(groups)
+    let mut g = gpu.graph.new()
+    let _ = add_cull(mut g, pipeline, input, planes, visible, draw, count, capacity) ?=> bad_graph
+    compute_culls(g, timestamps)
 }
 
 type Cull {
@@ -225,31 +248,23 @@ fn batch_commands(
     timestamps: bool,
 ) -> Result[Bytes, gpu.GfxError] {
     assert(start < end && end <= list.len(jobs))
-    let mut enc = gpu.gfx_core_cmd.new_encoder(256 * (end - start))
-    for i in start .. end {
-        gpu.gfx_core_cmd.fill_zero(mut enc, gpu.buffer_id(jobs[i].draw), 0, 20)
-    }
-    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
-    if timestamps {
-        gpu.gfx_core_cmd.timestamp(mut enc, 0)
-    }
+    let mut g = gpu.graph.new()
     for i in start .. end {
         let job = view jobs[i]
-        let _ = dispatch_cull(
-            mut enc,
+        let capacity = if job.count == 0 { RECORD } else { gpu.buffer_size(job.visible) - RECORD }
+        let _ = add_cull(
+            mut g,
             pipeline,
             job.input,
             planes,
             job.visible,
             job.draw,
             job.count,
-            gpu.buffer_size(job.visible) - RECORD,
-        )?
+            capacity,
+        ) ?=> bad_graph
     }
-    if timestamps {
-        gpu.gfx_core_cmd.timestamp(mut enc, 1)
-    }
-    Ok(gpu.gfx_core_cmd.finish(take enc))
+    let (commands, _) = compute_culls(g, timestamps)?
+    Ok(take commands)
 }
 
 fn run_culls(
@@ -302,107 +317,4 @@ fn device_time(mut ctx: gpu.Context, ticket: gpu.ComputeSubmission) -> Result[u6
         Unsupported => Ok(0),
         NotReady | Expired => fail("missing timestamp on completed submission"),
     }
-}
-
-@test
-fn generated_cull(
-    f: Foreign[gpu.Gfx],
-    shaders: Dir,
-    clock: Clock,
-    out: Stdout,
-) -> Result[(), gpu.GfxError] {
-    let mut code: Bytes = []
-    result.unwrap(std.file.read(shaders, mut code, "cull.spv"))
-    let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS | gpu.FLAG_VALIDATION, "", [])?
-    let caps = gpu.compute_capabilities(ctx)?
-    assert(caps.backend_id == gpu.BACKEND_VULKAN)
-    let local = bindings.local_size_cs_voxel_cull()
-    report(out, "adapter=\(caps.adapter_name) type=\(caps.device_type) width=\(local[0])")
-    let push_size = bindings.push_bytes_cs_voxel_cull()
-    let pipeline = gpu.create_compute_pipeline(mut ctx, code, [], push_size, local)?
-    let input = gpu.create_buffer(mut ctx, CAPACITY * 48, gpu.USAGE_STORAGE)?
-    let planes = gpu.create_buffer(mut ctx, 128, gpu.USAGE_STORAGE)?
-    let usage = gpu.USAGE_STORAGE | gpu.USAGE_READBACK
-    let visible = gpu.create_buffer(mut ctx, (CAPACITY + 1) * RECORD, usage)?
-    let draw = gpu.create_buffer(mut ctx, 20, usage | gpu.USAGE_INDIRECT)?
-    let mut ranges = result.unwrap(gpu.frame_alloc.for_buffer(visible, 1))
-    gpu.upload_u8(mut ctx, planes, 0, uniforms())?
-    for (
-        count,
-        mixed,
-    ) in [
-        (0u32, false),
-        (1u32, false),
-        (63u32, false),
-        (64u32, false),
-        (65u32, false),
-        (65u32, true),
-    ] {
-        let allocation = result.unwrap(gpu.frame_alloc.alloc(mut ranges, CAPACITY * RECORD, 4))
-        let stride = if mixed {
-            4u32
-        } else {
-            1u32
-        }
-        gpu.upload_u8(mut ctx, input, 0, blocks(int.narrow(CAPACITY), stride, 0))?
-        gpu.upload_u8(mut ctx, visible, 0, filled_bytes(gpu.buffer_size(visible), 0xcd))?
-        gpu.upload_u8(mut ctx, draw, 0, filled_bytes(20, 0xcd))?
-        let (
-            commands,
-            groups,
-        ) = cull_commands(
-            pipeline,
-            input,
-            planes,
-            visible,
-            draw,
-            count,
-            gpu.frame_alloc.size(allocation),
-            false,
-        )?
-        let ticket = gpu.frame_alloc.submit(mut ranges, mut ctx, [allocation], commands)?
-        let freed = gpu.frame_alloc.reclaim_submission(
-            mut ranges,
-            mut ctx,
-            ticket,
-            1000000000,
-            scoped fn(ns: u64) {
-                std.clock.sleep_ns(clock, ns)
-            },
-        )?
-        assert(freed == 1)
-        let mut args = filled_bytes(20, 0)
-        let mut records = filled_bytes(gpu.buffer_size(visible), 0)
-        gpu.download_u8(mut ctx, draw, 0, mut args)?
-        gpu.download_u8(mut ctx, visible, 0, mut records)?
-        let instances = verify(records, args, count, stride, 0)
-        report(
-            out, "count=\(count) mixed=\(mixed) groups=\(groups) records=\(instances / 64) instances=\(instances)",
-        )
-    }
-    let mut jobs: List[Cull] = []
-    for (
-        count,
-        stride,
-    ) in [(0u32, 1u32), (63u32, 1u32), (64u32, 4u32), (65u32, 0u32), (65u32, 1u32)] {
-        let take job = new_cull(mut ctx, count, stride, int.narrow(list.len(jobs)))?
-        list.push(mut jobs, take job)
-    }
-    let n = list.len(jobs)
-    let stream = batch_commands(pipeline, planes, jobs, 0, n, caps.timestamp_valid_bits > 0)?
-    let (_, ns) = run_culls(mut ctx, clock, jobs, n, [stream])?
-    report(out, "batch=\(n) dispatch_ns=\(ns)")
-    match gpu.validation_counts(ctx) {
-        Ok(v) => {
-            report(out, "validation errors=\(v.errors) warnings=\(v.warnings)")
-            assert(v.errors == 0)
-        },
-        Error(e) => {
-            assert(e.code == gpu.ERR_UNSUPPORTED)
-            report(out, "validation unavailable")
-        },
-    }
-    gpu.destroy_pipeline(mut ctx, take pipeline)?
-    gpu.destroy(take ctx)
-    Ok(())
 }

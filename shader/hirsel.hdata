@@ -27,6 +27,7 @@ pkg_v1.Package(
             ("compact_laws.hirsel", "laws"),
             ("wgsl_laws.hirsel", "laws"),
             ("uniform_laws.hirsel", "laws"),
+            ("device_laws.hirsel", "laws"),
             ("storage_law.hirsel", "laws"),
         ],
         root_limit: Some(67108864),

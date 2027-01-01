@@ -1,0 +1,271 @@
+//! A clipped, instanced fullscreen triangle and a u32 boundary kernel for target execution.
+
+fn clipped_color() -> P {
+    let mut p = shader.program("fs_clip", Fragment, 0)
+    let uv = shader.input(Smooth(0), shader.F2, mut p)
+    let instance = shader.input(Flat(1), shader.U, mut p)
+    let x = shader.lane(uv, 0, mut p)
+    shader.begin_if(shader.binary(Lt, x, f(0.5, mut p), mut p), mut p)
+    shader.discard(mut p)
+    shader.end(mut p)
+    let red = shader.binary(Div, shader.cast(Float, instance, mut p), f(255.0, mut p), mut p)
+    let green = shader.unary(Exp, shader.unary(Neg, x, mut p), mut p)
+    shader.output(Color, shader.vec4(red, green, f(0.0, mut p), f(1.0, mut p), mut p), mut p)
+    take p
+}
+
+fn bounded_words() -> P {
+    let mut p = shader.program("cs_bounds", Compute(x: 1, y: 1, z: 1), 2)
+    let index = shader.lane(shader.input(GridId, shader.U3, mut p), 0, mut p)
+    let data = shader.load4(shader.push(0, mut p), index, mut p)
+    let x = shader.bits(Float, shader.lane(data, 0, mut p), mut p)
+    let last = shader.lane(data, 1, mut p)
+    let a = shader.lane(data, 2, mut p)
+    let b = shader.lane(data, 3, mut p)
+    let clipped = shader.bounded_index(x, last, mut p)
+    let dynamic = shader.binary(Rem, a, b, mut p)
+    let fixed = shader.binary(Rem, a, shader.uint(7, mut p), mut p)
+    let pair = shader.binary(Rem, shader.vec2(a, b, mut p), shader.vec2(b, a, mut p), mut p)
+    let words = shader.vec4(clipped, dynamic, fixed, shader.lane(pair, 1, mut p), mut p)
+    shader.store4(shader.push(1, mut p), index, words, mut p)
+    take p
+}
+
+fn rejected_device_ops() {
+    let other: Inline[shader.Stage, 2] = [Vertex, Compute(x: 1, y: 1, z: 1)]
+    for stage in other {
+        let mut p = shader.program("bad_stage", stage, 0)
+        shader.discard(mut p)
+        rejects(p, BadStage)
+    }
+    let mut p = shader.program("bad_instance", Fragment, 0)
+    let _ = shader.input(InstanceId, shader.U, mut p)
+    rejects(p, BadPort)
+    let mut q = shader.program("bad_instance", Vertex, 0)
+    let _ = shader.input(InstanceId, shader.F, mut q)
+    rejects(q, BadPort)
+    let mut zero = workgroup_program()
+    let _ = shader.binary(Rem, shader.push(0, mut zero), shader.uint(0, mut zero), mut zero)
+    rejects(zero, BadType)
+    for bad_bound in [true, false] {
+        let mut v = workgroup_program()
+        let arg = if bad_bound {
+            f(1.0, mut v)
+        } else {
+            shader.uint(1, mut v)
+        }
+        let _ = shader.bounded_index(arg, arg, mut v)
+        rejects(v, BadType)
+    }
+    let mut wrong = workgroup_program()
+    let _ = shader.unary(Exp, shader.push(0, mut wrong), mut wrong)
+    rejects(wrong, BadType)
+}
+
+fn discard_paths(out: Stdout) -> Result[(), WriteError] {
+    let mut p = shader.program("fs_empty", Fragment, 0)
+    shader.discard(mut p)
+    device_target(p, out)?
+    shader.discard(mut p)
+    control_error_at(p, 2)
+    let mut both = shader.program("fs_both", Fragment, 0)
+    let x = shader.input(Smooth(0), shader.F, mut both)
+    shader.begin_if(shader.binary(Gt, x, f(0.0, mut both), mut both), mut both)
+    shader.discard(mut both)
+    let mut partial = clone(both)
+    shader.end(mut partial)
+    rejects(partial, MissingOutput)
+    shader.otherwise(mut both)
+    shader.discard(mut both)
+    shader.end(mut both)
+    device_target(both, out)?
+    let _ = f(1.0, mut both)
+    control_error_at(both, shader.instruction_count(both))
+    Ok(())
+}
+
+fn surviving_quads() {
+    for uniform in [true, false] {
+        for alternate in [true, false] {
+            let mut p = shader.program("survivors", Fragment, 3)
+            let uv = shader.input(Smooth(0), shader.F2, mut p)
+            let tex = shader.push(0, mut p)
+            let sampler = shader.push(1, mut p)
+            let x = shader.lane(uv, 0, mut p)
+            let zero = f(0.0, mut p)
+            let gate = shader.binary(Eq, shader.push(2, mut p), shader.uint(0, mut p), mut p)
+            let split = shader.binary(Gt, x, zero, mut p)
+            let _ = shader.unary(Fwidth, x, mut p)
+            shader.begin_if(gate, mut p)
+            shader.begin_if(
+                if uniform {
+                    gate
+                } else {
+                    split
+                },
+                mut p,
+            )
+            if alternate {
+                shader.otherwise(mut p)
+            }
+            shader.discard(mut p)
+            shader.end(mut p)
+            shader.end(mut p)
+            let color = shader.sample_lod(tex, sampler, uv, zero, mut p)
+            shader.output(Color, color, mut p)
+            result.unwrap(shader.validate(p))
+            for op in [shader.Ddx, shader.Ddy, shader.Fwidth] {
+                let mut derived = clone(p)
+                let _ = shader.unary(op, x, mut derived)
+                if uniform {
+                    result.unwrap(shader.validate(derived))
+                } else {
+                    control_error_at(derived, shader.instruction_count(derived))
+                }
+            }
+            let _ = shader.sample(tex, sampler, uv, mut p)
+            if uniform {
+                result.unwrap(shader.validate(p))
+            } else {
+                control_error_at(p, shader.instruction_count(p))
+            }
+        }
+    }
+    for before in [true, false] {
+        let mut p = shader.program("loop_mask", Fragment, 1)
+        let x = shader.input(Smooth(0), shader.F, mut p)
+        let stop = shader.binary(Eq, shader.push(0, mut p), shader.uint(0, mut p), mut p)
+        let split = shader.binary(Gt, x, f(0.0, mut p), mut p)
+        shader.begin_loop(mut p)
+        if before {
+            let _ = shader.unary(Ddy, x, mut p)
+        }
+        let header = shader.instruction_count(p)
+        shader.begin_if(split, mut p)
+        shader.discard(mut p)
+        shader.end(mut p)
+        shader.break_if(stop, mut p)
+        shader.end(mut p)
+        if !before {
+            let _ = shader.unary(Ddy, x, mut p)
+        }
+        let after = shader.instruction_count(p)
+        shader.output(Color, shader.splat(x, 4, mut p), mut p)
+        control_error_at(
+            p,
+            if before {
+                header
+            } else {
+                after
+            },
+        )
+    }
+}
+
+fn statement_ranges(p: P) {
+    for immediate in [false, true] {
+        let (source, ranges) = result.unwrap(shader.wgsl_mapped(p, immediate))
+        assert(source == result.unwrap(shader.wgsl(p, immediate)))
+        let mut previous = 0u64
+        let mut expected = 3u64
+        for (instruction, start, end) in ranges {
+            assert(instruction == expected && previous < start && start < end)
+            let text = string.slice(source, start, end)
+            assert(string.slice(source, end, end + 1) == "\n")
+            match instruction {
+                3 => assert(text == "let v3 = v1[0];"),
+                6 => assert(text == "if (v5) {"),
+                7 => assert(text == "discard; return dst;"),
+                8 => assert(text == "}"),
+                _ => assert(
+                    string.starts_with(text, "let v\(instruction) = ")
+                        || string.starts_with(text, "dst.a\(instruction) = "),
+                ),
+            }
+            previous = end
+            expected += 1
+        }
+        assert(expected == shader.instruction_count(p) + 1)
+    }
+}
+
+fn inspect_device_module(c: shader.Compiled) {
+    let words = view c.words
+    let mut at = 5u64
+    let mut found = false
+    let mut clipped = false
+    let mut exponent = false
+    let mut safe = list.filled(int.widen(words[3]), false)
+    while at < list.len(words) {
+        let count: u64 = int.widen(words[at] >> 16)
+        assert(count > 0 && at + count <= list.len(words))
+        let op = words[at] & 65535
+        if c.stage == Vertex && op == 71 && words[at + 2] == 11 && words[at + 3] == 43 {
+            found = true
+        } else if c.stage == Fragment {
+            if op == 4416 {
+                let next = words[at + count] & 65535
+                assert(next == 248 || next == 56)
+                found = true
+            } else if op == 12 && words[at + 4] == 27 {
+                exponent = true
+            }
+        } else if let Compute(..) = c.stage {
+            if op == 43 {
+                safe[words[at + 2]] = words[at + 3] != 0
+            } else if op == 12 && words[at + 4] == 41 {
+                assert(safe[words[at + 6]])
+                safe[words[at + 2]] = true
+            } else if op == 80 {
+                let mut nonzero = true
+                for lane in at + 3 .. at + count {
+                    nonzero = nonzero && safe[words[lane]]
+                }
+                safe[words[at + 2]] = nonzero
+            } else if op == 137 {
+                assert(safe[words[at + 4]])
+                found = true
+            } else if op == 109 {
+                clipped = true
+            }
+        }
+        at += count
+    }
+    assert(found)
+    assert(c.entry != "cs_bounds" || clipped)
+    assert(c.entry != "fs_clip" || exponent)
+}
+
+fn device_target(p: P, out: Stdout) -> Result[(), WriteError] {
+    let c = result.unwrap(shader.compile(p))
+    inspect_device_module(c)
+    let web = result.unwrap(shader.wgsl(p, false))
+    if c.stage == Vertex {
+        assert(string.contains(c.metal, "[[instance_id]]"))
+        assert(string.contains(web, "@builtin(instance_index)"))
+    } else if c.stage == Fragment {
+        assert(string.contains(c.metal, "discard_fragment();"))
+        assert(string.contains(web, "discard;"))
+    }
+    export_module(c, out)?
+    write_wgsl(web, c.entry, false, out)?
+    let mut row = "metal \(c.entry) "
+    artifact(mut row, string.as_bytes(c.metal))
+    stdout.write_line(out, row)
+}
+
+@test
+fn device_contract(out: Stdout) -> Result[(), WriteError] {
+    rejected_device_ops()
+    surviving_quads()
+    discard_paths(out)?
+    let mut vertex = fullscreen()
+    let instance = shader.input(InstanceId, shader.U, mut vertex)
+    shader.output(Flat(1), instance, mut vertex)
+    let fragment = clipped_color()
+    result.unwrap(shader.link(vertex, fragment))
+    statement_ranges(fragment)
+    device_target(vertex, out)?
+    device_target(fragment, out)?
+    device_target(bounded_words(), out)
+}

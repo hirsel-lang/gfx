@@ -15,6 +15,7 @@ pub opaque type Graph {
     device: Option[Unique],
     resources: List[Entry],
     passes: List[Uses],
+    actions: List[Action],
     // The resources of every pass, its reads and then its writes.
     uses: List[u64],
 }
@@ -36,6 +37,7 @@ pub type GraphError: key =
     | WrongDevice
     | InvalidRange
     | InvalidPushSize
+    | InvalidCompaction
     | IndirectBinding
     | WrongBinding(u32)
     | AliasedBindings(u32, u32)
@@ -56,6 +58,7 @@ pub opaque type Plan {
     owner: Unique,
     passes: List[u64],
     batches: List[u64],
+    actions: List[Action],
     placements: List[Option[Placement]],
     heap_size: u64,
     heap_align: u64,
@@ -75,7 +78,14 @@ type ByteRange: key {
     first: u64,
     end: u64,
     capacity: u64,
+    usage: u32,
 }
+
+type Action =
+    Record
+    | Clear(gfx_core_cmd.CompactLaunch)
+    | Produce(gfx_core_cmd.CompactLaunch, Bytes)
+    | Consume(gfx_core_cmd.CompactLaunch)
 
 type Uses {
     first_read: u64,
@@ -85,7 +95,7 @@ type Uses {
 }
 
 pub fn new() -> Graph {
-    Graph(owner: unique.new(), device: None, resources: [], passes: [], uses: [])
+    Graph(owner: unique.new(), device: None, resources: [], passes: [], uses: [], actions: [])
 }
 
 /// Declares a resource that lives only within the frame.
@@ -129,6 +139,7 @@ pub fn buffer(mut g: Graph, b: gfx.Buffer, offset: u64, size: u64) -> Result[Res
             first: offset,
             end: offset + size,
             capacity,
+            usage: gfx.buffer_usage(b),
         ),
     )
 }
@@ -151,6 +162,7 @@ pub fn allocation(
             first,
             end: first + frame_alloc.size(h),
             capacity: frame_alloc.capacity(a),
+            usage: 0,
         ),
     )
 }
@@ -159,7 +171,7 @@ pub fn texture(mut g: Graph, t: gfx.Texture) -> Result[Resource, GraphError] {
     register(
         mut g,
         gfx.texture_owner(t),
-        ByteRange(id: gfx.texture_id(t), texture: true, first: 0, end: 1, capacity: 1),
+        ByteRange(id: gfx.texture_id(t), texture: true, first: 0, end: 1, capacity: 1, usage: 0),
     )
 }
 
@@ -244,6 +256,105 @@ pub fn shader_pass(
     pass(mut g, reads, writes, keep)
 }
 
+/// A storage input addressed by a direct push word. The shader must guard dynamic loads
+/// to the prefix fixed_words + count * words_per_item, including the last partial group.
+pub type CompactRead: key {
+    word: u32,
+    buffer: Resource,
+    fixed_words: u32,
+    words_per_item: u32
+}
+
+fn compact_buffer(
+    g: Graph,
+    buffer: Resource,
+    word: u32,
+    usage: u32,
+) -> Result[ByteRange, GraphError] {
+    if buffer.owner != g.owner {
+        return Error(WrongGraph)
+    }
+    let Some(b) = g.resources[buffer.index].view_range else {
+        return Error(WrongBinding(word))
+    }
+    if b.texture || b.first != 0 || b.end % 4 != 0 || b.usage & usage != usage {
+        return Error(WrongBinding(word))
+    }
+    Ok(b)
+}
+
+/// Register one bounded indexed stream. The returned pass receives its draw handle from
+/// encode after the reset and any dispatch. All checks precede changes to the graph.
+pub fn compact(
+    mut g: Graph,
+    pipeline: gfx.Pipeline,
+    layout: Inline[u32, 8],
+    push: Bytes,
+    inputs: List[CompactRead],
+    output: Resource,
+    indirect: Resource,
+) -> Result[u64, GraphError] {
+    if g.device != Some(gfx.pipeline_owner(pipeline)) {
+        return Error(WrongDevice)
+    }
+    let visible = compact_buffer(g, output, layout[3], gfx.USAGE_STORAGE)?
+    let args = compact_buffer(g, indirect, layout[4], gfx.USAGE_STORAGE | gfx.USAGE_INDIRECT)?
+    if visible.id == args.id {
+        return Error(AliasedBindings(layout[3], layout[4]))
+    }
+    if gfx.compute_width(pipeline) != Some(layout[0]) {
+        return Error(InvalidCompaction)
+    }
+    let launch = gfx_core_cmd.compact_launch(
+        gfx.pipeline_id(pipeline),
+        layout,
+        push,
+        (visible.id, visible.end),
+        (args.id, args.end),
+    )
+        ?=> |_| InvalidCompaction
+    gfx.check_dispatch(pipeline, [order.max(1u32, launch.groups), 1, 1], list.len(push))
+        ?=> |_| InvalidCompaction
+    let mut missing = layout[7]
+    let mut reads: List[Resource] = []
+    for input in inputs {
+        let word = input.word
+        if word >= layout[6] || missing & (1u32 << word) == 0 {
+            return Error(WrongBinding(word))
+        }
+        let b = compact_buffer(g, input.buffer, word, gfx.USAGE_STORAGE)?
+        if b.id != (list.word_le(push, 4 * int.widen(word)) : u32) {
+            return Error(WrongBinding(word))
+        }
+        let fixed: u64 = int.widen(input.fixed_words)
+        let stride: u64 = int.widen(input.words_per_item)
+        let words = fixed + stride * int.widen(launch.count)
+        if fixed + stride == 0 || words > 0x100000000 || words > b.end / 4 {
+            return Error(InvalidRange)
+        }
+        missing ^= 1u32 << word
+        list.push(mut reads, input.buffer)
+    }
+    if missing != 0 {
+        return Error(InvalidCompaction)
+    }
+    let command = result
+        .unwrap(register(mut g, gfx.pipeline_owner(pipeline), take args with { end: 20 }))
+    let clear = result.unwrap(pass(mut g, [], [command], false))
+    g.actions[clear] = Clear(launch)
+    let mut consumed: List[Resource] = [command]
+    if launch.groups != 0 {
+        list.push(mut reads, command)
+        list.push(mut reads, output)
+        let dispatch = result.unwrap(pass(mut g, reads, [command, output], false))
+        g.actions[dispatch] = Produce(launch, clone(push))
+        list.push(mut consumed, output)
+    }
+    let reader = result.unwrap(pass(mut g, consumed, [], true))
+    g.actions[reader] = Consume(launch)
+    Ok(reader)
+}
+
 /// Adds a pass and returns its number, counted from zero. A resource in `writes` alone is replaced
 /// whole, so earlier contents do not matter. List it in `reads` too when the pass blends into it or
 /// updates part of it. `keep` marks a pass with an effect the graph cannot see.
@@ -279,6 +390,7 @@ pub fn pass(
         mut g.passes,
         Uses(first_read: first_read, first_write: first_write, end: list.len(g.uses), keep: keep),
     )
+    list.push(mut g.actions, Record)
     Ok(list.len(g.passes) - 1)
 }
 
@@ -484,6 +596,7 @@ fn place(g: Graph, take passes: List[u64], take batches: List[u64]) -> Result[Pl
         owner: g.owner,
         passes: take passes,
         batches: take batches,
+        actions: clone(g.actions),
         placements: take placements,
         heap_size: heap_size,
         heap_align: heap_align,
@@ -500,18 +613,31 @@ pub fn batch(p: Plan, b: u64) -> View[List[u64]] in p noalloc {
     list.slice(p.passes, p.batches[b], p.batches[b + 1])
 }
 
-/// Record each kept pass with a full memory barrier between batches.
+/// Record each kept pass with a full memory barrier between batches. A compact reader
+/// gets a handle for draw_compacted inside its render pass. Other caller passes get None.
 pub fn encode[E](
     p: Plan,
     mut enc: gfx_core_cmd.Encoder,
-    record: scoped fn(mut gfx_core_cmd.Encoder, u64) -> Result[(), E],
+    record: scoped fn(
+        mut gfx_core_cmd.Encoder,
+        u64,
+        Option[gfx_core_cmd.CompactDraw],
+    ) -> Result[(), E],
 ) -> Result[(), E] {
     for b in 0u64 .. batch_count(p) {
         if b != 0 {
             gfx_core_cmd.barrier(mut enc, gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
         }
         for id in batch(p, b) {
-            record(mut enc, id)?
+            match p.actions[id] {
+                Record => record(mut enc, id, None)?,
+                Clear(launch) => gfx_core_cmd.compact_clear(mut enc, launch),
+                Produce(launch, push) => gfx_core_cmd.compact_produce(mut enc, launch, push),
+                Consume(launch) => {
+                    let draw = gfx_core_cmd.compact_reader(enc, launch)
+                    record(mut enc, id, Some(draw))?
+                },
+            }
         }
     }
     Ok(())

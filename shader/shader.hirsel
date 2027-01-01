@@ -1,4 +1,4 @@
-//! Build a typed program in evaluation order. Both backends consume the same validated instructions.
+//! Build a typed program in evaluation order. All targets consume the same validated instructions.
 
 pub type Stage: key = Vertex | Fragment | Compute(x: u32, y: u32, z: u32)
 
@@ -141,6 +141,7 @@ type Code: key =
     | Sample
     | SampleLod
     | Fetch
+    | Discard
     | BeginIf
     | Otherwise
     | BeginLoop
@@ -269,6 +270,17 @@ pub fn unary(op: Unary, x: Value, mut p: Program) -> Value {
 }
 
 pub fn binary(op: Binary, x: Value, y: Value, mut p: Program) -> Value {
+    if op == Rem && x.ty.kind == Uint && x.ty == y.ty {
+        if let Some(divisor) = constant_uint(y, p) {
+            if divisor == 0 {
+                return leaf(Invalid, x.ty, mut p)
+            }
+        } else {
+            let one = splat(uint(1, mut p), y.ty.lanes, mut p)
+            let safe = emit(Two(Max), y.ty, y, one, NONE, NONE, mut p)
+            return emit(Two(Rem), x.ty, x, safe, NONE, NONE, mut p)
+        }
+    }
     let ty = match op {
         Dot => F,
         Eq | Ne | Lt | Le | Gt | Ge => Ty(kind: Truth, lanes: x.ty.lanes),
@@ -323,6 +335,21 @@ pub fn cast(kind: Scalar, x: Value, mut p: Program) -> Value {
 
 pub fn bits(kind: Scalar, x: Value, mut p: Program) -> Value {
     emit(Reinterpret, Ty(kind, lanes: x.ty.lanes), x, NONE, NONE, NONE, mut p)
+}
+
+/// Truncate an f32 to 0..=last. Negative values and NaNs map to zero, +infinity to last.
+pub fn bounded_index(x: Value, last: Value, mut p: Program) -> Value {
+    if x.ty != F || last.ty != U {
+        return leaf(Invalid, U, mut p)
+    }
+    let word = bits(Uint, x, mut p)
+    let zero = uint(0, mut p)
+    let nonnegative = binary(Le, word, uint(0x7f800000, mut p), mut p)
+    let fits = binary(Lt, word, uint(0x4f800000, mut p), mut p)
+    let safe = ternary(Choose, fits, word, zero, mut p)
+    let truncated = cast(Uint, bits(Float, safe, mut p), mut p)
+    let overflow = ternary(Choose, nonnegative, last, zero, mut p)
+    ternary(Choose, fits, binary(Min, truncated, last, mut p), overflow, mut p)
 }
 
 pub fn lane(x: Value, index: u32, mut p: Program) -> Value {
@@ -382,6 +409,11 @@ pub fn sample_lod(texture: Value, sampler: Value, uv: Value, lod: Value, mut p: 
 
 pub fn fetch(texture: Value, xy: Value, mip: Value, mut p: Program) -> Value {
     emit(Fetch, F4, texture, xy, mip, NONE, mut p)
+}
+
+/// End this fragment invocation without writing color or depth.
+pub fn discard(mut p: Program) {
+    let _ = leaf(Discard, B, mut p)
 }
 
 pub fn begin_if(condition: Value, mut p: Program) {

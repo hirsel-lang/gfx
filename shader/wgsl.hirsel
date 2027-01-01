@@ -77,7 +77,12 @@ fn wgsl_declare(word: u64, access: Access) -> String {
     "@group(0) @binding(\(word)) \(declaration);\n"
 }
 
-fn wgsl_signature(p: Program, slots: List[Option[Access]], immediates: bool, mut out: String) {
+fn wgsl_signature(
+    p: Program,
+    slots: List[Option[Access]],
+    immediates: bool,
+    mut out: String,
+) -> bool {
     let mut pushed = false
     for n in p.nodes {
         if let Push(_) = n.code {
@@ -135,6 +140,7 @@ fn wgsl_signature(p: Program, slots: List[Option[Access]], immediates: bool, mut
     }
     if string.is_empty(outputs) {
         string.push(mut out, "\(stage) fn \(p.name)(\(inputs)) {\n")
+        false
     } else {
         let output: String = if p.stage == Vertex {
             "HVertexOutput"
@@ -145,6 +151,7 @@ fn wgsl_signature(p: Program, slots: List[Option[Access]], immediates: bool, mut
         string.push(
             mut out, "\(stage) fn \(p.name)(\(inputs)) -> \(output) {\n    var dst: \(output);\n",
         )
+        true
     }
 }
 
@@ -211,6 +218,7 @@ fn wgsl_statement(
     slots: List[Option[Access]],
     n: Node,
     id: u64,
+    returns_value: bool,
 ) -> Result[String, Diagnostic] {
     let a = n.args[0].id
     let b = n.args[1].id
@@ -301,6 +309,11 @@ fn wgsl_statement(
         SharedLoadAt => "hTile\(a)[v\(b)]",
         SharedStoreAt => return Ok("hTile\(a)[v\(b)] = v\(c);"),
         Barrier => return Ok("workgroupBarrier();"),
+        Discard => if returns_value {
+            return Ok("discard; return dst;")
+        } else {
+            return Ok("discard; return;")
+        },
         BeginLoop => return Ok("loop {"),
         BreakIf => return Ok("if (v\(a)) { break; }"),
         ContinueIf => return Ok("if (v\(a)) { continue; }"),
@@ -333,17 +346,38 @@ fn wgsl_slots(count: u32, uses: List[BindingUse]) -> Result[List[Option[Access]]
 /// needs a filterable view, while a TextureFetch-only binding also accepts unfilterable
 /// float. Without immediates the same push words are read from group 1 binding 0.
 pub fn wgsl(p: Program, immediates: bool) -> Result[String, Diagnostic] {
+    let mut unused: List[(u64, u64, u64)] = []
+    wgsl_source(p, immediates, false, mut unused)
+}
+
+/// Return WGSL and (one-based instruction, start byte, exclusive end byte) for each
+/// emitted statement. Signature glue, indentation and trailing newlines are unmapped.
+pub fn wgsl_mapped(
+    p: Program,
+    immediates: bool,
+) -> Result[(String, List[(u64, u64, u64)]), Diagnostic] {
+    let mut ranges: List[(u64, u64, u64)] = []
+    let take source = wgsl_source(p, immediates, true, mut ranges)?
+    Ok((take source, take ranges))
+}
+
+fn wgsl_source(
+    p: Program,
+    immediates: bool,
+    mapped: bool,
+    mut ranges: List[(u64, u64, u64)],
+) -> Result[String, Diagnostic] {
     let meta = validated_layout(p)?
     if !wgsl_identifier(p.name) {
         return Error(Diagnostic(instruction: 0, reason: BadName))
     }
     let slots = wgsl_slots(p.push_words, meta.uses)?
     let mut out = string.new()
-    wgsl_signature(p, slots, immediates, mut out)
+    let returns_value = wgsl_signature(p, slots, immediates, mut out)
     let mut depth = 1u64
     for i in 0u64 .. list.len(p.nodes) {
         let n = p.nodes[i]
-        let statement = wgsl_statement(p, slots, n, i + 1)?
+        let statement = wgsl_statement(p, slots, n, i + 1, returns_value)?
         if string.is_empty(statement) {
             continue
         }
@@ -351,13 +385,17 @@ pub fn wgsl(p: Program, immediates: bool) -> Result[String, Diagnostic] {
             depth -= 1
         }
         string.push_fill(mut out, ' ', 4 * depth)
+        if mapped {
+            let start = string.byte_len(out)
+            list.push(mut ranges, (i + 1, start, start + string.byte_len(statement)))
+        }
         string.push(mut out, statement)
         string.push(mut out, "\n")
         if n.code == BeginIf || n.code == BeginLoop || n.code == Otherwise {
             depth += 1
         }
     }
-    if p.stage == Vertex || p.stage == Fragment {
+    if returns_value && p.nodes[list.len(p.nodes) - 1].code != Discard {
         string.push(mut out, "    return dst;\n")
     }
     string.push(mut out, "}\n")

@@ -235,8 +235,39 @@ The plan leaves out passes whose results never reach an external resource or a
 pass marked `keep`. `batch(plan, b)` lists passes that may run together. Put one
 barrier between batches. `placement(plan, color)` gives the offset of a transient
 in a heap of `heap_size(plan)` bytes and the first and last pass that uses it.
-Transients share memory only when no batch uses both. The planner does not
-create GPU objects or record commands.
+Transients share memory only when no batch uses both. Planning is pure.
+`graph.encode(plan, mut enc, record)` emits the barriers and calls
+`record(mut enc, pass_id, draw)` for the caller's passes.
+
+### Compacting an indexed draw
+
+Use the shader, packer and `compact_<entry>()` descriptor from the same build.
+Register actual zero-based `graph.buffer` views. Bind every storage input with
+a `graph.CompactRead` giving its push word, buffer view, fixed word count and
+words per item. The shader must guard dynamic loads to this prefix. For example,
+a guarded array of 48-byte records uses `fixed_words: 0, words_per_item: 12`.
+`graph.allocation` contributes dependencies to the planner. A binding requires
+the actual buffer and its usage flags.
+
+`graph.compact(mut g, pipeline, layout, push, inputs, output, indirect)`
+checks device identity, storage and indirect usage, view bounds, read and
+write aliases, push slots, group size, dispatch limits and scaled counts. It
+returns the reader pass ID. The graph records the 20-byte reset, dispatch
+and barriers. In that pass, bind the graphics pipeline and index buffer and
+call `gfx_core_cmd.draw_compacted(mut enc, option.unwrap(draw))`. The draw
+starts at instance zero. Empty input clears all five argument words, skips
+dispatch and suppresses the draw. A nonempty input with no survivors leaves
+a zero indirect command.
+
+For pure encoders with separately verified device bindings,
+`gfx_core.cmd.compact(mut enc, pipeline_id, layout, push, (visible_id, visible_bytes), (args_id, args_bytes))`
+uses the provided capacities. The host owns input bounds and device checks.
+The returned draw can feed multiple render passes on this encoder. Reset or
+a subsequent command that can write buffers invalidates it.
+
+The [headless law](tests/headless/cull_draw.hirsel) checks poisoned tails,
+mixed jobs and the last expected instance in a real offscreen render pass.
+The benchmark's `cull_ns` interval includes the reset and visibility barriers.
 
 ## Mesh vertex order
 

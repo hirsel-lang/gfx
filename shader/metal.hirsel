@@ -30,7 +30,7 @@ fn metal_attribute(port: Port, writing: bool) -> String {
     }
 }
 
-fn metal_signature(p: Program, r: Resources, mut out: String) {
+fn metal_signature(p: Program, r: Resources, mut out: String) -> bool {
     let mut inputs = string.new()
     let mut outputs = string.new()
     let mut params: List[String] = list.new()
@@ -67,6 +67,7 @@ fn metal_signature(p: Program, r: Resources, mut out: String) {
                 | shader.Sample
                 | shader.SampleLod
                 | shader.Fetch
+                | shader.Discard
                 | shader.BeginIf
                 | shader.Otherwise
                 | shader.BeginLoop
@@ -93,7 +94,8 @@ fn metal_signature(p: Program, r: Resources, mut out: String) {
         string.push(mut out, "struct In_\(name) {\n\(inputs)};\n")
         list.push(mut params, "In_\(name) src [[stage_in]]")
     }
-    if !string.is_empty(outputs) {
+    let returns_value = !string.is_empty(outputs)
+    if returns_value {
         string.push(mut out, "struct Out_\(name) {\n\(outputs)};\n")
     }
     if r.push {
@@ -107,7 +109,11 @@ fn metal_signature(p: Program, r: Resources, mut out: String) {
     }
     let prefix: String = match p.stage {
         Vertex => "vertex Out_\(name)",
-        Fragment => "fragment Out_\(name)",
+        Fragment => if returns_value {
+            "fragment Out_\(name)"
+        } else {
+            "fragment void"
+        },
         Compute(..) => "kernel void",
     }
     string.push(mut out, "[[host_name(\"\(name)\")]] \(prefix) shader_\(name)(")
@@ -121,9 +127,10 @@ fn metal_signature(p: Program, r: Resources, mut out: String) {
     if p.strict {
         string.push(mut out, "#pragma STDC FP_CONTRACT OFF\n")
     }
-    if !string.is_empty(outputs) {
+    if returns_value {
         string.push(mut out, "    Out_\(name) dst;\n")
     }
+    returns_value
 }
 
 fn expression(n: Node, id: u64, stage: Stage) -> String {
@@ -235,6 +242,7 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
             | shader.Sample
             | shader.SampleLod
             | shader.Fetch
+            | shader.Discard
             | shader.BeginIf
             | shader.Otherwise
             | shader.BeginLoop
@@ -258,7 +266,7 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
 
 fn metal_source(p: Program, r: Resources) -> String {
     let mut out = string.new()
-    metal_signature(p, r, mut out)
+    let returns_value = metal_signature(p, r, mut out)
     for i in 0u64 .. list.len(p.nodes) {
         let n = p.nodes[i]
         if let SharedArray(count) = n.code {
@@ -293,6 +301,11 @@ fn metal_source(p: Program, r: Resources) -> String {
             ),
             SharedStoreAt => string.push(mut out, "v\(a)[v\(b)] = v\(c);\n"),
             Barrier => string.push(mut out, "threadgroup_barrier(mem_flags::mem_threadgroup);\n"),
+            Discard => if returns_value {
+                string.push(mut out, "discard_fragment(); return {};\n")
+            } else {
+                string.push(mut out, "discard_fragment(); return;\n")
+            },
             BeginLoop => {
                 string.push(mut out, "while (true) {\n")
                 depth += 1
@@ -335,7 +348,7 @@ fn metal_source(p: Program, r: Resources) -> String {
             },
         }
     }
-    if p.stage == Vertex || p.stage == Fragment {
+    if returns_value && p.nodes[list.len(p.nodes) - 1].code != Discard {
         string.push(mut out, "    return dst;\n")
     }
     string.push(mut out, "}\n")

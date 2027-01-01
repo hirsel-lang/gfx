@@ -14,17 +14,6 @@ fn compact_stream(width: u32, scale: u32) -> P {
     take p
 }
 
-fn compact_binding(count: u32) -> shader.CompactBinding {
-    shader.CompactBinding(
-        count,
-        capacity: (int.widen(count) : u64) * 32,
-        output: 7,
-        indirect: 11,
-        indirect_bytes: 20,
-        cleared: true,
-    )
-}
-
 /// Check the generated SPIR-V data flow from the device reservation through the
 /// first-writer branch. A store by every nonempty group would race on draw word 0.
 fn compact_reservation(words: List[u32]) {
@@ -89,48 +78,17 @@ fn compact_rejections() {
 
 @test
 fn compact_contract() {
-    let p = compact_stream(64, 64)
-    for (
-        count,
-        groups,
-        instances,
-    ) in [
-        (0u32, 0u32, 0u32),
-        (1u32, 1u32, 64u32),
-        (63u32, 1u32, 4032u32),
-        (64u32, 1u32, 4096u32),
-        (65u32, 2u32, 4160u32),
-    ] {
-        let d = option.unwrap(shader.compact_dispatch(p, compact_binding(count)))
-        assert(d.groups == groups && d.max_instances == instances)
+    for width in [1u32, 7u32, 64u32] {
+        let p = compact_stream(width, 64)
+        let layout = option.unwrap(shader.compact_layout(p))
+        assert(inline.as_list(layout) == [width, 64u32, 8u32, 0u32, 1u32, 2u32, 3u32, 0u32])
+        compact_reservation(result.unwrap(shader.compile(p)).words)
+        assert(string.contains(result.unwrap(shader.wgsl(p, false)), "atomicStore("))
+        let guard = shader.compact_guard(p, "stream")
+        assert(string.contains(guard, "compact_stream() -> Inline[u32, 8]"))
+        assert(string.contains(guard, "[\(width)u32, 64u32, 8u32, 0u32, 1u32, 2u32, 3u32, 0u32]"))
     }
-    let narrow = compact_stream(8, 64)
-    let d = option.unwrap(shader.compact_dispatch(narrow, compact_binding(65)))
-    assert(d.groups == 9 && d.max_instances == 4160)
-    compact_reservation(result.unwrap(shader.compile(narrow)).words)
-    assert(string.contains(result.unwrap(shader.wgsl(p, false)), "atomicStore("))
-    let guard = shader.compact_guard(narrow, "stream")
-    assert(string.contains(guard, "groups_stream("))
-    assert(string.contains(guard, "capacity < n * 32u64"))
-    assert(string.contains(guard, "(n + 7u64) / 8u64"))
-
-    let mut b = compact_binding(65)
-    b.capacity -= 1
-    assert(shader.compact_dispatch(p, b) == None)
-    b = compact_binding(65)
-    b.indirect_bytes = 16
-    assert(shader.compact_dispatch(p, b) == None)
-    b = compact_binding(65)
-    b.indirect = b.output
-    assert(shader.compact_dispatch(p, b) == None)
-    b = compact_binding(65)
-    b.cleared = false
-    assert(shader.compact_dispatch(p, b) == None)
-    let last = option.unwrap(shader.compact_dispatch(p, compact_binding(67108863)))
-    assert(last.max_instances == 4294967232)
-    assert(shader.compact_dispatch(p, compact_binding(67108864)) == None)
-    let unscaled = compact_stream(64, 1)
-    assert(shader.compact_dispatch(unscaled, compact_binding(536870912)) != None)
-    assert(shader.compact_dispatch(unscaled, compact_binding(536870913)) == None)
+    let layout = option.unwrap(shader.compact_layout(cull()))
+    assert(inline.as_list(layout) == [64u32, 64u32, 8u32, 2u32, 3u32, 4u32, 8u32, 3u32])
     compact_rejections()
 }

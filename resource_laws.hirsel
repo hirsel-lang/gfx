@@ -9,6 +9,163 @@ pub fn probe_context() -> Result[Context, GfxError] {
     wrap_context(take backend)
 }
 
+fn transfer_word(i: u64) -> u32 {
+    let bits: Inline[
+        u32,
+        16,
+    ] = [
+        0,
+        0x80000000,
+        1,
+        0x807fffff,
+        0x00800000,
+        0x7f7fffff,
+        0xff7fffff,
+        0x7f800000,
+        0xff800000,
+        0x7fc12345,
+        0xffd0cafe,
+        0x7f800123,
+        0x3f800000,
+        0xc0490fdb,
+        0x12345678,
+        int.narrow(i),
+    ]
+    bits[i % 16]
+}
+
+fn transfer_value(i: u64) -> u32 {
+    match i % 16 {
+        9 | 10 | 11 => 0x7fc00000,
+        _ => transfer_word(i),
+    }
+}
+
+fn transfer_invalid(result: Result[(), GfxError]) {
+    let Error(e) = result else {
+        fail("invalid f32 transfer accepted")
+    }
+    assert(e.code == ERR_INVALID_ARG)
+}
+
+@test
+fn bounded_f32_transfer() -> Result[(), GfxError] {
+    let copies = cell.new(0u64)
+    let invoke = fn(
+        name: String,
+        args: List[u64],
+        mask: u64,
+        mut p: vulkan.Packet,
+    ) -> Result[u64, vulkan.Failure] {
+        if name == "vkDestroyDevice" {
+            assert(cell.get(copies) == 8)
+        }
+        if name == "vkWaitForFences" && args[4] == 42 {
+            return Ok(2)
+        }
+        if name != "memcpy" {
+            return vulkan.observe_probe(name, args, mask, mut p)
+        }
+        let address = if mask == 1 {
+            args[1]
+        } else {
+            args[0]
+        }
+        if address == 0x6200000000 {
+            assert(cell.get(copies) == 0)
+            return Error(vulkan.Native("vkMapMemory", 0xfffffffcu32))
+        }
+        assert(mask == 1 || mask == 2)
+        assert(args[2] == list.len(p.data) && args[2] <= 65536 && args[2] % 4 == 0)
+        let start = (address - 0x6200000004) / 4
+        for i in 0u64 .. args[2] / 4 {
+            if mask == 1 {
+                list.set_word_le(mut p.data, 4 * i, transfer_word(start + i))
+            } else {
+                assert(list.word_le(p.data, 4 * i) == transfer_value(start + i))
+            }
+        }
+        cell.set(copies, cell.get(copies) + 1)
+        Ok(0)
+    }
+    let take backend = open_vulkan(vulkan.Virtual(take invoke, None), 13, 7, FLAG_HEADLESS, "")?
+    let mut ctx = wrap_context(take backend)?
+    let mut other = probe_context()?
+    let buf = create_buffer(mut ctx, 131072, USAGE_READBACK)?
+    let wrong = create_frame_buffer(mut ctx, 364, USAGE_UNIFORM, 1)?
+    let words = 16384u64 + 15
+    let mut src: List[f32] = list.with_capacity(words)
+    for i in 0u64 .. words {
+        list.push(mut src, float.from_bits32(transfer_word(i)))
+    }
+    let guard = 0xdeadbeefu32
+    let mut dst: List[f32] = list.with_capacity(words + 4)
+    list.fill(mut dst, words + 4, float.from_bits32(guard))
+    upload_f32(mut ctx, buf, 131072, [])?
+    download_f32(mut ctx, buf, 131072, mut dst, words + 4, 0)?
+    let max = 0xffffffffffffffffu64
+    for off in [1u64, 2u64, 3u64, 131072u64, max - 3, max] {
+        transfer_invalid(upload_f32(mut ctx, buf, off, inline.as_list([1.0f32])))
+        transfer_invalid(download_f32(mut ctx, buf, off, mut dst, 0, 1))
+    }
+    transfer_invalid(download_f32(mut ctx, buf, 4, mut dst, words + 5, 0))
+    transfer_invalid(download_f32(mut ctx, buf, 4, mut dst, words + 3, 2))
+    transfer_invalid(download_f32(mut ctx, buf, 4, mut dst, max, 1))
+    transfer_invalid(download_f32(mut ctx, buf, 4, mut dst, 1, max))
+    transfer_invalid(download_f32(mut ctx, wrong, 4, mut dst, 1, 1))
+    transfer_invalid(download_f32(mut other, buf, 4, mut dst, 1, 1))
+    transfer_invalid(upload_f32(mut other, buf, 4, src))
+    let Error(lost) = download_f32(mut ctx, buf, 0, mut dst, 0, 1) else {
+        fail("readback succeeded after loss")
+    }
+    assert(lost.code == ERR_DEVICE_LOST)
+    for value in dst {
+        assert(float.to_bits32(value) == guard)
+    }
+    upload_f32(mut ctx, buf, 4, src)?
+    download_f32(mut ctx, buf, 4, mut dst, 3, words)?
+    assert(list.len(dst) == words + 4)
+    for i in 0u64 .. words {
+        assert(float.to_bits32(dst[i + 3]) == transfer_value(i))
+    }
+    for i in [0u64, 1u64, 2u64, words + 3] {
+        assert(float.to_bits32(dst[i]) == guard)
+    }
+    let mut raw: Bytes = [0, 0, 0, 0]
+    download_u8(mut ctx, buf, 40, mut raw)?
+    assert(raw == [0x45u8, 0x23, 0xc1, 0x7f])
+    let _ = frame_begin(mut ctx)?
+    transfer_invalid(upload_f32(mut ctx, wrong, 4, inline.as_list([1.0f32])))
+    let mut enc = gfx_core_cmd.new_encoder(24)
+    gfx_core_cmd.fill_zero(mut enc, buffer_id(buf), 4, 4)
+    let commands = gfx_core_cmd.finish(take enc)
+    frame_encode(mut ctx, commands)?
+    frame_latch_and_submit(mut ctx, buf, 0, [])?
+    let old = compute_submit(mut ctx, commands)?
+    let _ = compute_submit(mut ctx, commands)?
+    let before = idle_wait_count(ctx)?
+    let Completed = compute_wait(mut ctx, old, 100, scoped fn(_ns: u64) {})? else {
+        fail("earlier fence failed")
+    }
+    download_f32(mut ctx, buf, 4, mut dst, 0, 1)?
+    assert(idle_wait_count(ctx)? == before + 1)
+    let pending = compute_submit(mut ctx, commands)?
+    let TimedOut = compute_wait(mut ctx, pending, 42, scoped fn(_ns: u64) {})? else {
+        fail("lost timeout")
+    }
+    download_f32(mut ctx, buf, 4, mut dst, 0, 1)?
+    assert(idle_wait_count(ctx)? == before + 2)
+    let done = compute_submit(mut ctx, commands)?
+    let Completed = compute_wait(mut ctx, done, 100, scoped fn(_ns: u64) {})? else {
+        fail("latest fence failed")
+    }
+    download_f32(mut ctx, buf, 4, mut dst, 0, 1)?
+    assert(idle_wait_count(ctx)? == before + 2)
+    destroy(take other)
+    destroy(take ctx)
+    Ok(())
+}
+
 fn resize_context(expected_images: u64, expected_pipelines: u64) -> Result[Context, GfxError] {
     let images = cell.new(0u64)
     let pipelines = cell.new(0u64)

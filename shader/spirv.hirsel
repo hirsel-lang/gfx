@@ -63,6 +63,7 @@ type Branch {
 
 type Module {
     next: u32,
+    terminated: bool,
     buffers4: u32,
     buffers4_ptr: u32,
     group_ptr: Inline[u32, 16],
@@ -336,6 +337,9 @@ fn resources(p: Program) -> Resources noalloc {
             BreakIf | ContinueIf => {
                 r.body_words += 9
             },
+            Discard => {
+                r.body_words += 1
+            },
             shader.Invalid
                 | shader.One(..)
                 | shader.Two(..)
@@ -514,8 +518,11 @@ fn texture_op(code: Code, id: u32, a: u32, b: u32, c: u32, d: u32, mut m: Module
 }
 
 fn branch_to(mut m: Module, target: u32, label: u32) noalloc {
-    inst1(mut m.body, 249, target)
+    if !m.terminated {
+        inst1(mut m.body, 249, target)
+    }
     inst1(mut m.body, 248, label)
+    m.terminated = false
 }
 
 fn protected_math(p: Program, n: Node) -> bool noalloc {
@@ -547,6 +554,7 @@ fn uniform_index(p: Program, arg: Value) -> bool noalloc {
             | shader.Sample
             | shader.SampleLod
             | shader.Fetch
+            | shader.Discard
             | shader.BeginIf
             | shader.Otherwise
             | shader.BeginLoop
@@ -684,6 +692,10 @@ fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
             }
         },
         Barrier => inst3(mut m.body, 224, GROUP_SCOPE, GROUP_SCOPE, GROUP_ACQUIRE_RELEASE),
+        Discard => {
+            inst0(mut m.body, 4416)
+            m.terminated = true
+        },
         BeginLoop => {
             let header = fresh(mut m)
             let body = fresh(mut m)
@@ -745,6 +757,7 @@ fn spirv(p: Program, r: Resources) -> Words {
     let global_words = option
         .unwrap(int.checked_add(MAX_GLOBAL_DECLARATIONS + r.array_words, variable_words))
     let mut m = Module(
+        terminated: false,
         buffers4: 0,
         buffers4_ptr: 0,
         group_ptr: [0; 16],
@@ -776,7 +789,9 @@ fn spirv(p: Program, r: Resources) -> Words {
         let index: u32 = int.narrow(i)
         lower(p.nodes[i], VALUE_BASE + index + 1, p, mut m)
     }
-    inst0(mut m.body, 253)
+    if !m.terminated {
+        inst0(mut m.body, 253)
+    }
     inst0(mut m.body, 56)
     let name_words = string.byte_len(p.name) / 4 + 1
     let entry_words = 2 + name_words + list.len(m.interface_ids)

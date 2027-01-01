@@ -221,6 +221,7 @@ fn device_info(family: u32, windowed: bool) -> Packet {
     }
     ptr(mut p, 200, 400)
     word(mut p, 400, 53)
+    word(mut p, 400 + 40, 1) // shaderTerminateInvocation for SPIR-V fragment discard.
     word(mut p, 400 + 52, 1)
     word(mut p, 400 + 64, 1)
     ptr(mut p, 64, 480)

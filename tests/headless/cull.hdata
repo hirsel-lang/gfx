@@ -3,9 +3,14 @@ pkg_v1.Package(
     version: "0.1.0",
     min_hirsel: "0.6.0",
     charge: ChargeV1,
-    sources: [("cull.hirsel", "cull"), ("bindings.hirsel", "bindings")],
+    sources: [
+        ("cull.hirsel", "cull"),
+        ("cull_draw.hirsel", "cull"),
+        ("bindings.hirsel", "bindings"),
+    ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("shader", Path(package: "hirsel.ai/gfx/shader", major: 1, path: "../shader", authority: [])),
         ("gpu", Path(package: "hirsel.ai/gfx", major: 1, path: "../gfx", authority: [Foreign])),
     ],
     tests: Some(Tests(

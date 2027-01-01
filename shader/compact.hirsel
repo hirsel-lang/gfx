@@ -11,20 +11,6 @@ type CompactLayout {
     finish: u64
 }
 
-pub type CompactBinding {
-    count: u32,
-    capacity: u64,
-    output: u32,
-    indirect: u32,
-    indirect_bytes: u64,
-    cleared: bool
-}
-
-pub type CompactDispatch: key {
-    groups: u32,
-    max_instances: u32
-}
-
 pub fn constant_uint(value: Value, p: Program) -> Option[u32] {
     if value.ty == U && value.id != 0 && int.widen(value.id) <= list.len(p.nodes) {
         let n = p.nodes[value.id - 1]
@@ -44,7 +30,8 @@ fn validate_compaction(p: Program) -> Result[(), Diagnostic] {
                 continue
             }
             let n = p.nodes[i]
-            if n.code == Store || n.code == Store4 || n.code == AtomicAdd {
+            if n.code == Store || n.code == Store4 || n.code == AtomicAdd
+                || n.code == Fetch || n.code == Sample || n.code == SampleLod {
                 return Error(Diagnostic(instruction: i + 1, reason: BadLayout))
             }
             if n.code == Load || n.code == Load4 {
@@ -185,47 +172,47 @@ pub fn compact(
     Ok(())
 }
 
-fn compact_limit(layout: CompactLayout) -> u64 noalloc {
-    let width: u64 = int.widen(layout.width)
-    let scaled = 0xffffffffu64 / (int.widen(layout.scale) : u64)
-    let addressed = 0x100000000u64 / (int.widen(layout.stride) : u64)
-    let dispatched = (0x100000000u64 / width) * width
-    order.min(scaled, order.min(addressed, dispatched))
-}
-
-/// Capacities are bytes. The entire indexed draw command must have been reset before dispatch.
-pub fn compact_dispatch(p: Program, binding: CompactBinding) -> Option[CompactDispatch] noalloc {
+/// The generated host and the pure command encoder share this descriptor without a
+/// package dependency. The last word has one bit per direct storage read in the push block.
+pub fn compact_layout(p: Program) -> Option[Inline[u32, 8]] {
     let Some(layout) = p.compaction else {
         return None
     }
-    let count: u64 = int.widen(binding.count)
-    let width: u64 = int.widen(layout.width)
-    if !binding.cleared
-        || binding.output == binding.indirect
-        || binding.indirect_bytes < 20
-        || count > compact_limit(layout)
-        || binding.capacity < count * (int.widen(layout.stride) : u64) * 4 {
+    if p.push_words > 32 || !result.is_ok(validate_compaction(p)) {
         return None
     }
-    Some(CompactDispatch(
-        groups: int.narrow((count + width - 1) / width),
-        max_instances: binding.count * layout.scale,
-    ))
+    let mut reads = 0u32
+    for n in p.nodes {
+        if n.code == Load || n.code == Load4 {
+            let Some(word) = binding_word(p, n.args[0]) else {
+                return None
+            }
+            reads |= 1u32 << word
+        }
+    }
+    Some([
+        layout.width,
+        layout.scale,
+        layout.stride,
+        layout.output,
+        layout.indirect,
+        layout.count,
+        p.push_words,
+        reads,
+    ])
 }
 
 pub fn compact_guard(p: Program, suffix: String) -> String {
-    let Some(layout) = p.compaction else {
+    let Some(layout) = compact_layout(p) else {
         return ""
     }
-    let record_bytes = (int.widen(layout.stride) : u64) * 4
-    let mut out = "pub fn groups_\(suffix)(count: u32, capacity: u64, output: u32, indirect: u32, indirect_bytes: u64, cleared: bool) -> Option[u32] noalloc {\n"
-    string.push(mut out, "    let n: u64 = int.widen(count)\n")
-    string.push(mut out, "    if !cleared || output == indirect || indirect_bytes < 20u64\n")
-    string.push(
-        mut out, "        || n > \(compact_limit(layout))u64 || capacity < n * \(record_bytes)u64 { return None }\n",
-    )
-    string.push(
-        mut out, "    Some(int.narrow((n + \(layout.width - 1)u64) / \(layout.width)u64))\n}\n\n",
-    )
+    let mut out = "pub fn compact_\(suffix)() -> Inline[u32, 8] noalloc {\n    ["
+    for i in 0u64 .. 8 {
+        if i != 0 {
+            string.push(mut out, ", ")
+        }
+        string.push(mut out, "\(layout[i])u32")
+    }
+    string.push(mut out, "]\n}\n\n")
     take out
 }

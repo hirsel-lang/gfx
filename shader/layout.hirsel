@@ -131,3 +131,17 @@ fn derive_layout(p: Program) -> Result[Layout, Diagnostic] {
         uses: take uses,
     ))
 }
+
+/// Interface of a validated stage. Omit instruction IDs. Callers comparing interfaces should sort
+/// these rows since their declaration order can change with local expressions.
+pub fn stage_ports(p: Program) -> List[(bool, Port, Ty)] {
+    let mut ports: List[(bool, Port, Ty)] = []
+    for node in p.nodes {
+        if let Input(port) = node.code {
+            list.push(mut ports, (false, clone(port), clone(node.ty)))
+        } else if let Output(port) = node.code {
+            list.push(mut ports, (true, clone(port), clone(node.ty)))
+        }
+    }
+    take ports
+}

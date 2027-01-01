@@ -158,6 +158,13 @@ fn validate_uniformity(p: Program) -> Result[(), Diagnostic] {
             let take scope = option.unwrap(list.pop(mut scopes))
             merge_scope(scope, mut values, mut uses)
             control = scope.after
+        } else if n.code == Discard {
+            for scope in scopes {
+                list.push(mut uses[control], scope.after)
+                if scope.looping {
+                    list.push(mut uses[control], scope.start)
+                }
+            }
         } else if n.code == BreakIf || n.code == ContinueIf {
             list.push(mut uses[control], id)
             list.push(mut uses[a], id)

@@ -1,0 +1,67 @@
+//! Both System backends share SEM-11 little-endian lane casts and SEM-2 NaN handling.
+
+pkg const PACKET_BYTES: u64 = 65536
+
+pkg fn packet_words(remaining: u64) -> u64 noalloc {
+    if remaining < PACKET_BYTES / 4 {
+        remaining
+    } else {
+        PACKET_BYTES / 4
+    }
+}
+
+pkg fn f32_bytes(off: u64, words: u64) -> Option[u64] noalloc {
+    if off % 4 != 0 || words > (0xffffffffffffffff - off) / 4 {
+        None
+    } else {
+        Some(4 * words)
+    }
+}
+
+pkg fn read_bytes(off: u64, length: u64, start: u64, words: u64) -> Option[u64] noalloc {
+    if start > length || words > length - start {
+        None
+    } else {
+        f32_bytes(off, words)
+    }
+}
+
+pkg fn resize_packet(mut packet: Bytes, size: u64) {
+    let old = list.len(packet)
+    if old < size {
+        list.fill(mut packet, size - old, 0)
+    } else if old > size {
+        list.truncate(mut packet, size)
+    }
+}
+
+pkg fn store_f32(mut packet: Bytes, src: List[f32]) {
+    let words = list.len(src)
+    resize_packet(mut packet, 4 * words)
+    let mut i = 0u64
+    while words - i >= 8 {
+        let lanes: Simd[f32, 8] = list.lanes(src, i)
+        let raw: Simd[u8, 32] = simd.cast(simd.to_bits(lanes))
+        list.set_lanes(mut packet, 4 * i, raw)
+        i += 8
+    }
+    while i < words {
+        list.set_word_le(mut packet, 4 * i, float.to_bits32(src[i]))
+        i += 1
+    }
+}
+
+pkg fn load_f32(packet: Bytes, mut dst: List[f32], start: u64) noalloc {
+    let words = list.len(packet) / 4
+    let mut i = 0u64
+    while words - i >= 8 {
+        let raw: Simd[u8, 32] = list.lanes(packet, 4 * i)
+        let bits: Simd[u32, 8] = simd.cast(raw)
+        list.set_lanes(mut dst, start + i, simd.from_bits(bits))
+        i += 8
+    }
+    while i < words {
+        dst[start + i] = float.from_bits32(list.word_le(packet, 4 * i))
+        i += 1
+    }
+}

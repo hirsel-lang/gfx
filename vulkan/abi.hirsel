@@ -33,7 +33,7 @@ fn block(size: u64) -> Packet {
     Packet(data: take b, pointers: [])
 }
 
-const TRANSFER_BYTES: u64 = 65536
+const TRANSFER_BYTES: u64 = transfer.PACKET_BYTES
 
 type PacketScratch {
     packet: Packet,

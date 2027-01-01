@@ -179,6 +179,7 @@ fn valid_math(n: Node) -> bool {
             | shader.Sample
             | shader.SampleLod
             | shader.Fetch
+            | shader.Discard
             | shader.BeginIf
             | shader.Otherwise
             | shader.BeginLoop
@@ -204,7 +205,8 @@ type Scope {
     start: u64,
     alternate: bool,
     looping: bool,
-    has_exit: bool,
+    has_break: bool,
+    then_terminated: bool,
 }
 
 fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
@@ -233,6 +235,7 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
                     | shader.Sample
                     | shader.SampleLod
                     | shader.Fetch
+                    | shader.Discard
                     | shader.BeginIf
                     | shader.Otherwise
                     | shader.BeginLoop
@@ -270,6 +273,7 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
                 | shader.Sample
                 | shader.SampleLod
                 | shader.Fetch
+                | shader.Discard
                 | shader.BeginIf
                 | shader.Otherwise
                 | shader.BeginLoop
@@ -287,6 +291,7 @@ fn reference_ok(use_code: Code, argument: u64, definition: Code) -> bool {
         Output(_)
             | Store
             | Store4
+            | Discard
             | BeginIf
             | Otherwise
             | End
@@ -354,6 +359,7 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
         false
     }
     let mut complete = compute
+    let mut terminated = false
     let mut needs_uniformity = false
     let mut ports: List[Port] = list.new()
     let mut live: List[bool] = list.new()
@@ -363,6 +369,9 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
         let bad = Diagnostic(instruction: i + 1, reason: BadType)
         let control = Diagnostic(instruction: i + 1, reason: BadControl)
         let stage = Diagnostic(instruction: i + 1, reason: BadStage)
+        if terminated && n.code != Otherwise && n.code != End {
+            return Error(control)
+        }
         if n.ty.lanes == 0 || n.ty.lanes > 4 {
             return Error(bad)
         }
@@ -477,6 +486,12 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
                     }
                 }
             },
+            Discard => {
+                if p.stage != Fragment {
+                    return Error(stage)
+                }
+                terminated = true
+            },
             BeginIf | BeginLoop => {
                 if n.code == BeginIf && a != B {
                     return Error(bad)
@@ -490,7 +505,8 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
                         start: i + 1,
                         alternate: false,
                         looping: n.code == BeginLoop,
-                        has_exit: false,
+                        has_break: false,
+                        then_terminated: false,
                     ),
                 )
             },
@@ -506,7 +522,7 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
                     return Error(control)
                 }
                 if n.code == BreakIf {
-                    scopes[enclosing - 1].has_exit = true
+                    scopes[enclosing - 1].has_break = true
                 }
             },
             Otherwise => {
@@ -514,17 +530,19 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
                     return Error(control)
                 }
                 invalidate(mut live, scopes[depth - 1].start)
-                scopes[
-                    depth - 1
-                ] = Scope(start: i + 1, alternate: true, looping: false, has_exit: false)
+                scopes[depth - 1].start = i + 1
+                scopes[depth - 1].alternate = true
+                scopes[depth - 1].then_terminated = terminated
+                terminated = false
             },
             End => {
                 let Some(scope) = list.pop(mut scopes) else {
                     return Error(control)
                 }
-                if scope.looping && !scope.has_exit {
+                if scope.looping && !scope.has_break {
                     return Error(control)
                 }
+                terminated = scope.then_terminated && terminated
                 invalidate(mut live, scope.start)
             },
             One(Ddx | Ddy | Fwidth) => {
@@ -579,6 +597,7 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
                 | shader.Sample
                 | shader.SampleLod
                 | shader.Fetch
+                | shader.Discard
                 | shader.BeginIf
                 | shader.Otherwise
                 | shader.BeginLoop
@@ -605,7 +624,7 @@ pub fn validated_layout(p: Program) -> Result[Layout, Diagnostic] {
     if list.len(scopes) != 0 {
         return Error(Diagnostic(instruction: list.len(p.nodes), reason: BadControl))
     }
-    if !complete {
+    if !complete && !terminated {
         return Error(Diagnostic(instruction: 0, reason: MissingOutput))
     }
     if needs_uniformity {

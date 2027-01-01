@@ -453,18 +453,39 @@ pub fn upload_f32(
     offset: u64,
     src: List[f32],
 ) -> Result[(), Failure] {
-    let dst = mapped_write(os, mut c, id, offset, 4 * list.len(src))?
+    let Some(size) = transfer.f32_bytes(offset, list.len(src)) else {
+        return Error(Invalid)
+    }
+    let dst = mapped_write(os, mut c, id, offset, size)?
     let mut at = 0u64
     while at < list.len(src) {
-        let n = std.order.min(TRANSFER_BYTES / 4, list.len(src) - at)
-        reset_block(mut c.scratch.packet, 0)
-        for value in list.slice(src, at, at + n) {
-            list.put_word_le(mut c.scratch.packet.data, float.to_bits32(value))
-        }
+        let n = transfer.packet_words(list.len(src) - at)
+        list.clear(mut c.scratch.packet.pointers)
+        transfer.store_f32(mut c.scratch.packet.data, list.slice(src, at, at + n))
         write_chunk(os, mut c.scratch, dst, 4 * at)?
         at += n
     }
     commit_transfer(mut c, dst)
+    Ok(())
+}
+
+fn mapped_read(
+    os: Service,
+    mut c: Context,
+    id: u32,
+    offset: u64,
+    size: u64,
+) -> Result[u64, Failure] {
+    let b = buffer(c, int.widen(id), gfx.USAGE_READBACK, offset, size)?
+    let address = checked_range(b.mapped, b.size, offset, size)?
+    synchronize(os, mut c)?
+    Ok(address)
+}
+
+fn read_chunk(os: Service, mut w: PacketScratch, address: u64, size: u64) -> Result[(), Failure] {
+    list.clear(mut w.packet.pointers)
+    transfer.resize_packet(mut w.packet.data, size)
+    let _ = frame_call(os, "memcpy", inline.as_list([0u64, address, size]), 1, mut w)?
     Ok(())
 }
 
@@ -475,15 +496,35 @@ pub fn download_u8(
     offset: u64,
     mut dst: Bytes,
 ) -> Result[(), Failure] {
-    let b = buffer(c, int.widen(id), 0, offset, list.len(dst))?
-    let address = checked_range(b.mapped, b.size, offset, list.len(dst))?
-    synchronize(os, mut c)?
+    let address = mapped_read(os, mut c, id, offset, list.len(dst))?
     let mut at = 0u64
     while at < list.len(dst) {
         let n = std.order.min(TRANSFER_BYTES, list.len(dst) - at)
-        reset_block(mut c.scratch.packet, n)
-        let _ = frame_call(os, "memcpy", inline.as_list([0u64, address + at, n]), 1, mut c.scratch)?
+        read_chunk(os, mut c.scratch, address + at, n)?
         list.copy_from_slice(mut dst, at, c.scratch.packet.data)
+        at += n
+    }
+    Ok(())
+}
+
+pkg fn download_f32(
+    os: Service,
+    mut c: Context,
+    id: u32,
+    offset: u64,
+    mut dst: List[f32],
+    dst_start: u64,
+    words: u64,
+) -> Result[(), Failure] {
+    let Some(size) = transfer.read_bytes(offset, list.len(dst), dst_start, words) else {
+        return Error(Invalid)
+    }
+    let address = mapped_read(os, mut c, id, offset, size)?
+    let mut at = 0u64
+    while at < words {
+        let n = transfer.packet_words(words - at)
+        read_chunk(os, mut c.scratch, address + 4 * at, 4 * n)?
+        transfer.load_f32(c.scratch.packet.data, mut dst, dst_start + at)
         at += n
     }
     Ok(())

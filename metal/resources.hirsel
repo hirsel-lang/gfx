@@ -100,12 +100,7 @@ fn checked_buffer(t: Tables, buf: Buffer, off: u64, size: u64) -> Result[Storage
     Ok(b)
 }
 
-pub fn upload_u8(
-    mut ctx: Context,
-    buf: Buffer,
-    dst_off: u64,
-    src: Bytes,
-) -> Result[(), GfxError] {
+pub fn upload_u8(mut ctx: Context, buf: Buffer, dst_off: u64, src: Bytes) -> Result[(), GfxError] {
     let b = checked_buffer(ctx.d.resources, buf, dst_off, list.len(src))?
     write_buffer(ctx.d.os, b.obj, dst_off, src)
 }
@@ -140,22 +135,32 @@ pub fn upload_f32(
     dst_off: u64,
     src: List[f32],
 ) -> Result[(), GfxError] {
-    let b = checked_buffer(ctx.d.resources, buf, dst_off, list.len(src) * 4)?
-    let mut data = [0u8; 4096]
+    let Some(size) = transfer.f32_bytes(dst_off, list.len(src)) else {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    let b = checked_buffer(ctx.d.resources, buf, dst_off, size)?
     let mut at = 0u64
     while at < list.len(src) {
-        let n = if list.len(src) - at > 1024 {
-            1024u64
-        } else {
-            list.len(src) - at
-        }
-        for i in 0 .. n {
-            inline.set_word_le(mut data, 4 * i, float.to_bits32(src[at + i]))
-        }
-        write_buffer(ctx.d.os, b.obj, dst_off + 4 * at, list.slice(inline.as_list(data), 0, 4 * n))?
+        let n = transfer.packet_words(list.len(src) - at)
+        transfer.store_f32(mut ctx.d.transfer_packet, list.slice(src, at, at + n))
+        write_buffer(ctx.d.os, b.obj, dst_off + 4 * at, ctx.d.transfer_packet)?
         at += n
     }
     Ok(())
+}
+
+fn readback_object(
+    mut ctx: Context,
+    src: Buffer,
+    src_off: u64,
+    size: u64,
+) -> Result[u64, GfxError] {
+    let b = checked_buffer(ctx.d.resources, src, src_off, size)?
+    if b.usage & USAGE_READBACK == 0 {
+        return Error(error_for_code(ERR_INVALID_ARG))
+    }
+    wait_idle(mut ctx)?
+    Ok(b.obj)
 }
 
 pub fn download_u8(
@@ -164,12 +169,31 @@ pub fn download_u8(
     src_off: u64,
     mut dst: Bytes,
 ) -> Result[(), GfxError] {
-    let b = checked_buffer(ctx.d.resources, src, src_off, list.len(dst))?
-    if (b.usage & USAGE_READBACK) == 0 {
+    let obj = readback_object(mut ctx, src, src_off, list.len(dst))?
+    read_object(ctx.d.os, obj, "contents", src_off, mut dst)
+}
+
+pub fn download_f32(
+    mut ctx: Context,
+    src: Buffer,
+    src_off: u64,
+    mut dst: List[f32],
+    dst_start: u64,
+    words: u64,
+) -> Result[(), GfxError] {
+    let Some(size) = transfer.read_bytes(src_off, list.len(dst), dst_start, words) else {
         return Error(error_for_code(ERR_INVALID_ARG))
     }
-    wait_idle(mut ctx)?
-    read_object(ctx.d.os, b.obj, "contents", src_off, mut dst)
+    let obj = readback_object(mut ctx, src, src_off, size)?
+    let mut at = 0u64
+    while at < words {
+        let n = transfer.packet_words(words - at)
+        transfer.resize_packet(mut ctx.d.transfer_packet, 4 * n)
+        read_object(ctx.d.os, obj, "contents", src_off + 4 * at, mut ctx.d.transfer_packet)?
+        transfer.load_f32(ctx.d.transfer_packet, mut dst, dst_start + at)
+        at += n
+    }
+    Ok(())
 }
 
 fn pixel_format(format: u32) -> u64 noalloc {

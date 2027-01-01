@@ -91,7 +91,23 @@ pub const INDEX_U32: u32 = 1
 pub type CmdError: key + cross = InvalidArg() | InvalidCmd()
 
 pub type Encoder {
-    buf: Bytes
+    buf: Bytes,
+    storage_epoch: Unique
+}
+
+pub opaque type CompactDraw: key {
+    epoch: Unique,
+    indirect: u32,
+    groups: u32,
+    max_instances: u32
+}
+
+pkg type CompactLaunch: key {
+    pipeline: u32,
+    indirect: u32,
+    count: u32,
+    groups: u32,
+    max_instances: u32
 }
 
 pub type Packet =
@@ -200,15 +216,16 @@ pub fn pack_render_flags(
 }
 
 pub fn new_encoder(capacity: u64) -> Encoder {
-    Encoder(buf: list.with_capacity(capacity))
+    Encoder(buf: list.with_capacity(capacity), storage_epoch: unique.new())
 }
 
 pub fn reset(mut enc: Encoder) {
     list.clear(mut enc.buf)
+    enc.storage_epoch = unique.new()
 }
 
 pub fn finish(take enc: Encoder) -> Bytes {
-    let Encoder(buf: buf) = take enc
+    let Encoder(buf: buf, storage_epoch: _) = take enc
     take buf
 }
 
@@ -245,6 +262,7 @@ pub fn copy_buffer(
     dst_off: u64,
     size: u64,
 ) {
+    enc.storage_epoch = unique.new()
     list.put_word_le(mut enc.buf, OP_COPY_BUFFER)
     list.put_word_le(mut enc.buf, (int.narrow(COPY_BUFFER_BYTES) : u16))
     list.put_word_le(mut enc.buf, src_buf)
@@ -256,6 +274,7 @@ pub fn copy_buffer(
 }
 
 pub fn fill_zero(mut enc: Encoder, dst_buf: u32, dst_off: u64, size: u64) {
+    enc.storage_epoch = unique.new()
     list.put_word_le(mut enc.buf, OP_FILL_ZERO)
     list.put_word_le(mut enc.buf, 24u16)
     list.put_word_le(mut enc.buf, dst_buf)
@@ -298,6 +317,7 @@ pub fn push_const(
 }
 
 pub fn dispatch(mut enc: Encoder, gx: u32, gy: u32, gz: u32) {
+    enc.storage_epoch = unique.new()
     list.put_word_le(mut enc.buf, OP_DISPATCH)
     list.put_word_le(mut enc.buf, 16u16)
     list.put_word_le(mut enc.buf, gx)
@@ -306,10 +326,122 @@ pub fn dispatch(mut enc: Encoder, gx: u32, gy: u32, gz: u32) {
 }
 
 pub fn dispatch_indirect(mut enc: Encoder, buf_id: u32, offset: u64) {
+    enc.storage_epoch = unique.new()
     list.put_word_le(mut enc.buf, OP_DISPATCH_INDIRECT)
     list.put_word_le(mut enc.buf, 16u16)
     list.put_word_le(mut enc.buf, buf_id)
     list.put_word_le(mut enc.buf, offset)
+}
+
+pkg fn compact_launch(
+    pipeline: u32,
+    layout: Inline[u32, 8],
+    push: Bytes,
+    output: (u32, u64),
+    indirect: (u32, u64),
+) -> Result[CompactLaunch, CmdError] noalloc {
+    let width: u64 = int.widen(layout[0])
+    let scale: u64 = int.widen(layout[1])
+    let stride: u64 = int.widen(layout[2])
+    let dst = layout[3]
+    let args = layout[4]
+    let size = layout[5]
+    let words = layout[6]
+    let reads = layout[7]
+    let (visible, capacity) = output
+    let (command, command_size) = indirect
+    if width == 0 || scale == 0 || stride == 0
+        || words > 32 || list.len(push) != 4 * (int.widen(words) : u64)
+        || dst >= words || args >= words || size >= words
+        || dst == args || dst == size || args == size
+        || (words < 32 && reads >> words != 0)
+        || visible == command || command_size < 20
+        || (list.word_le(push, 4 * int.widen(dst)) : u32) != visible
+        || (list.word_le(push, 4 * int.widen(args)) : u32) != command {
+        return Error(InvalidArg())
+    }
+    for word in 0u32 .. words {
+        if reads & (1u32 << word) != 0 {
+            let id: u32 = list.word_le(push, 4 * int.widen(word))
+            if word == size || id == visible || id == command {
+                return Error(InvalidArg())
+            }
+        }
+    }
+    let count: u32 = list.word_le(push, 4 * int.widen(size))
+    let n: u64 = int.widen(count)
+    let groups = (n + width - 1) / width
+    if n * scale > 0xffffffff || n * stride > 0x100000000
+        || groups * width > 0x100000000 || n * stride > capacity / 4 {
+        return Error(InvalidArg())
+    }
+    Ok(CompactLaunch(
+        pipeline,
+        indirect: command,
+        count,
+        groups: int.narrow(groups),
+        max_instances: int.narrow(n * scale),
+    ))
+}
+
+pkg fn compact_clear(mut enc: Encoder, launch: CompactLaunch) {
+    fill_zero(mut enc, launch.indirect, 0, 20)
+}
+
+pkg fn compact_produce(mut enc: Encoder, launch: CompactLaunch, push: Bytes) {
+    if launch.groups != 0 {
+        bind_compute(mut enc, launch.pipeline)
+        result.unwrap(push_const(mut enc, STAGE_COMPUTE, 0, push))
+        dispatch(mut enc, launch.groups, 1, 1)
+    }
+}
+
+pkg fn compact_reader(enc: Encoder, launch: CompactLaunch) -> CompactDraw noalloc {
+    CompactDraw(
+        epoch: enc.storage_epoch,
+        indirect: launch.indirect,
+        groups: launch.groups,
+        max_instances: launch.max_instances,
+    )
+}
+
+/// Record one reset and bounded producer. Pure encoders supply the actual zero-based
+/// (buffer id, bytes) views. Device-backed callers use graph.compact for live buffer checks.
+pub fn compact(
+    mut enc: Encoder,
+    pipeline: u32,
+    layout: Inline[u32, 8],
+    push: Bytes,
+    output: (u32, u64),
+    indirect: (u32, u64),
+) -> Result[CompactDraw, CmdError] {
+    let launch = compact_launch(pipeline, layout, push, output, indirect)?
+    compact_clear(mut enc, launch)
+    barrier(mut enc, BARRIER_TRANSFER_TO_SHADER, 0, 0, 0, 0)
+    if launch.groups != 0 {
+        compact_produce(mut enc, launch, push)
+        barrier(mut enc, BARRIER_COMPUTE_TO_DRAW, 0, 0, 0, 0)
+    }
+    Ok(compact_reader(enc, launch))
+}
+
+pub fn compact_groups(draw: CompactDraw) -> u32 noalloc {
+    draw.groups
+}
+
+pub fn max_instances(draw: CompactDraw) -> u32 noalloc {
+    draw.max_instances
+}
+
+/// A producer may feed multiple render passes until reset or another possible storage write.
+pub fn draw_compacted(mut enc: Encoder, draw: CompactDraw) -> Result[(), CmdError] {
+    if enc.storage_epoch != draw.epoch {
+        return Error(InvalidCmd())
+    }
+    if draw.groups != 0 {
+        draw_indexed_indirect(mut enc, draw.indirect, 0, 1, 20)
+    }
+    Ok(())
 }
 
 pub fn begin_render(
@@ -538,6 +670,7 @@ pub fn copy_texture_to_buffer(
     width: u32,
     height: u32,
 ) {
+    enc.storage_epoch = unique.new()
     list.put_word_le(mut enc.buf, OP_COPY_TEXTURE_TO_BUFFER)
     list.put_word_le(mut enc.buf, 32u16)
     list.put_word_le(mut enc.buf, src_tex)

@@ -538,6 +538,19 @@ pub fn buffer_size(buffer: Buffer) -> u64 {
     buffer.size_bytes
 }
 
+pkg fn buffer_usage(buffer: Buffer) -> u32 {
+    buffer.usage
+}
+
+pkg fn compute_width(pipeline: Pipeline) -> Option[u32] {
+    if let Some(limits) = pipeline.dispatch {
+        if limits.local_size[1] == 1 && limits.local_size[2] == 1 {
+            return Some(limits.local_size[0])
+        }
+    }
+    None
+}
+
 pub fn texture_owner(texture: Texture) -> Unique {
     texture.owner_id
 }
@@ -1660,6 +1673,7 @@ fn write_u32(
     Ok(())
 }
 
+/// Upload exact little-endian binary32 bits at a four-byte-aligned byte offset.
 pub fn upload_f32(
     mut ctx: Context,
     buf: Buffer,
@@ -1671,19 +1685,9 @@ pub fn upload_f32(
         || list.len(src) > (buf.size_bytes - dst_off) / 4 {
         return Error(invalid())
     }
-    write_f32(mut ctx, buf.id, buf.mac, dst_off, src)
-}
-
-fn write_f32(
-    mut ctx: Context,
-    id: u32,
-    mac: Option[metal.Buffer],
-    off: u64,
-    src: List[f32],
-) -> Result[(), GfxError] {
     match ctx.backend {
-        Mac(mut m) => metal.upload_f32(mut m, option.unwrap(mac), off, src) ?=> apple_error,
-        Vk(mut v) => vulkan.upload_f32(v.os, mut v.gpu, id, off, src) ?=> map_failure,
+        Mac(mut m) => metal.upload_f32(mut m, option.unwrap(buf.mac), dst_off, src) ?=> apple_error,
+        Vk(mut v) => vulkan.upload_f32(v.os, mut v.gpu, buf.id, dst_off, src) ?=> map_failure,
     }
     Ok(())
 }
@@ -1705,6 +1709,34 @@ pub fn download_u8(
             mut m,
         ) => metal.download_u8(mut m, option.unwrap(src.mac), src_off, mut dst) ?=> apple_error,
         Vk(mut v) => vulkan.download_u8(v.os, mut v.gpu, src.id, src_off, mut dst) ?=> map_failure,
+    }
+    Ok(())
+}
+
+/// Read little-endian binary32 values from a readback buffer. The four-byte-aligned
+/// src_off counts bytes. dst_start and words count existing elements of dst.
+/// NaNs become Hirsel's canonical NaN. Use download_u8 for raw NaN payloads.
+pub fn download_f32(
+    mut ctx: Context,
+    src: Buffer,
+    src_off: u64,
+    mut dst: List[f32],
+    dst_start: u64,
+    words: u64,
+) -> Result[(), GfxError] {
+    if src.owner_id != ctx.owner_id
+        || src.usage & USAGE_READBACK == 0
+        || src_off > src.size_bytes
+        || words > (src.size_bytes - src_off) / 4 {
+        return Error(invalid())
+    }
+    match ctx.backend {
+        Mac(mut m) => metal.download_f32(
+            mut m, option.unwrap(src.mac), src_off, mut dst, dst_start, words,
+        ) ?=> apple_error,
+        Vk(mut v) => vulkan.download_f32(
+            v.os, mut v.gpu, src.id, src_off, mut dst, dst_start, words,
+        ) ?=> map_failure,
     }
     Ok(())
 }
@@ -1946,7 +1978,7 @@ pub fn create_upload_batch(
         slot_bytes: max_bytes,
         copy_bytes,
         payload: take payload,
-        prefix: gfx_core_cmd.Encoder(buf: take packets),
+        prefix: gfx_core_cmd.Encoder(buf: take packets, storage_epoch: unique.new()),
         state: Closed,
     ))
 }

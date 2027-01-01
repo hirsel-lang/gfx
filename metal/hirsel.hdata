@@ -9,6 +9,7 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("gfx.hirsel", "metal"),
+        ("transfer.hirsel", "transfer"),
         ("apple.hirsel", "metal"),
         ("standalone.hirsel", "metal"),
         ("projection.hirsel", "metal"),

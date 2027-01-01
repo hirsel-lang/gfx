@@ -36,6 +36,8 @@ For code export, `shader.compile(p)?` exposes the entry, stage, SPIR-V words and
 
 `shader.wgsl(p, false)?` binds each resource in group 0 at its push word index and reads the push block from group 1 binding 0. Use `shader.wgsl(p, true)?` only with immediate address space support. It reads the same words from immediates. Indirect resource selectors fail validation for this backend. Sampled textures require a filterable view. A fetch-only texture also accepts unfilterable floats.
 
+`shader.wgsl_mapped(p, immediates)?` returns the same WGSL plus a list of `(instruction, start, end)` tuples. Each tuple maps the one-based instruction used in diagnostics to a zero-based, half-open UTF-8 byte range in the module. Ranges cover emitted statements and exclude indentation, trailing newlines, signature declarations and generated glue.
+
 ## Standalone backends
 
 For multiple stages use a bundle. The [law](laws.hirsel) builds one for eleven entries. This smaller example takes a matching fullscreen vertex program and a culling kernel from the caller.
@@ -59,10 +61,12 @@ The `hirsel` field contains a complete module with the stage accessors and a `me
 * The third program argument is the push size in 32-bit words, up to 32. Push and storage offsets count words. Use `bits(Float, ...)` to read a packed float. `cast` converts numerically.
 * Both backends accept 128 push bytes. Metal buffer 0 holds the push data. Metal buffer 1 points to a 65,792-byte Metal 3 argument buffer. Its 64-bit slots hold 4,096 GPU addresses starting at byte 0, 4,096 texture IDs starting at byte 32,768 and 32 sampler IDs starting at byte 65,536.
 * Vulkan set 0 binds 4,096 storage buffers at 0, 4,096 sampled float textures at 1 and 32 samplers at 2. On both backends sampler index 0 is linear and 1 is nearest. Indices may vary per invocation.
-* Use `shader.link(vertex, fragment)` to check the interface. Vertex shaders emit `Position`, fragments emit `Color`. `Smooth(n)` and `Flat(n)` share locations 0 through 15. Use flat interpolation for integers. Declare each port once at top level. `VertexId` and `InstanceId` include the draw base.
+* Use `shader.link(vertex, fragment)` to check the interface. Vertex shaders emit `Position`. Fragments emit `Color` unless every path discards. `Smooth(n)` and `Flat(n)` share locations 0 through 15. Use flat interpolation for integers. Declare each port once at top level. `VertexId` and `InstanceId` include the draw base.
+* `shader.discard(mut p)` ends a fragment block without writing color or depth. Close the block with `otherwise` or `end`, or finish the stage. A varying discard can leave a partial quad even after a branch merge or on the next loop iteration. Evaluate derivatives and implicit samples before that decision, or use explicit LOD. SPIR-V 1.6 uses `OpTerminateInvocation`.
 * Values are local to the program that created them. Use equal shapes for arithmetic, `splat` for scalar broadcast and `scale` for vector times scalar. `Choose` selects already evaluated operands. Use `begin_if`, optional `otherwise` and `end` to guard memory operations. Validation errors identify the one-based instruction, or zero for the stage as a whole.
 * `read_vector` reads consecutive 32-bit words. `read_mat4` reads four float4 columns. Feed these and a float4 into `transform`. For short tables such as a palette, `lookup` selects an already evaluated value and clamps the unsigned index to the last element.
 * `field(word, start, width, mut p)` extracts an unsigned field from a uint. `signed_field` sign-extends the result into an int. Both count bits from the least significant bit and check the range during validation.
+* `bounded_index(x, last, mut p)` truncates a scalar float and clamps it to the inclusive unsigned range `0..=last`. Negative values and NaNs yield zero. Positive overflow and positive infinity yield `last`. Supply the last legal index of a nonempty resource. For unsigned `binary(Rem, x, divisor, mut p)`, a literal scalar zero is invalid. A dynamic zero lane yields zero through a divisor of one.
 * `sample` uses implicit derivatives in a fragment stage. `sample_lod` accepts a float level and `fetch` reads a texel by int2 coordinate and unsigned mip. The validator checks stages, types, lexical scope and uniform control flow at implicit samples, derivatives and group barriers. Callers must establish runtime address bounds.
 
 ## Compute and control flow
@@ -75,7 +79,7 @@ The `hirsel` field contains a complete module with the stage accessors and a `me
 
 ## Floating point
 
-`unary(Log, x, mut p)` computes the natural logarithm. `Tanh` computes hyperbolic tangent. Both accept float scalars and vectors. `fast(p)` permits contraction and is the default. `strict(p)` changes code generation for basic arithmetic.
+`unary(Exp, x, mut p)` computes the natural exponential. `Log` computes the natural logarithm and `Tanh` computes hyperbolic tangent. All three accept float scalars and vectors. `fast(p)` permits contraction and is the default. `strict(p)` changes code generation for basic arithmetic.
 
 * SPIR-V decorates float add, subtract, multiply and divide with `NoContraction`. The [Vulkan SPIR-V environment](https://docs.vulkan.org/spec/latest/appendices/spirvenv.html) says “If the NoContraction decoration is applied then operations may not be rearranged”. This covers the decorated operations, including the multiply and add of a possible fused operation. No rounding, denormal-preservation or signed-zero/infinity/NaN mode is requested. The device may flush denormals.
 * Metal emits `#pragma STDC FP_CONTRACT OFF` at the start of the function. The [Metal Shading Language specification](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf), section 1.6.3, says “Using off disables contractions”. Reassociation is a separate optimization. This API makes no Metal reassociation or cross-device bit identity guarantee.
@@ -104,6 +108,8 @@ done < "$out/hirsel.ai/gfx/shader@1/laws/shader_contract.stdout"
 ```
 
 On Apple hardware, pass `library.metal` to `MTLDevice.makeLibrary(source:options:)` with default options and look up each entry by name. Pair `vs_ui` with `fs_ui_srgb` on a BGRA8 sRGB target. The [compute example](cull_law.hirsel) compacts 48-byte block descriptors into 32-byte visible blocks and updates indirect draw arguments. It uses six frustum planes, face culling, a workgroup prefix allocation and a global atomic reservation.
+
+`shader.compact_layout(p)` and generated `compact_<entry>()` carry the same eight unsigned words. In order they are the workgroup width, instance scale, record stride in words, output slot word, indirect slot word, count word, push word count and direct storage read mask. Bit `i` marks a storage read through push word `i` in the 128-byte push block. Compaction accepts direct storage inputs. Guard reads explicitly before computing the record, including lanes beyond the final item. Pass this descriptor and packed arguments to [Gfx submission](../README.md#compacting-an-indexed-draw), which resets all five command words and orders the producer and its indirect reader.
 
 The [graphics examples](graphics_law.hirsel) also cover a full-screen triangle and display grade, a water vertex transform, a depth fragment and a filtered atlas fragment. The last combines a shadow texel read with a bit-mask loop and explicit-LOD distance-field sampling. It exercises shader operations in isolation from the full material and lighting passes.
 

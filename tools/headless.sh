@@ -17,6 +17,13 @@ mkdir "$work/gfx"
 cp "$root"/*.hirsel "$root/hirsel.hdata" "$work/gfx/"
 cp -R "$root/metal" "$root/vulkan" "$root/gfx_core" "$work/gfx/"
 cp -R "$root/tests/headless" "$work/headless"
+if [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
+    printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless"])' > "$work/hirsel.hdata"
+else
+    mkdir "$work/shader"
+    cp "$root/shader"/*.hirsel "$root/shader/hirsel.hdata" "$work/shader/"
+    printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless", "shader"])' > "$work/hirsel.hdata"
+fi
 if [ -n "${GFX_CULL_SPV:-}" ] || [ -n "${GFX_CULL_BINDINGS:-}" ] || [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
     mkdir "$work/shaders"
     cp "${GFX_CULL_SPV:?set GFX_CULL_SPV to the compiled cull module}" "$work/shaders/cull.spv"
@@ -30,8 +37,10 @@ if [ -n "${GFX_CULL_SPV:-}" ] || [ -n "${GFX_CULL_BINDINGS:-}" ] || [ "${GFX_CUL
     else
         cp "$work/headless/cull.hdata" "$work/headless/hirsel.hdata"
     fi
-    printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless"])' > "$work/hirsel.hdata"
     cd "$work"
+    if [ "${GFX_CULL_BENCH:-0}" != 1 ]; then
+        (cd gfx && "$hirsel" add ../shader --as shader --offline >/dev/null)
+    fi
     "$hirsel" lock . >/dev/null
     if [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
         "$hirsel" build headless --frozen --release -o cull-bench "$@"
@@ -51,9 +60,6 @@ if [ -n "${GFX_CULL_SPV:-}" ] || [ -n "${GFX_CULL_BINDINGS:-}" ] || [ "${GFX_CUL
     exit 0
 fi
 cp "$work/headless/fixture.hdata" "$work/headless/hirsel.hdata"
-mkdir "$work/shader"
-cp "$root/shader"/*.hirsel "$root/shader/hirsel.hdata" "$work/shader/"
-printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless", "shader"])' > "$work/hirsel.hdata"
 cd "$work"
 # Both consumers must use the same local shader package in this test workspace.
 (cd gfx && "$hirsel" add ../shader --as shader --offline >/dev/null)

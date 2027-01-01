@@ -95,7 +95,7 @@ fn resident_batches(
     let width = bindings.local_size_cs_voxel_cull()[0]
     report(
         out,
-        "batch width stride jobs sample serial_first cpu_ns serial_ns batch_ns serial_dispatch_ns batch_dispatch_ns",
+        "batch width stride jobs sample serial_first cpu_ns serial_ns batch_ns serial_cull_ns batch_cull_ns",
     )
     for stride in [1u32, 4u32, 0u32] {
         let mut jobs: List[Cull] = []
@@ -179,7 +179,7 @@ fn benchmark(
     )
     report(
         out,
-        "raw width stride records sample cpu_ns upload_ns encode_ns submit_ns wait_ns download_ns full_ns dispatch_ns resident_ns resident_dispatch_ns",
+        "raw width stride records sample cpu_ns upload_ns encode_ns submit_ns wait_ns download_ns full_ns cull_ns resident_ns resident_cull_ns",
     )
     let equations = uniforms()
     let mut args = filled_bytes(20, 0)
@@ -227,7 +227,7 @@ fn benchmark(
             gpu.download_u8(mut ctx, draw, 0, mut args)?
             gpu.download_u8(mut ctx, visible, 0, mut records)?
             let after = host.mono_ns(clock)
-            let dispatch_ns = device_time(mut ctx, ticket)?
+            let cull_ns = device_time(mut ctx, ticket)?
             assert(verify(records, args, N, stride, 0) == expected && args == cpu_args)
             if sample >= WARM {
                 list.push(
@@ -240,7 +240,7 @@ fn benchmark(
                         completed - submitted,
                         after - completed,
                         after - before,
-                        dispatch_ns,
+                        cull_ns,
                         0u64,
                         0u64,
                     ],
@@ -265,10 +265,10 @@ fn benchmark(
             )?
             let elapsed = host.mono_ns(clock) - before
             assert(freed == 1)
-            let dispatch_ns = device_time(mut ctx, ticket)?
+            let cull_ns = device_time(mut ctx, ticket)?
             if sample >= WARM {
                 timings[sample - WARM][8] = elapsed
-                timings[sample - WARM][9] = dispatch_ns
+                timings[sample - WARM][9] = cull_ns
             }
         }
         assert(gpu.idle_wait_count(ctx)? == idle)

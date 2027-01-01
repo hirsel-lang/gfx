@@ -452,6 +452,10 @@ pub fn wait_submitted(
         mut c.scratch,
     )?
     if rc == 0 {
+        // The latest headless fence covers every earlier submission on this queue.
+        if c.surface == 0 && c.phase == 0 && frame_id == c.serial {
+            c.synced = true
+        }
         return Ok(true)
     }
     if rc == 2 {
