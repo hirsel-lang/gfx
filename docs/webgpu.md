@@ -7,18 +7,72 @@ fixed WebGPU bindings.
 
 ## Native Hirsel entries
 
-`createDirectPipeline` in `web/hgfx_webgpu.js` takes an existing `GPUDevice`
-and WGSL from `shader.wgsl(program, immediates)`. It sends each source to
-WebGPU unchanged. The caller picks the profile before generating the source.
+`createDirectPipeline` in `web/hgfx_webgpu.js` takes a `GPUDevice` and
+either a linked graphics product or explicit WGSL stages. It sends each
+source to WebGPU unchanged. Select the product before requesting the device.
 
-| Profile | Compiler output | Push ABI |
-| --- | --- | --- |
-| `storage` | `hirsel-gpu wgsl` | Group 1 binding 0, read-only storage |
-| `immediate` | `hirsel-gpu wgsl-immediate` | `setImmediates` at byte offset 0 |
+| Profile | Linked graphics | Single stage | Push ABI |
+| --- | --- | --- | --- |
+| `storage` | `web` | `wgsl` | Group 1 binding 0, read-only storage |
+| `immediate` | `web-immediate` | `wgsl-immediate` | `setImmediates` at byte offset 0 |
+
+```sh
+hirsel build . --gpu post.gpu.json --emit web -o post.json
+hirsel build . --gpu post.gpu.json --emit web-immediate -o post-immediate.json
+hirsel build . --gpu copy.gpu.json --emit wgsl -o copy.wgsl
+hirsel build . --gpu copy.gpu.json --emit wgsl-immediate -o copy-immediate.wgsl
+```
 
 Use the immediate profile when the browser supports the
-`immediate_address_space` WGSL feature and the device's `maxImmediateSize`
-covers the push block. Both profiles accept up to 128 bytes in whole words.
+`immediate_address_space` WGSL feature and the adapter's `maxImmediateSize`
+covers the push block. Request that limit on the device. Both profiles
+accept up to 128 bytes in whole words.
+
+### Linked graphics
+
+Pass the parsed compiler product as `linked`, plus `targets` and optional
+render state. The product supplies both entry points, the profile, field
+order, types and per-stage resource uses. For a post pass with a scene
+texture, sampler and grading parameters, use the Hirsel parameter names.
+
+```js
+import { createDirectPipeline } from './web/hgfx_webgpu.js';
+
+const linked = await (await fetch('post.json')).json();
+const requiredLimits = {};
+if (linked.product === 'web-immediate') {
+  const bytes = Math.max(linked.vertex.push_bytes, linked.fragment.push_bytes);
+  if (!navigator.gpu.wgslLanguageFeatures.has('immediate_address_space') ||
+      !(adapter.limits.maxImmediateSize >= bytes)) throw Error('Load the storage product');
+  requiredLimits.maxImmediateSize = bytes;
+}
+const device = await adapter.requestDevice({ requiredLimits });
+const post = await createDirectPipeline(device, { linked, targets: [{ format: 'rgba8unorm' }] });
+const args = { texture: scene.createView(), sampler: device.createSampler(),
+  gamma: 0.5, bearing: 0, dust: 0, strength: 0, pulse: 0, live: 0 };
+await post.submit({ args }, (encoder, bind) => {
+  const pass = encoder.beginRenderPass(renderPassDescriptor);
+  bind(pass);
+  pass.draw(3);
+  pass.end();
+});
+```
+
+Supply every named field once. Use numbers in range for `u32` and `i32`,
+finite numbers representable as `f32`, and `GPUTextureView`, `GPUSampler`
+or `GPUBuffer` objects for resources. Gfx binds only resources used by the
+stages and rejects aliases involving a writable buffer. Explicit `entries`
+and `push` belong to the raw WGSL form.
+
+`await post.reload(nextProduct)` accepts compatible shader edits. Gfx
+verifies the compiler's interface digest at creation and compares the full
+interface on reload, including field order, stage ports and resource access.
+Rebuild the host and pipeline when this interface changes. The caller owns
+artifact and edition checks when loading a build.
+
+### Explicit WGSL
+
+Use the single-stage products or `shader.wgsl(program, immediates)`.
 Supply a typed array or DataView covering exactly `pushBytes` bytes.
 
 Group 0 uses each resource's push word index as its binding number. Supply
@@ -70,9 +124,16 @@ layouts, profile and pipeline state stay fixed. Keep the workgroup and
 push conventions compatible with the host. A failed reload leaves the last
 valid pipeline active. In-flight submissions retain their original pipeline.
 
-Run `node --test tests/web/test_direct.mjs` for completion and refusal cases.
-The browser probe in `tests/web/direct.js` exports
-`directProbe(device, profile, sources, width, pushWords)`. Supply WGSL
+### Direct checks
+
+Run `node --test tests/web/test_direct.mjs` for reflection, completion and
+refusal cases. In a browser, `tests/web/direct.js` exports
+`linkedPostProbe(adapter, linked)` for the post pair above. Pass a fresh
+adapter and the parsed product for each profile. The probe creates and
+destroys its device and checks three gamma values across failed and
+successful reloads.
+
+For `directProbe(device, profile, sources, width, pushWords)`, supply WGSL
 strings keyed by `vs_post`, `fs_post` and `cs_voxel_cull`, the cull
 workgroup width and the cull push length in words. The default 64 and 8
 match the `wgsl_contract` shader law. Its stdout rows contain the profile,
@@ -107,15 +168,15 @@ under per-pixel branches. Vulkan and Metal define these results per quad,
 and this directive keeps the same semantics. `build_wgsl.py` adds it only
 when absent so compilers that emit it natively are never duplicated.
 
-Push constants lower to WGSL immediates (`var<immediate>`, set with
-`setImmediates`) when the adapter reports a nonzero `maxImmediateSize`.
-A pipeline whose `push_const_bytes` exceeds the device's
-`maxImmediateSize` is refused with `HGFX_ERR_UNSUPPORTED`. The native
-limit is 128 bytes. Chrome 158 reports 64, which covers every current
-consumer pipeline (at most 40 bytes). When `maxImmediateSize` is 0 or
-absent, `web/hgfx_webgpu.js` rewrites `var<immediate>` to a dynamic
-read-only storage buffer at `@group(1) @binding(0)` covering the full
-128-byte native limit.
+The command backend uses `var<immediate>` and `setImmediates` when WGSL
+advertises `immediate_address_space` and the adapter reports a positive
+`maxImmediateSize`. Both matter. Chrome 147 can report 64 bytes with
+the language feature absent. In that case the backend rewrites the
+library's immediate block to dynamic read-only storage at
+`@group(1) @binding(0)`, which supports the full 128-byte native limit.
+With immediate data enabled, the device limit applies. A larger push
+block returns `HGFX_ERR_UNSUPPORTED`. Explicit direct products use the
+profile chosen at build time.
 
 ## Bindings
 

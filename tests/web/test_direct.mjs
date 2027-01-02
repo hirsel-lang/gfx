@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createDirectPipeline } from '../../web/hgfx_webgpu.js';
 
-globalThis.GPUShaderStage = { COMPUTE: 4 };
+globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 globalThis.GPUBufferUsage = { STORAGE: 128 };
+globalThis.GPUTextureView = class {};
+globalThis.GPUSampler = class {};
+globalThis.GPUBuffer = class {};
+const features = new Set(['immediate_address_space']);
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: { wgslLanguageFeatures: features } } });
 
 function deferred() {
   let finish;
@@ -13,18 +19,22 @@ function deferred() {
 
 function fixture() {
   const buffers = [], completions = [], bound = [], sources = [], layouts = [];
+  const renders = [], groups = [], immediates = [], loss = deferred();
   let depth = 0;
+  async function compile({ module }) {
+    if (module === 'invalid') throw new Error('incompatible pipeline');
+    return { module, getBindGroupLayout: index => ({ index, module }) };
+  }
   const device = {
     limits: { maxImmediateSize: 0 },
+    lost: loss.promise,
     pushErrorScope(type) { assert.equal(type, 'validation'); assert.equal(++depth, 1); },
     popErrorScope() { assert.equal(--depth, 0); return Promise.resolve(null); },
     createBindGroupLayout: ({ entries }) => entries,
     createPipelineLayout: layout => layout,
     createShaderModule({ code }) { sources.push(code); return code; },
-    async createComputePipelineAsync({ compute: { module } }) {
-      if (module === 'invalid') throw new Error('incompatible pipeline');
-      return { module, getBindGroupLayout: index => ({ index, module }) };
-    },
+    createComputePipelineAsync: plan => compile(plan.compute),
+    createRenderPipelineAsync(plan) { renders.push(plan); return compile(plan.fragment); },
     createBuffer({ size, mappedAtCreation }) {
       assert(mappedAtCreation);
       const data = new ArrayBuffer(size);
@@ -41,11 +51,13 @@ function fixture() {
   };
   const pass = {
     setPipeline(pipeline) { bound.push(pipeline.module); },
+    setImmediates(offset, bytes) { assert.equal(offset, 0); immediates.push(bytes.slice().buffer); },
     setBindGroup(index, entries) {
+      if (index === 0) groups.push(entries);
       if (index === 1) assert.equal(entries[0].resource.buffer, buffers.at(-1));
     },
   };
-  return { device, buffers, completions, bound, sources, layouts, pass };
+  return { device, buffers, completions, bound, sources, layouts, pass, renders, groups, immediates, loss };
 }
 
 const original = '// requires immediate_address_space;\n@compute @workgroup_size(1) fn cs() {}';
@@ -89,4 +101,193 @@ test('wrong profile, push size and incomplete recording fail without submission'
   assert.equal(completions.length, 0);
   assert.equal(buffers.length, 2);
   assert(buffers.every(b => b.destroyed));
+});
+
+const targets = [{ format: 'rgba8unorm' }];
+
+function seal(pair) {
+  const shape = ({ source, ...layout }) => JSON.stringify(layout);
+  const wire = [pair.product, shape(pair.vertex), shape(pair.fragment)].join('\n');
+  pair.interface = createHash('sha256').update(wire).digest('hex');
+  return pair;
+}
+
+function pair(product = 'web') {
+  const fields = [['image', 'Texture'], ['mask', 'Texture'], ['points', 'ReadBuffer'], ['count', 'u32'],
+    ['scale', 'f32'], ['bias', 'i32'], ['filter', 'Sampler'], ['out', 'WriteBuffer'], ['total', 'AtomicBuffer'],
+    ['unused', 'ReadBuffer']];
+  return seal({ product,
+    vertex: { entry: 'screen', fields: structuredClone(fields.slice(0, 4)), ports: [['out', 'position', 'f32', 4]],
+      uses: [[0, 'fetch'], [1, 'fetch'], [2, 'read']], push_bytes: 16, source: 'vertex source' },
+    fragment: { entry: 'paint', fields, ports: [['out', 'color', 'f32', 4]],
+      uses: [[0, 'sample'], [2, 'read'], [6, 'sampler'], [7, 'write'], [8, 'atomic']], push_bytes: 40,
+      source: 'fragment source' },
+  });
+}
+
+function argumentsForPair() {
+  return { mask: new GPUTextureView(), image: new GPUTextureView(), filter: new GPUSampler(), scale: 0.5,
+    count: 0xffffffff, bias: -2, total: new GPUBuffer(), out: new GPUBuffer(), points: new GPUBuffer(), unused: new GPUBuffer() };
+}
+
+test('nonzero device limits alone do not enable WGSL immediates', async () => {
+  const { device, sources, renders } = fixture();
+  device.limits.maxImmediateSize = 64;
+  features.clear();
+  try {
+    await assert.rejects(createDirectPipeline(device, { linked: pair('web-immediate'), targets }), RangeError);
+    await assert.rejects(createDirectPipeline(device, { ...descriptor, profile: 'immediate' }), RangeError);
+    assert.deepEqual(sources, []);
+    assert.deepEqual(renders, []);
+    await createDirectPipeline(device, { linked: pair('web'), targets });
+    assert.equal(renders[0].layout.immediateSize, undefined);
+  } finally { features.add('immediate_address_space'); }
+});
+
+test('linked profiles share named packing, exact stage visibility and unchanged source bytes', async () => {
+  for (const product of ['web', 'web-immediate']) {
+    const { device, renders, pass, groups, sources, buffers, immediates, completions } = fixture();
+    const linked = pair(product);
+    if (product === 'web-immediate') await assert.rejects(createDirectPipeline(device, { linked, targets }), RangeError);
+    device.limits.maxImmediateSize = 40;
+    const creating = createDirectPipeline(device, { linked, targets, primitive: { topology: 'triangle-strip' } });
+    linked.fragment.fields.reverse();
+    linked.vertex.source = 'changed during creation';
+    const pipeline = await creating;
+    assert.deepEqual(sources, ['vertex source', 'fragment source']);
+    const { vertex, fragment, primitive, layout } = renders[0];
+    assert.equal(vertex.entryPoint, 'screen');
+    assert.equal(fragment.entryPoint, 'paint');
+    assert.deepEqual(fragment.targets, targets);
+    assert.equal(primitive.topology, 'triangle-strip');
+    assert.deepEqual(layout.bindGroupLayouts[0], [
+      { binding: 0, visibility: 3, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: 1, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 2, visibility: 3, buffer: { type: 'read-only-storage' } },
+      { binding: 6, visibility: 2, sampler: { type: 'filtering' } },
+      { binding: 7, visibility: 2, buffer: { type: 'storage' } },
+      { binding: 8, visibility: 2, buffer: { type: 'storage' } },
+    ]);
+    const args = argumentsForPair();
+    const done = pipeline.submit({ args }, (_, bind) => bind(pass));
+    args.scale = 0.25;
+    assert.deepEqual(groups[0].map(entry => entry.binding), [0, 1, 2, 6, 7, 8]);
+    for (const [i, name] of ['image', 'mask', 'points', 'filter', 'out', 'total'].entries()) {
+      const { resource } = groups[0][i];
+      assert.equal(resource.buffer ?? resource, args[name]);
+    }
+    if (product === 'web') {
+      assert.deepEqual(layout.bindGroupLayouts[1], [{ binding: 0, visibility: 3,
+        buffer: { type: 'read-only-storage', minBindingSize: 40 } }]);
+      assert.equal(immediates.length, 0);
+    } else {
+      assert.equal(layout.bindGroupLayouts.length, 1);
+      assert.equal(layout.immediateSize, 40);
+      assert.equal(buffers.length, 0);
+    }
+    assert.deepEqual([...new Uint32Array(buffers[0]?.data ?? immediates[0])],
+      [0, 0, 0, 0xffffffff, 0x3f000000, 0xfffffffe, 0, 0, 0, 0]);
+    completions[0].finish();
+    await done;
+  }
+});
+
+test('malformed interfaces and mixed contracts fail before compilation or recording', async () => {
+  const { device, sources, buffers, completions } = fixture();
+  const linked = pair();
+  for (const key of ['compute', 'vertex', 'fragment', 'bindings', 'profile', 'pushBytes', 'layout']) {
+    await assert.rejects(createDirectPipeline(device, { linked, targets, [key]: null }), TypeError);
+  }
+  for (const change of [
+    p => p.vertex.fields.reverse(), p => p.vertex.fields[2][1] = 'Sampler',
+    p => p.fragment.fields[5][0] = 'scale', p => p.fragment.fields[5][1] = 'f64',
+    p => p.fragment.uses.push([5, 'read']), p => p.vertex.uses.push([6, 'sampler']),
+    p => p.fragment.uses.push([2, 'write']), p => p.fragment.push_bytes = 36,
+    p => p.vertex.ports[0][3] = 5, p => p.product = 'wgsl',
+  ]) {
+    const bad = pair();
+    change(bad);
+    await assert.rejects(createDirectPipeline(device, { linked: seal(bad), targets }), TypeError);
+  }
+  const stale = pair();
+  stale.fragment.fields[5][0] = 'other';
+  await assert.rejects(createDirectPipeline(device, { linked: stale, targets }), /digest/);
+  assert.deepEqual(sources, []);
+  const pipeline = await createDirectPipeline(device, { linked, targets });
+  const raw = await createDirectPipeline(device, descriptor);
+  const args = argumentsForPair();
+  const never = () => assert.fail('invalid arguments reached recording');
+  await assert.rejects(raw.submit({ args, push: new Uint32Array(1) }, never), TypeError);
+  for (const input of [{}, { args, entries: [] }, { args, push: new Uint8Array(40) }, { args: {} }]) {
+    await assert.rejects(pipeline.submit(input, never), TypeError);
+  }
+  for (const change of [
+    { extra: 0 }, { scale: '1' }, { scale: NaN }, { scale: 1e99 }, { count: -1 }, { count: 0x100000000 },
+    { bias: 0x80000000 }, { bias: -0x80000001 }, { count: 0.5 }, { bias: true }, { unused: null },
+    { image: args.filter, filter: args.image }, { filter: args.mask }, { points: args.mask }, { out: { buffer: args.out } },
+    { out: args.points }, { total: args.out },
+  ]) {
+    await assert.rejects(pipeline.submit({ args: { ...args, ...change } }, never), TypeError);
+  }
+  assert.equal(buffers.length, 0);
+  assert.equal(completions.length, 0);
+});
+
+test('same-class swaps, changed access, device errors and rejected compiles preserve the active pair', async () => {
+  const { device, bound, pass, sources, completions } = fixture();
+  const linked = pair();
+  const pipeline = await createDirectPipeline(device, { linked, targets });
+  const submit = () => pipeline.submit({ args: argumentsForPair() }, (_, bind) => bind(pass));
+  const swap = ({ fields }) => { [fields[0], fields[1]] = [fields[1], fields[0]]; };
+  const mismatched = pair();
+  swap(mismatched.vertex);
+  await assert.rejects(createDirectPipeline(device, { linked: seal(mismatched), targets }), /mismatched/);
+  for (const update of [
+    p => { swap(p.vertex); swap(p.fragment); }, p => p.vertex.entry = 'other', p => p.product = 'web-immediate',
+    p => p.fragment.uses[0][1] = 'fetch', p => p.fragment.ports[0][1] = 'other',
+  ]) {
+    const next = pair();
+    update(next);
+    await assert.rejects(pipeline.reload(next), /incompatible linked/);
+    await assert.rejects(pipeline.reload(seal(next)), /incompatible linked/);
+  }
+  await assert.rejects(pipeline.reload({ vertex: 'v', fragment: 'f' }), /incompatible linked/);
+  assert.deepEqual(sources, ['vertex source', 'fragment source']);
+  const replacement = pair();
+  replacement.fragment.source = 'invalid';
+  await assert.rejects(pipeline.reload(replacement), /incompatible pipeline/);
+  replacement.fragment.source = 'revised';
+  const pop = device.popErrorScope;
+  device.popErrorScope = () => { pop(); return Promise.resolve(new Error('validation error')); };
+  await assert.rejects(pipeline.reload(replacement), /validation error/);
+  device.popErrorScope = pop;
+  const first = submit();
+  const reloading = pipeline.reload(replacement);
+  replacement.fragment.source = 'later edit';
+  const during = submit();
+  await assert.rejects(pipeline.reload(replacement), /in progress/);
+  await reloading;
+  const last = submit();
+  assert.deepEqual(bound, ['fragment source', 'fragment source', 'revised']);
+  completions.forEach(c => c.finish());
+  await Promise.all([first, during, last]);
+});
+
+test('device loss during reload rejects late success and retains storage until queue settlement', async () => {
+  const { device, renders, buffers, loss, pass, completions } = fixture();
+  const linked = pair();
+  Object.assign(linked.vertex, { fields: [], uses: [], push_bytes: 0 });
+  const pipeline = await createDirectPipeline(device, { linked: seal(linked), targets });
+  assert.equal(renders[0].layout.bindGroupLayouts[1][0].visibility, GPUShaderStage.FRAGMENT);
+  const submit = () => pipeline.submit({ args: argumentsForPair() }, (_, bind) => bind(pass));
+  const pending = submit();
+  const reload = pipeline.reload(linked);
+  loss.finish({ message: 'reset' });
+  await assert.rejects(reload, /device lost: reset/);
+  await assert.rejects(submit(), /device lost: reset/);
+  assert.equal(completions.length, 1);
+  assert(!buffers[0].destroyed);
+  completions[0].finish();
+  await assert.rejects(pending, /device lost: reset/);
+  assert(buffers[0].destroyed);
 });

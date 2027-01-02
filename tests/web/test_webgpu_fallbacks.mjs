@@ -2,7 +2,7 @@
 //   1. Adapters without `float32-filterable` route sampled R32_FLOAT textures
 //      into unfilterable-float slots while preserving filterable sampling for
 //      standard formats and full 8-slot filtering on capable adapters.
-//   2. Adapters with `maxImmediateSize: 0` (or undefined) succeed at create()
+//   2. Adapters without WGSL or device support for immediates succeed at create()
 //      and fall back to a dynamic read-only storage push buffer at @group(1)
 //      @binding(0), rewriting `var<immediate>` and uploading push constants
 //      per draw/dispatch without calling `setImmediates`.
@@ -56,7 +56,7 @@ class Cmd {
   bytes() { return new Uint8Array(this.b); }
 }
 
-function makeMockGpu({ f32Filterable = false, maxImmediateSize = 0 } = {}) {
+function makeMockGpu({ f32Filterable = false, maxImmediateSize, wgsl = true } = {}) {
   const log = {
     requestDeviceOpts: null,
     bindGroupLayouts: [],
@@ -171,7 +171,10 @@ function makeMockGpu({ f32Filterable = false, maxImmediateSize = 0 } = {}) {
   };
 
   Object.defineProperty(globalThis, 'navigator', {
-    value: { gpu: { requestAdapter: async () => adapter } },
+    value: { gpu: {
+      requestAdapter: async () => adapter,
+      wgslLanguageFeatures: new Set(wgsl ? ['immediate_address_space'] : []),
+    } },
     configurable: true,
   });
   return log;
@@ -231,8 +234,8 @@ const SAMPLE_LIBRARY = {
   },
 };
 
-async function testFallbackAdapter(maxImmediateSize) {
-  const log = makeMockGpu({ f32Filterable: false, maxImmediateSize });
+async function testFallbackAdapter(maxImmediateSize, wgsl) {
+  const log = makeMockGpu({ f32Filterable: false, maxImmediateSize, wgsl });
   const ctx = await hgfx.create({ width: 16, height: 16, flags: hgfx.FLAG_HEADLESS, decoder: DECODER_BYTES });
 
   // Device creation omitted maxImmediateSize and float32-filterable cleanly.
@@ -401,5 +404,6 @@ async function testCapableAdapterUnchanged() {
 
 await testFallbackAdapter(0);
 await testFallbackAdapter(undefined);
+await testFallbackAdapter(64, false);
 await testCapableAdapterUnchanged();
-console.log('test_webgpu_fallbacks: ok (maxImmediateSize=0, undefined, float32-filterable absent & present)');
+console.log('test_webgpu_fallbacks: ok (maxImmediateSize=0, undefined, 64 with and without WGSL, float32-filterable absent & present)');

@@ -123,6 +123,7 @@ whether this stage needs half precision. WGSL then includes `enable f16;`
 and SPIR-V declares Float16 and StorageBuffer16BitAccess. A program without
 that operation requests neither capability. Before creating a Vulkan
 device, combine the feature requirements of the stages that will run on
-it and set `HGFX_FLAG_SHADER_F16` if any requires it. Pass the selected
-hirsel-gpu web stage objects in `opts.shaders` when creating a WebGPU
-device. An adapter missing a requested feature is rejected before use.
+it and set `HGFX_FLAG_SHADER_F16` if any requires it. Pass stage requirements in `opts.shaders` when creating a
+WebGPU command context. For a stage using `RoundF16`, include
+`{ requiredFeatures: ['shader-f16'] }`. With a [direct pipeline](../docs/webgpu.md#native-hirsel-entries),
+request that feature on the device yourself. An adapter missing a requested feature is rejected before use.

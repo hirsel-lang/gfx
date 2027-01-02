@@ -31,34 +31,16 @@ function grade(byte, gamma) {
   return Math.round(255 * (y <= 0.04045 ? y / 12.92 : Math.pow((y + 0.055) / 1.055, 2.4)));
 }
 
-async function post(device, profile, sources) {
-  const visibility = GPUShaderStage.FRAGMENT;
-  const bindings = [
-    { binding: 2, visibility, texture: { sampleType: 'float' } },
-    { binding: 6, visibility, sampler: { type: 'filtering' } },
-  ];
-  const format = 'rgba8unorm';
-  const descriptor = { profile, pushBytes: 32, bindings,
-    vertex: { entryPoint: 'vs_post', code: sources.vs_post },
-    fragment: { entryPoint: 'fs_post', code: sources.fs_post, targets: [{ format }] } };
-  const pipeline = await createDirectPipeline(device, descriptor);
-  await rejects(createDirectPipeline(device, { ...descriptor, bindings: [
-    { binding: 2, visibility, texture: { sampleType: 'unfilterable-float' } }, bindings[1],
-  ] }), 'GPUPipelineError', 'GPUValidationError');
+const format = 'rgba8unorm';
+
+async function postPixels(device, pipeline, exercise) {
   const src = device.createTexture({ size: [1, 1], format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
   const dst = device.createTexture({ size: [1, 1], format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT });
   const texel = [31, 127, 231, 255];
-  device.queue.writeTexture({ texture: src }, new Uint8Array(texel), {}, [1, 1]);
-  const entries = [
-    { binding: 2, resource: src.createView() },
-    { binding: 6, resource: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }) },
-  ];
-  const draw = async (gamma, resources = entries) => {
-    const push = new Float32Array(10).subarray(1, 9);
-    push[7] = gamma;
+  const draw = async (input, gamma) => {
     const out = readback(device, 4);
     try {
-      await pipeline.submit({ entries: resources, push }, (encoder, bind) => {
+      await pipeline.submit(input, (encoder, bind) => {
         const pass = encoder.beginRenderPass({ colorAttachments: [{
           view: dst.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0],
         }] });
@@ -68,29 +50,86 @@ async function post(device, profile, sources) {
         encoder.copyTextureToBuffer({ texture: dst }, { buffer: out }, [1, 1]);
       });
     } catch (error) { out.destroy(); throw error; }
-    return read(out, Uint8Array);
+    const pixel = await read(out, Uint8Array);
+    if (gamma !== undefined) {
+      check(pixel.every((v, i) => Math.abs(v - grade(texel[i], gamma)) <= 1), 'incorrect post grade');
+    }
+    return [...pixel];
   };
-  const pixels = [];
   try {
-    await rejects(draw(1, [{ ...entries[0], binding: 6 }, { ...entries[1], binding: 2 }]), 'GPUValidationError');
+    device.queue.writeTexture({ texture: src }, new Uint8Array(texel), {}, [1, 1]);
+    const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
+    return await exercise(draw, src.createView(), sampler);
+  } finally { src.destroy(); dst.destroy(); }
+}
+
+export async function linkedPostProbe(adapter, linked) {
+  const requiredLimits = {};
+  if (linked.product === 'web-immediate') {
+    check(navigator.gpu.wgslLanguageFeatures.has('immediate_address_space'), 'immediate WGSL unavailable');
+    requiredLimits.maxImmediateSize = Math.max(linked.vertex.push_bytes, linked.fragment.push_bytes);
+    check(adapter.limits.maxImmediateSize >= requiredLimits.maxImmediateSize, 'insufficient immediate data');
+  }
+  const device = await adapter.requestDevice({ requiredLimits });
+  const errors = [];
+  device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+  try {
+    const pipeline = await createDirectPipeline(device, { linked, targets: [{ format }] });
+    const pixels = await postPixels(device, pipeline, async (draw, texture, sampler) => {
+      const args = { texture, sampler, bearing: 0, dust: 0, strength: 0, pulse: 0, live: 0 };
+      const render = gamma => draw({ args: { ...args, gamma } }, gamma);
+      const neutral = await render(1);
+      await rejects(draw({ args: { ...args, texture: sampler, sampler: texture, gamma: 1 } }), 'TypeError');
+      const fields = linked.fragment.fields.map(([name, type]) =>
+        [name === 'bearing' ? 'gamma' : name === 'gamma' ? 'bearing' : name, type]);
+      await rejects(pipeline.reload({ ...linked, fragment: { ...linked.fragment, fields } }), 'TypeError');
+      await rejects(pipeline.reload({ ...linked, fragment: { ...linked.fragment, source: '@fragment fn invalid' } }),
+        'GPUValidationError', 'GPUPipelineError');
+      const bright = await render(0.5);
+      await pipeline.reload(linked);
+      return [neutral, bright, await render(2)];
+    });
+    check(!errors.length, errors.join('\n'));
+    return { product: linked.product, interface: linked.interface, pixels };
+  } finally { device.destroy(); }
+}
+
+async function post(device, profile, sources) {
+  const visibility = GPUShaderStage.FRAGMENT;
+  const bindings = [
+    { binding: 2, visibility, texture: { sampleType: 'float' } },
+    { binding: 6, visibility, sampler: { type: 'filtering' } },
+  ];
+  const descriptor = { profile, pushBytes: 32, bindings,
+    vertex: { entryPoint: 'vs_post', code: sources.vs_post },
+    fragment: { entryPoint: 'fs_post', code: sources.fs_post, targets: [{ format }] } };
+  const pipeline = await createDirectPipeline(device, descriptor);
+  await rejects(createDirectPipeline(device, { ...descriptor, bindings: [
+    { binding: 2, visibility, texture: { sampleType: 'unfilterable-float' } }, bindings[1],
+  ] }), 'GPUPipelineError', 'GPUValidationError');
+  return postPixels(device, pipeline, async (draw, texture, sampler) => {
+    const entries = [{ binding: 2, resource: texture }, { binding: 6, resource: sampler }];
+    const input = gamma => {
+      const push = new Float32Array(10).subarray(1, 9);
+      push[7] = gamma;
+      return { entries, push };
+    };
+    await rejects(draw({ ...input(1), entries: [{ binding: 6, resource: texture }, { binding: 2, resource: sampler }] }),
+      'GPUValidationError');
     await rejects(pipeline.reload({ vertex: sources.vs_post, fragment: '@fragment fn invalid' }),
       'GPUValidationError', 'GPUPipelineError');
     await rejects(pipeline.reload({ vertex: sources.vs_post, fragment:
       '@group(0) @binding(2) var<storage, read> data: vec4f; ' +
       '@fragment fn fs_post(@location(0) uv: vec2f) -> @location(0) vec4f { return data; }' }),
       'GPUPipelineError', 'GPUValidationError');
-    const before = [1, 0.5, 2].map(gamma => draw(gamma).then(pixel => {
-      check(pixel.every((v, i) => Math.abs(v - grade(texel[i], gamma)) <= 1), 'incorrect post grade');
-      return [...pixel];
-    }));
+    const before = [1, 0.5, 2].map(gamma => draw(input(gamma), gamma));
     const replacement = pipeline.reload({ vertex: sources.vs_post,
       fragment: '@fragment fn fs_post(@location(0) uv: vec2f) -> @location(0) vec4f { return vec4f(uv, 0, 1); }' });
     const [original] = await Promise.all([Promise.all(before), replacement]);
-    pixels.push(...original);
-    const changed = await draw(1);
+    const changed = await draw(input(1));
     check(changed[0] === 128 && changed[1] === 128 && changed[2] === 0 && changed[3] === 255, 'reload missed');
-  } finally { src.destroy(); dst.destroy(); }
-  return pixels;
+    return original;
+  });
 }
 
 async function cull(device, profile, code, width, pushWords) {

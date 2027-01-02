@@ -151,8 +151,20 @@ function patchWgsl(code, useImmediates, f32Filterable) {
   return out;
 }
 
+function immediateLimit(limits) {
+  return globalThis.navigator?.gpu?.wgslLanguageFeatures?.has('immediate_address_space') &&
+    limits.maxImmediateSize > 0 ? limits.maxImmediateSize : 0;
+}
+
+const directLoss = new WeakMap();
+
 // Pop before the first await so concurrent calls on the device cannot cross scopes.
 async function validateDirect(device, record) {
+  if (!directLoss.has(device)) {
+    directLoss.set(device, null);
+    device.lost.then(info => directLoss.set(device, new Error(`WebGPU device lost: ${info.message || info.reason}`)));
+  }
+  if (directLoss.get(device)) throw directLoss.get(device);
   device.pushErrorScope('validation');
   let operation;
   try { operation = record(); }
@@ -161,17 +173,128 @@ async function validateDirect(device, record) {
   if (scope.status === 'rejected') throw scope.reason;
   if (scope.value) throw scope.value;
   if (work.status === 'rejected') throw work.reason;
+  if (directLoss.get(device)) throw directLoss.get(device);
   return work.value;
 }
 
-/** Native WGSL with explicit group 0 entries. See docs/webgpu.md for the push ABI. */
+const directTypes = new Map([
+  ['u32', { set: 'setUint32', accepts: n => Number.isInteger(n) && n >= 0 && n <= 0xffffffff }],
+  ['i32', { set: 'setInt32', accepts: n => Number.isInteger(n) && n >= -0x80000000 && n <= 0x7fffffff }],
+  ['f32', { set: 'setFloat32', accepts: n => typeof n === 'number' && Number.isFinite(Math.fround(n)) }],
+  ['Texture', { uses: ['fetch', 'sample'], accepts: v => v instanceof GPUTextureView }],
+  ['Sampler', { uses: ['sampler'], accepts: v => v instanceof GPUSampler }],
+  ['ReadBuffer', { uses: ['read'], accepts: v => v instanceof GPUBuffer }],
+  ['WriteBuffer', { uses: ['write'], accepts: v => v instanceof GPUBuffer }],
+  ['AtomicBuffer', { uses: ['atomic'], accepts: v => v instanceof GPUBuffer }],
+]);
+
+function linkedShape(pair) {
+  if (pair?.product !== 'web' && pair?.product !== 'web-immediate') throw new TypeError('expected a linked web product');
+  if (['compute', 'bindings', 'profile', 'pushBytes', 'layout'].some(key => Object.hasOwn(pair, key))) {
+    throw new TypeError('mixed linked and explicit pipeline contracts');
+  }
+  function shape(stage) {
+    const { entry, source, fields, ports, uses, push_bytes } = stage;
+    if (typeof entry !== 'string' || !entry || typeof source !== 'string' || !source ||
+        ['code', 'entryPoint', 'module', 'targets'].some(key => Object.hasOwn(stage, key)) ||
+        !Array.isArray(fields) || !Array.isArray(ports) || !Array.isArray(uses) || push_bytes !== fields.length * 4) {
+      throw new TypeError('invalid linked stage or push size');
+    }
+    for (const port of ports) {
+      if (!Array.isArray(port) || port.length !== 4 || !['in', 'out'].includes(port[0]) ||
+          typeof port[1] !== 'string' || !['f32', 'u32', 'i32', 'bool'].includes(port[2]) ||
+          !Number.isInteger(port[3]) || port[3] < 1 || port[3] > 4) throw new TypeError('invalid linked port');
+    }
+    return JSON.stringify({ entry, fields, ports, uses, push_bytes });
+  }
+  return [pair.product, shape(pair.vertex), shape(pair.fragment)].join('\n');
+}
+
+async function reflectDirect({ linked, targets, ...state }) {
+  if (!Array.isArray(targets) || Object.keys(state).some(k => !['label', 'primitive', 'depthStencil', 'multisample'].includes(k))) {
+    throw new TypeError('expected linked product, targets and render state only');
+  }
+  const shape = linkedShape(linked);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shape)));
+  const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+  if (linked.interface !== digest) throw new TypeError('linked interface digest mismatch');
+  const { vertex, fragment } = linked;
+  const fields = vertex.fields.length > fragment.fields.length ? vertex.fields : fragment.fields;
+  const resources = new Map();
+  let pushVisibility = 0;
+  for (const [stage, mask] of [[vertex, GPUShaderStage.VERTEX], [fragment, GPUShaderStage.FRAGMENT]]) {
+    if (stage.push_bytes) pushVisibility |= mask;
+    const names = new Set();
+    for (const [i, field] of stage.fields.entries()) {
+      const [name, type] = field;
+      if (!Array.isArray(field) || field.length !== 2 || typeof name !== 'string' || !name || names.has(name) ||
+          !directTypes.has(type) || fields[i][0] !== name || fields[i][1] !== type) {
+        throw new TypeError(`invalid or mismatched linked field at word ${i}`);
+      }
+      names.add(name);
+    }
+    for (const use of stage.uses) {
+      const [binding, access] = use;
+      const type = stage.fields[binding]?.[1];
+      if (!Array.isArray(use) || use.length !== 2 || !Number.isInteger(binding) || !directTypes.get(type)?.uses?.includes(access)) {
+        throw new TypeError(`invalid linked resource use at word ${binding}`);
+      }
+      const slot = resources.get(binding) ?? { binding, visibility: 0 };
+      slot.visibility |= mask;
+      if (type === 'Texture') {
+        slot.texture ??= { sampleType: 'unfilterable-float' };
+        if (access === 'sample') slot.texture.sampleType = 'float';
+      } else if (type === 'Sampler') slot.sampler = { type: 'filtering' };
+      else slot.buffer = { type: type === 'ReadBuffer' ? 'read-only-storage' : 'storage' };
+      resources.set(binding, slot);
+    }
+  }
+  return { shape, digest, fields, resources, pushVisibility, descriptor: {
+    ...state, profile: linked.product === 'web' ? 'storage' : 'immediate',
+    pushBytes: fields.length * 4, bindings: [...resources.values()],
+    vertex: { entryPoint: vertex.entry, code: vertex.source },
+    fragment: { entryPoint: fragment.entry, code: fragment.source, targets },
+  } };
+}
+
+function packDirect({ fields, resources }, input) {
+  const { args } = input;
+  if (!Object.hasOwn(input, 'args') || Reflect.ownKeys(input).length !== 1 ||
+      !args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('expected named arguments only');
+  const push = new DataView(new ArrayBuffer(fields.length * 4)), entries = [];
+  const buffers = new Map();
+  for (const [binding, [name, type]] of fields.entries()) {
+    if (!Object.hasOwn(args, name)) throw new TypeError(`missing argument ${name}`);
+    const value = args[name], { set, accepts } = directTypes.get(type);
+    if (!accepts(value)) throw new TypeError(`expected ${type} for argument ${name}`);
+    if (set) {
+      push[set](binding * 4, value, true);
+      continue;
+    }
+    const slot = resources.get(binding);
+    if (!slot) continue;
+    if (slot.buffer) {
+      const writable = type !== 'ReadBuffer';
+      if (buffers.has(value) && (writable || buffers.get(value))) throw new TypeError(`aliased writable buffer ${name}`);
+      buffers.set(value, writable);
+    }
+    entries.push({ binding, resource: slot.buffer ? { buffer: value } : value });
+  }
+  if (Reflect.ownKeys(args).length !== fields.length) throw new TypeError('extra linked argument');
+  return { entries, push };
+}
+
+/** Linked graphics product or native WGSL with explicit group 0 entries. */
 export async function createDirectPipeline(device, descriptor) {
+  const input = structuredClone(descriptor);
+  if (Object.hasOwn(input, 'product')) throw new TypeError('pass a web product in linked');
+  const linked = Object.hasOwn(input, 'linked') ? await reflectDirect(input) : null;
   const { profile, pushBytes = 0, bindings = [], compute, vertex, fragment, ...state } =
-    structuredClone(descriptor);
+    linked?.descriptor ?? input;
   if (profile !== 'storage' && profile !== 'immediate') throw new TypeError('expected storage or immediate profile');
   const immediate = profile === 'immediate';
   if (!Number.isInteger(pushBytes) || pushBytes < 0 || pushBytes % 4 || pushBytes > MAX_PUSH_BYTES ||
-      (immediate && pushBytes > (device.limits.maxImmediateSize ?? 0))) {
+      (immediate && pushBytes > immediateLimit(device.limits))) {
     throw new RangeError('unsupported direct push size');
   }
   if (compute ? vertex || fragment : !vertex || !fragment) {
@@ -187,7 +310,8 @@ export async function createDirectPipeline(device, descriptor) {
   const layout = await validateDirect(device, () => {
     const bindGroupLayouts = [device.createBindGroupLayout({ entries: bindings })];
     if (!immediate && pushBytes) {
-      const visibility = compute ? GPUShaderStage.COMPUTE : GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
+      const visibility = linked?.pushVisibility ??
+        (compute ? GPUShaderStage.COMPUTE : GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
       bindGroupLayouts.push(device.createBindGroupLayout({ entries: [{
         binding: 0, visibility, buffer: { type: 'read-only-storage', minBindingSize: pushBytes },
       }] }));
@@ -213,11 +337,19 @@ export async function createDirectPipeline(device, descriptor) {
   return {
     async reload(sources) {
       if (reloading) throw new Error('direct pipeline reload in progress');
+      if (linked) {
+        if (sources?.interface !== linked.digest || linkedShape(sources) !== linked.shape) {
+          throw new TypeError('incompatible linked pipeline interface');
+        }
+        sources = { vertex: sources.vertex.source, fragment: sources.fragment.source };
+      }
       reloading = true;
       try { current = await compile(sources); }
       finally { reloading = false; }
     },
-    async submit({ entries = [], push = new Uint8Array() }, encode) {
+    async submit(input, encode) {
+      if (!linked && Object.hasOwn(input, 'args')) throw new TypeError('named arguments require a linked product');
+      const { entries = [], push = new Uint8Array() } = linked ? packDirect(linked, input) : input;
       if (!ArrayBuffer.isView(push) || push.byteLength !== pushBytes) throw new RangeError('wrong direct push size');
       const pipeline = current;
       let storage;
@@ -272,7 +404,7 @@ async function loadDecoder(source) {
  * is a status code and whose message names the missing capability.
  *   opts.width, opts.height  headless extent (canvas mode reads the canvas)
  *   opts.flags               HGFX_FLAG_*
- *   opts.shaders             stages from hirsel-gpu web, selected before device creation
+ *   opts.shaders             shader stages selected before device creation
  *   opts.canvas              HTMLCanvasElement or OffscreenCanvas (omit with FLAG_HEADLESS)
  *   opts.arenaBytes          general buffer region (default 64 MiB)
  *   opts.atomicBytes         region for HGFX_USAGE_INDIRECT buffers (default 1 MiB)
@@ -300,7 +432,7 @@ export async function create(opts = {}) {
     fail(ERR_UNSUPPORTED, 'WebGPU adapter lacks indirect-first-instance');
   }
   const L = adapter.limits;
-  const maxImmediateSize = L.maxImmediateSize > 0 ? L.maxImmediateSize : 0;
+  const maxImmediateSize = immediateLimit(L);
   const features = ['indirect-first-instance'];
   if (opts.shaders?.some(stage => stage.requiredFeatures?.includes('shader-f16'))) {
     if (!adapter.features.has('shader-f16')) fail(ERR_UNSUPPORTED, 'WebGPU adapter lacks shader-f16');
@@ -525,7 +657,7 @@ class Context {
     this.pendingSize = null;
     this.input = new InputQueue();
     this.f32Filterable = device.features.has('float32-filterable');
-    this.maxImmediate = device.limits.maxImmediateSize > 0 ? device.limits.maxImmediateSize : 0;
+    this.maxImmediate = immediateLimit(device.limits);
     this.useImmediates = this.maxImmediate > 0;
     this.maxPushBytes = this.useImmediates ? this.maxImmediate : MAX_PUSH_BYTES;
     this.pushAlign = align(MAX_PUSH_BYTES, Math.max(ALLOC_ALIGN, device.limits.minStorageBufferOffsetAlignment || ALLOC_ALIGN));
