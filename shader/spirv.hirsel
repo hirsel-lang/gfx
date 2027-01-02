@@ -63,12 +63,20 @@ type Branch {
     header: u32,
 }
 
+type DirectBinding {
+    primary: Option[Access],
+    wide: Option[Access],
+    id: u32,
+    id4: u32,
+}
+
 type Module {
     next: u32,
     terminated: bool,
     buffers4: u32,
     buffers4_ptr: u32,
     group_ptr: Inline[u32, 16],
+    bindings: List[DirectBinding],
     annotations: Words,
     globals: Words,
     body: Words,
@@ -210,6 +218,46 @@ fn block_layout(mut m: Module, block: u32, array: u32) noalloc {
     inst4(mut m.annotations, 72, block, 0, 35, 0)
 }
 
+fn descriptor_binding(mut m: Module, id: u32, binding: u32, aliased: bool) noalloc {
+    inst3(mut m.annotations, 71, id, 34, 0)
+    inst3(mut m.annotations, 71, id, 33, binding)
+    if aliased {
+        inst2(mut m.annotations, 71, id, 20)
+    }
+}
+
+fn direct_descriptors(mut m: Module, ptr: u32, class: HeapClass, wide: bool) noalloc {
+    let storage: u32 = if class == BufferHeap {
+        12
+    } else {
+        0
+    }
+    for i in 0u64 .. list.len(m.bindings) {
+        let slot = m.bindings[i]
+        let view_access = if wide {
+            slot.wide
+        } else {
+            slot.primary
+        }
+        if let Some(access) = view_access && heap_class(access) == class {
+            let id = fresh(mut m)
+            variable(mut m, ptr, id, storage)
+            let alias = slot.primary != None
+                && slot.wide != None
+                && (slot.primary != Some(BufferRead) || slot.wide != Some(BufferRead))
+            descriptor_binding(mut m, id, int.narrow(i), alias)
+            if access == BufferRead {
+                inst2(mut m.annotations, 71, id, 24)
+            }
+            if wide {
+                m.bindings[i].id4 = id
+            } else {
+                m.bindings[i].id = id
+            }
+        }
+    }
+}
+
 fn descriptor(
     mut m: Module,
     id: u32,
@@ -219,15 +267,23 @@ fn descriptor(
     storage: u32,
     aliased: bool,
 ) noalloc {
+    if !list.is_empty(m.bindings) {
+        inst3(mut m.globals, 32, id + 3, storage, kind)
+        let class: HeapClass = if id == BUFFERS {
+            BufferHeap
+        } else if id == TEXTURES {
+            TextureHeap
+        } else {
+            SamplerHeap
+        }
+        direct_descriptors(mut m, id + 3, class, false)
+        return
+    }
     inst3(mut m.globals, 28, id + 1, kind, count)
     inst3(mut m.globals, 32, id + 2, storage, id + 1)
     inst3(mut m.globals, 32, id + 3, storage, kind)
     variable(mut m, id + 2, id, storage)
-    inst3(mut m.annotations, 71, id, 34, 0)
-    inst3(mut m.annotations, 71, id, 33, binding)
-    if aliased {
-        inst2(mut m.annotations, 71, id, 20)
-    }
+    descriptor_binding(mut m, id, binding, aliased)
 }
 
 const MAX_RESOURCE_ANNOTATIONS: u64 = 23 + 8 + 8 + 12 + 4
@@ -255,6 +311,62 @@ type Resources {
     constants: u64,
     blocks: u64,
     array_words: u64,
+}
+
+fn direct_bindings(
+    p: Program,
+    slots: List[Option[Access]],
+    mut r: Resources,
+) -> Result[List[DirectBinding], Diagnostic] {
+    let mut bindings: List[DirectBinding] = list.with_capacity(list.len(slots))
+    for slot in slots {
+        let mut primary: Option[Access] = None
+        if let Some(access) = slot && heap_class(access) != BufferHeap {
+            primary = Some(access)
+        }
+        list.push(mut bindings, DirectBinding(primary, wide: None, id: 0, id4: 0))
+    }
+    r.push = false
+    for i in 0u64 .. list.len(p.nodes) {
+        let n = p.nodes[i]
+        if let Push(word) = n.code && slots[word] == None {
+            r.push = true
+        }
+        let first_data: u32 = if let Load | Store | AtomicAdd | Load4 | Store4 = n.code {
+            let word = option.unwrap(binding_word(p, n.args[0]))
+            if n.code == Load4 || n.code == Store4 {
+                if bindings[word].wide == None || n.code == Store4 {
+                    bindings[word].wide = if n.code == Store4 {
+                        Some(BufferWrite)
+                    } else {
+                        Some(BufferRead)
+                    }
+                }
+            } else if bindings[word].primary == None || n.code != Load {
+                bindings[word].primary = if n.code == Load {
+                    Some(BufferRead)
+                } else {
+                    slots[word]
+                }
+            }
+            1
+        } else if n.code == Fetch {
+            1
+        } else if n.code == Sample || n.code == SampleLod {
+            2
+        } else {
+            0
+        }
+        for j in first_data .. 4u32 {
+            if let Some(word) = binding_word(p, n.args[j]) && slots[word] != None {
+                return Error(Diagnostic(instruction: i + 1, reason: BadLayout))
+            }
+        }
+    }
+    let max_views = 2 * list.len(slots)
+    r.variables += max_views
+    r.annotation_words += (8 + 3 + 3) * max_views
+    Ok(take bindings)
 }
 
 fn resources(p: Program) -> Resources noalloc {
@@ -395,7 +507,10 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
     inst3(mut m.globals, 43, tid(U), GROUP_SCOPE, 2)
     inst3(mut m.globals, 43, tid(U), GROUP_ACQUIRE_RELEASE, 0x108)
     inst3(mut m.globals, 32, GROUP_PTR, 4, tid(U))
-    inst3(mut m.globals, 43, tid(U), HEAP_LEN, HEAP_SLOTS)
+    let heap = list.is_empty(m.bindings)
+    if heap {
+        inst3(mut m.globals, 43, tid(U), HEAP_LEN, HEAP_SLOTS)
+    }
     let alias = r.buffers && r.buffers4 && (r.writes_buffers || r.writes_buffers4)
     if r.buffers {
         inst2(mut m.globals, 29, BUFFER_WORDS, tid(U))
@@ -403,7 +518,7 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
         block_layout(mut m, BUFFER_BLOCK, BUFFER_WORDS)
         inst3(mut m.globals, 32, STORAGE_WORD_PTR, 12, tid(U))
         descriptor(mut m, BUFFERS, 0, BUFFER_BLOCK, HEAP_LEN, 12, alias)
-        if !r.writes_buffers {
+        if heap && !r.writes_buffers {
             inst2(mut m.annotations, 71, BUFFERS, 24)
         }
     }
@@ -411,27 +526,29 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
         let words4 = fresh(mut m)
         let block4 = fresh(mut m)
         let elem_ptr = fresh(mut m)
-        let arr4 = fresh(mut m)
-        let arr4_ptr = fresh(mut m)
-        let buf4 = fresh(mut m)
         inst2(mut m.globals, 29, words4, tid(U4))
         inst2(mut m.globals, 30, block4, words4)
         inst3(mut m.annotations, 71, words4, 6, 16)
         inst2(mut m.annotations, 71, block4, 2)
         inst4(mut m.annotations, 72, block4, 0, 35, 0)
         inst3(mut m.globals, 32, elem_ptr, 12, tid(U4))
-        inst3(mut m.globals, 28, arr4, block4, HEAP_LEN)
-        inst3(mut m.globals, 32, arr4_ptr, 12, arr4)
-        variable(mut m, arr4_ptr, buf4, 12)
-        inst3(mut m.annotations, 71, buf4, 34, 0)
-        inst3(mut m.annotations, 71, buf4, 33, 0)
-        if alias {
-            inst2(mut m.annotations, 71, buf4, 20)
+        if heap {
+            let arr4 = fresh(mut m)
+            let arr4_ptr = fresh(mut m)
+            let buf4 = fresh(mut m)
+            inst3(mut m.globals, 28, arr4, block4, HEAP_LEN)
+            inst3(mut m.globals, 32, arr4_ptr, 12, arr4)
+            variable(mut m, arr4_ptr, buf4, 12)
+            descriptor_binding(mut m, buf4, 0, alias)
+            if !r.writes_buffers4 {
+                inst2(mut m.annotations, 71, buf4, 24)
+            }
+            m.buffers4 = buf4
+        } else {
+            let ptr = fresh(mut m)
+            inst3(mut m.globals, 32, ptr, 12, block4)
+            direct_descriptors(mut m, ptr, BufferHeap, true)
         }
-        if !r.writes_buffers4 {
-            inst2(mut m.annotations, 71, buf4, 24)
-        }
-        m.buffers4 = buf4
         m.buffers4_ptr = elem_ptr
     }
     if r.textures {
@@ -439,7 +556,9 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
         descriptor(mut m, TEXTURES, 1, IMAGE, HEAP_LEN, 0, false)
     }
     if r.samplers {
-        inst3(mut m.globals, 43, tid(U), SAMPLER_LEN, SAMPLER_SLOTS)
+        if heap {
+            inst3(mut m.globals, 43, tid(U), SAMPLER_LEN, SAMPLER_SLOTS)
+        }
         inst1(mut m.globals, 26, SAMPLER)
         inst2(mut m.globals, 27, SAMPLED, IMAGE)
         descriptor(mut m, SAMPLERS, 2, SAMPLER, SAMPLER_LEN, 0, false)
@@ -497,7 +616,17 @@ fn nonuniform(mut m: Module, id: u32) noalloc {
     inst2(mut m.annotations, 71, id, 5300)
 }
 
+fn direct_slot(p: Program, handle: Value, m: Module) -> DirectBinding noalloc {
+    let word = option.unwrap(binding_word(p, handle))
+    m.bindings[word]
+}
+
 fn resource_load(heap: u32, index: u32, kind: u32, mut m: Module) -> u32 noalloc {
+    if !list.is_empty(m.bindings) {
+        let id = fresh(mut m)
+        inst3(mut m.body, 61, kind, id, index)
+        return id
+    }
     let ptr = fresh(mut m)
     let id = fresh(mut m)
     inst4(mut m.body, 65, heap + 3, ptr, heap, index)
@@ -515,7 +644,9 @@ fn texture_op(code: Code, id: u32, a: u32, b: u32, c: u32, d: u32, mut m: Module
         let sampler = resource_load(SAMPLERS, b, SAMPLER, mut m)
         let pair = fresh(mut m)
         inst4(mut m.body, 86, SAMPLED, pair, image, sampler)
-        nonuniform(mut m, pair)
+        if list.is_empty(m.bindings) {
+            nonuniform(mut m, pair)
+        }
         if code == Sample {
             inst4(mut m.body, 87, tid(F4), id, pair, c)
         } else {
@@ -601,7 +732,10 @@ fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
             let ptr = port_variable(port, n.ty, true, mut m)
             inst2(mut m.body, 62, ptr, a)
         },
-        Push(word) => {
+        Push(
+            word,
+        ) => if list.is_empty(m.bindings)
+            || (m.bindings[word].id == 0 && m.bindings[word].id4 == 0) {
             let index = fresh(mut m)
             let ptr = fresh(mut m)
             inst3(mut m.globals, 43, tid(U), index, word)
@@ -647,13 +781,34 @@ fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
             }
         },
         Three(op) => calc3(ternary_op(op, kind), ty, id, a, b, c, mut m.body),
-        Load | Store | AtomicAdd => {
-            let ptr = fresh(mut m)
-            inst6(mut m.body, 65, STORAGE_WORD_PTR, ptr, BUFFERS, a, ZERO_ID, b)
-            if !uniform_index(p, n.args[0]) {
-                nonuniform(mut m, ptr)
+        Load | Store | AtomicAdd | Load4 | Store4 => {
+            let wide = n.code == Load4 || n.code == Store4
+            let ptr_ty = if wide {
+                m.buffers4_ptr
+            } else {
+                STORAGE_WORD_PTR
             }
-            if n.code == Load {
+            let ptr = fresh(mut m)
+            if list.is_empty(m.bindings) {
+                let buffers = if wide {
+                    m.buffers4
+                } else {
+                    BUFFERS
+                }
+                inst6(mut m.body, 65, ptr_ty, ptr, buffers, a, ZERO_ID, b)
+                if !uniform_index(p, n.args[0]) {
+                    nonuniform(mut m, ptr)
+                }
+            } else {
+                let binding = direct_slot(p, n.args[0], m)
+                let buffer = if wide {
+                    binding.id4
+                } else {
+                    binding.id
+                }
+                inst5(mut m.body, 65, ptr_ty, ptr, buffer, ZERO_ID, b)
+            }
+            if n.code == Load || n.code == Load4 {
                 inst3(mut m.body, 61, ty, id, ptr)
             } else if n.code == AtomicAdd {
                 inst6(mut m.body, 234, ty, id, ptr, DEVICE_SCOPE, ZERO_ID, c)
@@ -661,19 +816,19 @@ fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
                 inst2(mut m.body, 62, ptr, c)
             }
         },
-        Load4 | Store4 => {
-            let ptr = fresh(mut m)
-            inst6(mut m.body, 65, m.buffers4_ptr, ptr, m.buffers4, a, ZERO_ID, b)
-            if !uniform_index(p, n.args[0]) {
-                nonuniform(mut m, ptr)
-            }
-            if n.code == Load4 {
-                inst3(mut m.body, 61, ty, id, ptr)
+        Sample | SampleLod | Fetch => {
+            if list.is_empty(m.bindings) {
+                texture_op(n.code, id, a, b, c, d, mut m)
             } else {
-                inst2(mut m.body, 62, ptr, c)
+                let image = direct_slot(p, n.args[0], m).id
+                let second = if n.code == Fetch {
+                    b
+                } else {
+                    direct_slot(p, n.args[1], m).id
+                }
+                texture_op(n.code, id, image, second, c, d, mut m)
             }
         },
-        Sample | SampleLod | Fetch => texture_op(n.code, id, a, b, c, d, mut m),
         LocalVar => inst2(mut m.body, 62, id, a),
         LocalGet => inst3(mut m.body, 61, ty, id, a),
         LocalSet => inst2(mut m.body, 62, a, b),
@@ -764,7 +919,7 @@ fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
     }
 }
 
-fn spirv(p: Program, r: Resources) -> Words {
+fn spirv(p: Program, r: Resources, take bindings: List[DirectBinding]) -> Words {
     let count: u32 = int.narrow(list.len(p.nodes))
     let variable_words = option.unwrap(int.checked_mul(4u64, r.constants + r.variables))
     let global_words = option
@@ -774,6 +929,7 @@ fn spirv(p: Program, r: Resources) -> Words {
         buffers4: 0,
         buffers4_ptr: 0,
         group_ptr: [0; 16],
+        bindings: take bindings,
         next: VALUE_BASE + count + 1,
         annotations: list.with_capacity(r.annotation_words),
         globals: list.with_capacity(global_words),
@@ -821,14 +977,16 @@ fn spirv(p: Program, r: Resources) -> Words {
         inst1(mut out, 17, 9)
         inst1(mut out, 17, 4433)
     }
-    if r.buffers || r.buffers4 || r.textures {
-        inst1(mut out, 17, 5301)
-    }
-    if r.textures {
-        inst1(mut out, 17, 5307)
-    }
-    if r.buffers || r.buffers4 {
-        inst1(mut out, 17, 5308)
+    if list.is_empty(m.bindings) {
+        if r.buffers || r.buffers4 || r.textures {
+            inst1(mut out, 17, 5301)
+        }
+        if r.textures {
+            inst1(mut out, 17, 5307)
+        }
+        if r.buffers || r.buffers4 {
+            inst1(mut out, 17, 5308)
+        }
     }
     inst(mut out, 11, 5)
     put_word(mut out, GLSL)

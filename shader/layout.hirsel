@@ -41,7 +41,7 @@ pub fn msl(a: Artifact) -> String {
     string.from(a.compiled.metal)
 }
 
-fn binding_word(p: Program, value: Value) -> Option[u32] {
+fn binding_word(p: Program, value: Value) -> Option[u32] noalloc {
     if value.ty == U && value.id != 0 && int.widen(value.id) <= list.len(p.nodes) {
         let n = p.nodes[value.id - 1]
         if let Push(word) = n.code {
@@ -55,12 +55,30 @@ fn binding_word(p: Program, value: Value) -> Option[u32] {
 
 type HeapClass: key = BufferHeap | TextureHeap | SamplerHeap
 
-fn heap_class(access: Access) -> HeapClass {
+fn heap_class(access: Access) -> HeapClass noalloc {
     match access {
         BufferRead | BufferWrite | BufferAtomic => BufferHeap,
         TextureSample | TextureFetch => TextureHeap,
         SamplerRead => SamplerHeap,
     }
+}
+
+fn direct_slots(count: u32, uses: List[BindingUse]) -> Result[List[Option[Access]], Diagnostic] {
+    let mut slots: List[Option[Access]] = list.filled(int.widen(count), None)
+    for binding in uses {
+        let bad = Diagnostic(instruction: binding.instruction, reason: BadLayout)
+        let Some(word) = binding.word else {
+            return Error(bad)
+        }
+        let previous = slots[word]
+        if previous == Some(BufferAtomic)
+            || (previous == Some(BufferWrite) && binding.access == BufferRead)
+            || previous == Some(TextureSample) {
+            continue
+        }
+        slots[word] = Some(binding.access)
+    }
+    Ok(take slots)
 }
 
 fn record_use(

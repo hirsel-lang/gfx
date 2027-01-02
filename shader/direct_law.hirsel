@@ -1,0 +1,254 @@
+//! Decode declarations and accesses without relying on the emitter's ID allocation.
+
+type DirectView: key =
+    Storage(word: u32, stride: u32, readonly: bool, aliased: bool)
+    | Image(u32)
+    | Sampling(u32)
+
+type DirectId {
+    kind: u32,
+    item: u32,
+    stride: u32,
+    value: Option[u32],
+    binding: Option[u32],
+    group: Option[u32],
+    readonly: bool,
+    aliased: bool,
+}
+
+fn inspect_direct(
+    binary: Bytes,
+    expected: List[DirectView],
+    push_words: List[u32],
+    image_and_atomic_ops: List[u32],
+) {
+    let mut words: List[u32] = list.with_capacity(list.len(binary) / 4)
+    let mut offset = 0u64
+    while offset < list.len(binary) {
+        list.push(mut words, result.unwrap(std.codec.take_u32(binary, mut offset)))
+    }
+    assert(words[0] == 0x07230203 && words[1] == 0x00010600)
+    let mut ids = list.filled(
+        int.widen(words[3]),
+        DirectId(
+            kind: 0,
+            item: 0,
+            stride: 0,
+            value: None,
+            binding: None,
+            group: None,
+            readonly: false,
+            aliased: false,
+        ),
+    )
+    let mut actual: List[DirectView] = []
+    let mut data: List[u32] = []
+    let mut ops: List[u32] = []
+    let mut push_id = 0u32
+    let mut at = 5u64
+    while at < list.len(words) {
+        let count: u64 = int.widen(words[at] >> 16)
+        assert(count > 0 && at + count <= list.len(words))
+        let op = words[at] & 65535
+        match op {
+            17 => assert(words[at + 1] == 1),
+            71 => {
+                let id = words[at + 1]
+                match words[at + 2] {
+                    6 => {
+                        ids[id].stride = words[at + 3]
+                    },
+                    20 => {
+                        ids[id].aliased = true
+                    },
+                    24 => {
+                        ids[id].readonly = true
+                    },
+                    33 => {
+                        ids[id].binding = Some(words[at + 3])
+                    },
+                    34 => {
+                        ids[id].group = Some(words[at + 3])
+                    },
+                    5300 => fail("direct resource decorated NonUniform"),
+                    _ => (),
+                }
+            },
+            25 | 26 | 28 | 29 | 30 | 32 => {
+                let id = words[at + 1]
+                ids[id].kind = op
+                if op == 30 {
+                    ids[id].item = words[at + 2]
+                } else if op == 32 {
+                    ids[id].item = words[at + 3]
+                }
+            },
+            43 => {
+                ids[words[at + 2]].value = Some(words[at + 3])
+            },
+            59 => {
+                let id = words[at + 2]
+                let storage = words[at + 3]
+                let pointer = ids[words[at + 1]]
+                assert(pointer.kind == 32)
+                let target = ids[pointer.item]
+                if storage == 9 {
+                    assert(push_id == 0 && target.kind == 30)
+                    assert(ids[target.item].kind == 28 && ids[target.item].stride == 4)
+                    push_id = id
+                } else if storage == 0 || storage == 12 {
+                    let descriptor = ids[id]
+                    assert(descriptor.group == Some(0))
+                    let word = option.unwrap(descriptor.binding)
+                    let found: DirectView = if storage == 12 {
+                        assert(target.kind == 30 && ids[target.item].kind == 29)
+                        Storage(
+                            word,
+                            stride: ids[target.item].stride,
+                            readonly: descriptor.readonly,
+                            aliased: descriptor.aliased,
+                        )
+                    } else if target.kind == 25 {
+                        Image(word)
+                    } else {
+                        assert(target.kind == 26)
+                        Sampling(word)
+                    }
+                    assert(list.contains(expected, found) && !list.contains(actual, found))
+                    list.push(mut actual, found)
+                }
+            },
+            65 => {
+                let base = words[at + 3]
+                if base == push_id || ids[base].binding != None {
+                    assert(count == 6 && ids[words[at + 4]].value == Some(0))
+                    if base == push_id {
+                        list.push(mut data, option.unwrap(ids[words[at + 5]].value))
+                    }
+                }
+            },
+            87 | 88 | 95 | 234 => list.push(mut ops, op),
+            _ => (),
+        }
+        at += count
+    }
+    assert(list.len(actual) == list.len(expected))
+    assert((push_id == 0) == list.is_empty(push_words))
+    assert(data == push_words && ops == image_and_atomic_ops)
+}
+
+fn direct_case(
+    p: P,
+    expected: List[DirectView],
+    push_words: List[u32],
+    ops: List[u32],
+    out: Stdout,
+) -> Result[(), WriteError] {
+    let binary = result.unwrap(shader.emit_spirv_direct(p))
+    inspect_direct(binary, expected, push_words, ops)
+    let meta = result.unwrap(shader.validated_layout(p))
+    let mut row = "\(meta.entry) "
+    artifact(mut row, binary)
+    stdout.write_line(out, row)
+}
+
+@test
+fn spirv_direct_contract(out: Stdout) -> Result[(), WriteError] {
+    direct_case(
+        ui_vertex(),
+        [Storage(word: 0, stride: 4, readonly: true, aliased: false)],
+        [3, 4],
+        [],
+        out,
+    )?
+    direct_case(ui_fragment(), [Image(1), Sampling(2)], [], [87], out)?
+    direct_case(
+        web_tiles(),
+        [
+            Storage(word: 0, stride: 16, readonly: true, aliased: false),
+            Storage(word: 1, stride: 16, readonly: false, aliased: false),
+        ],
+        [],
+        [],
+        out,
+    )?
+    let mut p = shader.program("cs_direct", Compute(x: 4, y: 1, z: 1), 32)
+    let src = shader.push(1, mut p)
+    let dst = shader.push(7, mut p)
+    let index = shader.push(5, mut p)
+    let counter = shader.push(28, mut p)
+    let four = shader.load4(src, index, mut p)
+    let one = shader.load(shader.push(1, mut p), index, mut p)
+    let pos = shader.atomic_add(counter, index, shader.push(31, mut p), mut p)
+    shader.store4(dst, pos, four, mut p)
+    shader.store(dst, index, one, mut p)
+    direct_case(
+        p,
+        [
+            Storage(word: 1, stride: 4, readonly: true, aliased: false),
+            Storage(word: 1, stride: 16, readonly: true, aliased: false),
+            Storage(word: 7, stride: 4, readonly: false, aliased: true),
+            Storage(word: 7, stride: 16, readonly: false, aliased: true),
+            Storage(word: 28, stride: 4, readonly: false, aliased: false),
+        ],
+        [5, 31],
+        [234],
+        out,
+    )?
+    let mut f = shader.program("fs_direct", Fragment, 8)
+    let uv = shader.input(Smooth(0), shader.F2, mut f)
+    let tex = shader.push(6, mut f)
+    let sampler = shader.push(4, mut f)
+    let xy = shader.cast(Sint, uv, mut f)
+    let a = shader.fetch(tex, xy, shader.push(7, mut f), mut f)
+    let b = shader.sample_lod(tex, sampler, uv, shader.real(0.0, mut f), mut f)
+    let c = shader.sample(shader.push(6, mut f), sampler, uv, mut f)
+    shader.output(Color, add(add(a, b, mut f), c, mut f), mut f)
+    direct_case(f, [Image(6), Sampling(4)], [7], [95, 88, 87], out)
+}
+
+fn direct_refusal(p: P, instruction: u64, reason: shader.Reason) {
+    let Error(d) = shader.emit_spirv_direct(p) else {
+        fail("invalid direct binding accepted")
+    }
+    assert(d.instruction == instruction && d.reason == reason)
+}
+
+@test
+fn spirv_direct_refuses_ambiguous_and_indirect_handles() {
+    let stage: shader.Stage = Compute(x: 1, y: 1, z: 1)
+    let mut p = shader.program("indirect", stage, 2)
+    let src = shader.push(0, mut p)
+    let index = shader.push(1, mut p)
+    let selected = shader.load(src, index, mut p)
+    let _ = shader.load4(selected, index, mut p)
+    assert(result.is_ok(shader.emit_spirv(p)))
+    direct_refusal(p, 4, BadLayout)
+    let mut q = shader.program("mixed", stage, 1)
+    let src = shader.push(0, mut q)
+    let index = shader.push(0, mut q)
+    let _ = shader.load(src, index, mut q)
+    assert(result.is_ok(shader.emit_spirv(q)))
+    direct_refusal(q, 3, BadLayout)
+    for bad in [0u32, 1u32, 2u32] {
+        let mut f = shader.program("bad", Fragment, 2)
+        let uv = shader.input(Smooth(0), shader.F2, mut f)
+        let tex = if bad == 0 {
+            shader.uint(0, mut f)
+        } else {
+            shader.push(0, mut f)
+        }
+        let sampler = if bad == 1 {
+            shader.uint(1, mut f)
+        } else {
+            shader.push(0, mut f)
+        }
+        let color = shader.sample(tex, sampler, uv, mut f)
+        shader.output(Color, color, mut f)
+        direct_refusal(f, 4, BadLayout)
+    }
+    let mut invalid = shader.program("invalid", stage, 1)
+    let slot = shader.push(0, mut invalid)
+    let _ = shader.load(slot, shader.real(0.0, mut invalid), mut invalid)
+    direct_refusal(invalid, 3, BadType)
+}

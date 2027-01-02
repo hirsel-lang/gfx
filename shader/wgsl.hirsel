@@ -371,24 +371,6 @@ fn wgsl_statement(
     Ok(take expr)
 }
 
-fn wgsl_slots(count: u32, uses: List[BindingUse]) -> Result[List[Option[Access]], Diagnostic] {
-    let mut slots: List[Option[Access]] = list.filled(int.widen(count), None)
-    for binding in uses {
-        let bad = Diagnostic(instruction: binding.instruction, reason: BadLayout)
-        let Some(word) = binding.word else {
-            return Error(bad)
-        }
-        let previous = slots[word]
-        if previous == Some(BufferAtomic)
-            || (previous == Some(BufferWrite) && binding.access == BufferRead)
-            || previous == Some(TextureSample) {
-            continue
-        }
-        slots[word] = Some(binding.access)
-    }
-    Ok(take slots)
-}
-
 /// Each direct resource occupies its push word's binding in group 0. TextureSample
 /// needs a filterable view, while a TextureFetch-only binding also accepts unfilterable
 /// float. Without immediates the same push words are read from group 1 binding 0.
@@ -420,7 +402,7 @@ fn wgsl_source(
     if !wgsl_identifier(p.name) {
         return Error(Diagnostic(instruction: 0, reason: BadName))
     }
-    let slots = wgsl_slots(p.push_words, meta.uses)?
+    let slots = direct_slots(p.push_words, meta.uses)?
     let mut out = string.with_capacity(24 * list.len(p.nodes))
     if requires_f16(p) {
         string.push(mut out, "enable f16;\n")

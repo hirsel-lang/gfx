@@ -34,6 +34,12 @@ Each item in `uses` identifies the first instruction for a distinct push word an
 
 For code export, `shader.compile(p)?` exposes the entry, stage, SPIR-V words and Metal source. `shader.bytes_le` serializes the words for Vulkan.
 
+## Direct Vulkan descriptors
+
+`shader.emit_spirv_direct(p)?` returns little-endian SPIR-V 1.6 for Vulkan 1.3 pipelines with one descriptor per resource. Use set 0 and binding `i` for the resource selected by `shader.push(i, mut p)`. Supply a storage buffer, sampled image or separate sampler according to `shader.validated_layout(p)?.uses`. Scalar and four-word views of one buffer share a binding. Descriptor indexing is unnecessary.
+
+Data at push word `i` keeps byte offset `4 * i`. The stage skips resource words, so they can be left unset. A stage with only resources has no push constant variable. A computed handle, a literal handle or a resource word also used as data produces `BadLayout` at the offending instruction. For the Gfx descriptor heap, use `shader.emit_spirv(p)?` or `shader.artifact(p)?`.
+
 ## WebGPU
 
 `shader.wgsl(p, false)?` binds each resource in group 0 at its push word index and reads the push block from group 1 binding 0. Use `shader.wgsl(p, true)?` only with immediate address space support. It reads the same words from immediates. Indirect resource selectors fail validation for this backend. Sampled textures require a filterable view. A fetch-only texture also accepts unfilterable floats.
@@ -62,7 +68,7 @@ The `hirsel` field contains a complete module with the stage accessors and a `me
 
 * The third program argument is the push size in 32-bit words, up to 32. Push and storage offsets count words. Use `bits(Float, ...)` to read a packed float. `cast` converts numerically.
 * Both backends accept 128 push bytes. Metal buffer 0 holds the push data. Metal buffer 1 points to a 65,792-byte Metal 3 argument buffer. Its 64-bit slots hold 4,096 GPU addresses starting at byte 0, 4,096 texture IDs starting at byte 32,768 and 32 sampler IDs starting at byte 65,536.
-* Vulkan set 0 binds 4,096 storage buffers at 0, 4,096 sampled float textures at 1 and 32 samplers at 2. On both backends sampler index 0 is linear and 1 is nearest. Indices may vary per invocation.
+* The Gfx Vulkan heap binds 4,096 storage buffers at set 0 binding 0, 4,096 sampled float textures at binding 1 and 32 samplers at binding 2. On both heap backends sampler index 0 is linear and 1 is nearest. Indices may vary per invocation.
 * Use `shader.link(vertex, fragment)` to check the interface. Vertex shaders emit `Position`. Fragments emit `Color` unless every path discards. `Smooth(n)` and `Flat(n)` share locations 0 through 15. Use flat interpolation for integers. Declare each port once at top level. `VertexId` and `InstanceId` include the draw base.
 * `shader.discard(mut p)` ends a fragment block without writing color or depth. Close the block with `otherwise` or `end`, or finish the stage. A varying discard can leave a partial quad even after a branch merge or on the next loop iteration. Evaluate derivatives and implicit samples before that decision, or use explicit LOD. SPIR-V 1.6 uses `OpTerminateInvocation`.
 * Values are local to the program that created them. Use equal shapes for arithmetic, `splat` for scalar broadcast and `scale` for vector times scalar. `Choose` selects already evaluated operands. Use `begin_if`, optional `otherwise` and `end` to guard memory operations. Validation errors identify the one-based instruction, or zero for the stage as a whole.

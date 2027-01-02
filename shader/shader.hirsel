@@ -464,7 +464,7 @@ pub fn artifact(p: Program) -> Result[Artifact, Diagnostic] {
     let take compiled = Compiled(
         entry: string.from(p.name),
         stage: p.stage,
-        words: spirv(p, r),
+        words: spirv(p, r, []),
         metal: metal_source(p, r),
     )
     Ok(Artifact(compiled: take compiled, metadata: take metadata))
@@ -473,7 +473,17 @@ pub fn artifact(p: Program) -> Result[Artifact, Diagnostic] {
 /// Compile just the Vulkan module, without constructing a Metal source string.
 pub fn emit_spirv(p: Program) -> Result[Bytes, Diagnostic] {
     validate(p)?
-    Ok(words_le(spirv(p, resources(p))))
+    Ok(words_le(spirv(p, resources(p), [])))
+}
+
+/// Bind each resource at set 0, binding equal to its push word. Only data words
+/// are loaded from push constants, at their original offsets.
+pub fn emit_spirv_direct(p: Program) -> Result[Bytes, Diagnostic] {
+    let meta = validated_layout(p)?
+    let slots = direct_slots(p.push_words, meta.uses)?
+    let mut r = resources(p)
+    let take bindings = direct_bindings(p, slots, mut r)?
+    Ok(words_le(spirv(p, r, take bindings)))
 }
 
 /// Compile just the Metal library source, without constructing a SPIR-V module.
