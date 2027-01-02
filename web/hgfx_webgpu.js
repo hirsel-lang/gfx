@@ -406,6 +406,79 @@ export function submitDirect(device, encode) {
   return encodeDirect(device, encode);
 }
 
+const directDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function directLocator({ entry, source, frames, sites, origins }, inputs) {
+  if (![inputs, frames, sites, origins].every(Array.isArray)) return;
+  const tuple = (row, n) => Array.isArray(row) && row.length === n;
+  const index = (i, n) => Number.isSafeInteger(i) && i >= 0 && i < n;
+  const positive = n => Number.isSafeInteger(n) && n > 0;
+  const utf8 = new TextEncoder(), bytes = utf8.encode(source);
+  const boundary = i => i <= bytes.length && (bytes[i] & 0xc0) !== 0x80;
+  let end = 0;
+  for (const row of origins) {
+    if (!tuple(row, 3) || !positive(row[1]) || !index(row[0], row[1]) || row[0] < end ||
+        !boundary(row[0]) || !boundary(row[1]) || !index(row[2], sites.length)) return;
+    end = row[1];
+  }
+  function span(row) {
+    if (!tuple(row, 5)) return;
+    const [file, start, end, line, column] = row;
+    if (!index(file, inputs.length) || !tuple(inputs[file], 3) || !positive(end) ||
+        !index(start, end) || !positive(line) || !positive(column)) return;
+    const [path, module, sha256] = inputs[file];
+    if (typeof path !== 'string' || !path || typeof module !== 'string' || !module || !directDigest(sha256)) return;
+    return { path, module, sha256, start, end, line, column };
+  }
+  // WebGPU counts UTF-16 code units. Only intersecting target bytes have a source.
+  const split = i => source.charCodeAt(i) >= 0xdc00 && source.charCodeAt(i) <= 0xdfff;
+  return ({ lineNum, linePos, offset, length }) => {
+    if (!positive(lineNum) || (linePos !== undefined && !positive(linePos)) ||
+        !index(offset, source.length) || !Number.isSafeInteger(length) ||
+        length < 0 || offset + length > source.length || split(offset) || split(offset + length)) return;
+    const start = utf8.encode(source.slice(0, offset)).length;
+    const end = start + Math.max(1, utf8.encode(source.slice(offset, offset + length)).length);
+    const hit = origins.find(([a, b]) => a < end && start < b);
+    if (!hit) return;
+    const site = sites[hit[2]];
+    if (!tuple(site, 7) || !index(site[0], frames.length) || typeof site[6] !== 'boolean') return;
+    const location = span(site.slice(1, 6)), calls = [];
+    if (!location) return;
+    for (let i = site[0]; i !== null;) {
+      if (!tuple(frames[i], 4)) return;
+      const [stack, parent, decl, caller] = frames[i];
+      const declaration = span(decl), call = caller === null ? null : span(caller);
+      if (typeof stack !== 'string' || !stack || !declaration) return;
+      if (i === 0) {
+        if (parent !== null || call !== null || stack !== entry) return;
+      } else if (!index(parent, i) || !call || !tuple(frames[parent], 4) ||
+                 typeof frames[parent][0] !== 'string' || !stack.startsWith(frames[parent][0] + ' -> ')) return;
+      calls.push({ stack, declaration, call });
+      i = parent;
+    }
+    return { ...location, generated: site[6], calls };
+  };
+}
+
+async function directDiagnostics(product, modules, compiledStages) {
+  const reports = await Promise.allSettled(compiledStages.map(async name => modules[name].getCompilationInfo?.()));
+  const diagnostics = [];
+  const edition = directDigest(product.edition) ? product.edition : null;
+  for (const [i, stage] of compiledStages.entries()) {
+    const messages = reports[i].value?.messages;
+    if (!Array.isArray(messages)) continue;
+    const errors = messages.filter(m => m?.type === 'error');
+    if (!errors.length) continue;
+    const locate = directLocator(product[stage], product.inputs);
+    for (const error of errors) {
+      const { message, lineNum, linePos, offset, length } = error;
+      diagnostics.push({ stage, entry: product[stage].entry, edition, message, lineNum, linePos, offset, length,
+        site: locate?.(error) ?? null });
+    }
+  }
+  return diagnostics;
+}
+
 /** Linked product or native WGSL with explicit group 0 entries. */
 export async function createDirectPipeline(device, descriptor) {
   const input = structuredClone(descriptor);
@@ -441,7 +514,7 @@ export async function createDirectPipeline(device, descriptor) {
     return device.createPipelineLayout(immediate ? { bindGroupLayouts, immediateSize: pushBytes } : { bindGroupLayouts });
   });
   let current, previous, pending;
-  async function prepare(sources) {
+  async function prepare(sources, product, signal) {
     if (!sources || Object.keys(sources).length !== names.length) throw new TypeError('expected WGSL for each stage');
     const code = {};
     for (const name of names) {
@@ -459,23 +532,44 @@ export async function createDirectPipeline(device, descriptor) {
       return { variant: cached, status: cached === current ? 'unchanged' : 'restored', compiledStages };
     }
     const modules = {};
-    const active = await validateDirect(device, () => {
+    // Creation already cloned the descriptor. Snapshot only newly compiled stages of an edit before yielding.
+    const edit = product && current && { edition: product.edition, inputs: product.inputs };
+    for (const name of names) {
+      const hit = variants.find(v => v.code[name] === code[name]);
+      if (hit) modules[name] = hit.modules[name];
+      else if (edit) edit[name] = product[name];
+    }
+    if (edit) product = structuredClone(edit);
+    const build = () => {
       const next = { ...state, layout };
       for (const name of names) {
         const stage = stages[name];
-        const hit = variants.find(v => v.code[name] === code[name]);
-        if (hit) modules[name] = hit.modules[name];
-        else {
+        if (!Object.hasOwn(modules, name)) {
           modules[name] = device.createShaderModule({ label: stage.entryPoint, code: code[name] });
           compiledStages.push(name);
         }
         next[name] = { ...stage, module: modules[name] };
       }
       return compute ? device.createComputePipelineAsync(next) : device.createRenderPipelineAsync(next);
-    });
+    };
+    let active;
+    try { active = await validateDirect(device, build); }
+    catch (error) {
+      if (!product || !compiledStages.length) throw error;
+      signal?.throwIfAborted();
+      if (directLoss.get(device)) throw directLoss.get(device);
+      const diagnostics = await directDiagnostics(product, modules, compiledStages);
+      signal?.throwIfAborted();
+      if (directLoss.get(device)) throw directLoss.get(device);
+      if (!diagnostics.length) throw error;
+      if (!Object.isExtensible(error) || 'diagnostics' in error) {
+        error = new Error(error?.message ?? 'WebGPU pipeline creation failed', { cause: error });
+      }
+      throw Object.assign(error, { diagnostics });
+    }
     return { variant: { active, code, modules }, status: 'rebuilt', compiledStages };
   }
-  current = (await prepare(initial)).variant;
+  current = (await prepare(initial, input.linked)).variant;
   const pipeline = {
     async reload(sources, { signal } = {}) {
       signal?.throwIfAborted();
@@ -483,6 +577,7 @@ export async function createDirectPipeline(device, descriptor) {
       const request = { signal };
       pending = request;
       try {
+        const product = linked && sources;
         if (linked) {
           if (sources?.interface !== linked.digest || linkedShape(sources) !== linked.shape) {
             throw new TypeError('incompatible linked pipeline interface');
@@ -490,7 +585,7 @@ export async function createDirectPipeline(device, descriptor) {
           sources = compute ? { compute: sources.compute.source } :
             { vertex: sources.vertex.source, fragment: sources.fragment.source };
         }
-        const { variant, status, compiledStages } = await prepare(sources);
+        const { variant, status, compiledStages } = await prepare(sources, product, signal);
         signal?.throwIfAborted();
         if (directLoss.get(device)) throw directLoss.get(device);
         if (variant !== current) {

@@ -88,6 +88,24 @@ the abort reason and it cannot change the active or previous variant.
 Overlapping requests without cancellation are rejected. Device loss
 also rejects an unchanged edit or an undo.
 
+### Device diagnostics
+
+When creation or reload of a linked pipeline fails, Gfx asks only newly
+compiled modules for compilation errors. If available, `error.diagnostics`
+lists the failing `stage`, `entry`, product `edition` and WebGPU `message`,
+`lineNum`, `linePos`, `offset` and `length` for each error. The device error
+keeps its type and cause. If it cannot carry diagnostics, the wrapper's
+`cause` is the original error. Raw WGSL keeps its usual device errors.
+
+Each diagnostic's `site` points into the submitted Hirsel sources. Spans
+carry `path`, `module`, `sha256`, half-open UTF-8 byte offsets `start` and
+`end`, and one-based `line` and `column`. Check the digest against the file
+before highlighting it. `site.generated` marks a generated operation.
+`site.calls` runs from the innermost helper to the entry, with a `stack`
+name, `declaration` span and `call` span per frame. The entry's call is null.
+Missing positions, gaps in the WGSL map and invalid source references
+leave `site` null.
+
 ### Linked compute and maps
 
 A map returns one word per lane. For example, put this entry in

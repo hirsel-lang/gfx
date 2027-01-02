@@ -410,6 +410,143 @@ function kernel(stage = 'map', product = 'web') {
     workgroup: stage === 'map' ? [64, 1, 1] : [8, 8, 2], source: 'compute source' } });
 }
 
+function mapped(linked) {
+  linked.edition = 'e'.repeat(64);
+  linked.inputs = [['main.hirsel', 'scene', 'a'.repeat(64)], ['math.hirsel', 'math', 'b'.repeat(64)]];
+  const stage = linked.compute ?? linked.fragment;
+  Object.assign(stage, {
+    source: '🚲é bad;ok',
+    frames: [[stage.entry, null, [0, 0, 7, 1, 1], null],
+      [stage.entry + ' -> math.mix', 0, [1, 5, 14, 2, 1], [0, 31, 40, 4, 8]]],
+    sites: [[0, 0, 9, 13, 1, 7, true], [1, 1, 20, 29, 3, 6, false]],
+    origins: [[0, 6, 0], [7, 10, 1], [11, 13, 0]],
+  });
+  return linked;
+}
+
+function reports(device, getInfo) {
+  const queried = [];
+  device.createShaderModule = ({ label, code }) => ({
+    code, getCompilationInfo() { queried.push(label); return getInfo(label); },
+  });
+  return queried;
+}
+
+const problem = { type: 'error', message: 'invalid expression', lineNum: 1, linePos: 5, offset: 4, length: 0 };
+
+test('linked creation maps device errors by UTF-16 offsets and preserves native error and cause', async () => {
+  const { device } = fixture();
+  const cause = new Error('device detail'), failure = new Error('invalid pipeline', { cause });
+  device.createRenderPipelineAsync = async () => { throw failure; };
+  const queried = reports(device, async label => {
+    if (label === 'screen') throw new Error('information unavailable');
+    return { messages: [{ ...problem, type: 'warning' }, problem, { ...problem, offset: 3, length: 2 },
+      { ...problem, offset: 2, length: 5 }, { ...problem, offset: 7 }, { ...problem, lineNum: 0 },
+      { ...problem, linePos: 0 }, { ...problem, offset: 10 }, { ...problem, offset: 1 }, { ...problem, length: 30 }] };
+  });
+  const linked = mapped(pair());
+  const creating = createDirectPipeline(device, { linked, targets });
+  linked.inputs[1][0] = 'newer.hirsel';
+  await assert.rejects(creating, error => {
+    assert.equal(error, failure);
+    assert.equal(error.cause, cause);
+    const [main, overlap, generated, ...unmapped] = error.diagnostics;
+    const scene = { path: 'main.hirsel', module: 'scene', sha256: 'a'.repeat(64) };
+    const math = { path: 'math.hirsel', module: 'math', sha256: 'b'.repeat(64) };
+    assert.deepEqual(main, { stage: 'fragment', entry: 'paint', edition: 'e'.repeat(64),
+      message: 'invalid expression', lineNum: 1, linePos: 5, offset: 4, length: 0,
+      site: { ...math, start: 20, end: 29, line: 3, column: 6, generated: false, calls: [
+        { stack: 'paint -> math.mix', declaration: { ...math, start: 5, end: 14, line: 2, column: 1 },
+          call: { ...scene, start: 31, end: 40, line: 4, column: 8 } },
+        { stack: 'paint', declaration: { ...scene, start: 0, end: 7, line: 1, column: 1 }, call: null },
+      ] } });
+    assert.deepEqual(overlap.site, main.site);
+    assert.equal(generated.site.generated, true);
+    assert.equal(generated.site.start, 9);
+    assert.deepEqual(unmapped.map(d => d.site), [null, null, null, null, null, null]);
+    return true;
+  });
+  assert.deepEqual(queried, ['screen', 'paint']);
+});
+
+test('only freshly compiled stages report errors using the failed edit, even if its owner mutates it', async () => {
+  for (const key of ['fragment', 'compute']) {
+    const { device } = fixture();
+    const queried = reports(device, async () => ({ messages: [problem] }));
+    const linked = key === 'compute' ? kernel() : pair();
+    const candidate = mapped(structuredClone(linked));
+    linked.edition = 'c'.repeat(64);
+    const pipeline = await createDirectPipeline(device, key === 'compute' ? { linked } : { linked, targets });
+    assert.deepEqual(queried, []);
+    const error = new Error('device validation failed');
+    const pop = device.popErrorScope;
+    device.popErrorScope = () => { pop(); return Promise.resolve(error); };
+    const failed = pipeline.reload(candidate);
+    device.popErrorScope = pop;
+    candidate.edition = 'd'.repeat(64);
+    candidate.inputs[1][0] = 'another.hirsel';
+    candidate[key].origins.length = 0;
+    candidate[key].frames[1][1] = 1;
+    await assert.rejects(failed, e => e === error);
+    const [diagnostic] = error.diagnostics;
+    assert.equal(diagnostic.stage, key);
+    assert.equal(diagnostic.edition, 'e'.repeat(64));
+    assert.equal(diagnostic.site.path, 'math.hirsel');
+    assert.equal(diagnostic.site.calls[0].call.line, 4);
+    assert.deepEqual(await pipeline.reload(linked), { status: 'unchanged', compiledStages: [] });
+    assert.deepEqual(queried, [linked[key].entry]);
+  }
+});
+
+test('bad map rows and cycles never invent a location or hide a non-extensible device error', async () => {
+  const { device } = fixture();
+  const failure = Object.freeze(new Error('invalid kernel'));
+  device.createComputePipelineAsync = async () => { throw failure; };
+  const queried = reports(device, async () => ({ messages: [problem] }));
+  await assert.rejects(createDirectPipeline(device, descriptor), e => e === failure);
+  assert.deepEqual(queried, []);
+  for (const corrupt of [
+    p => delete p.inputs, p => p.inputs[1][2] = 'wrong', p => delete p.compute.sites,
+    p => p.compute.origins[0][1] = 1, p => p.compute.origins[1][0] = 4, p => p.compute.origins[1][2] = 7,
+    p => p.compute.sites[1][0] = -1, p => p.compute.sites[1][2] = 30, p => p.compute.sites[1][6] = 1,
+    p => p.compute.frames[1][1] = 1, p => p.compute.frames[0][1] = 1, p => p.compute.frames[1][3] = null,
+    p => p.compute.frames[0][0] = 'other', p => p.compute.frames[1][0] = 'other -> math.mix',
+    p => { p.compute.frames[0][0] = 'other'; p.compute.frames[1][0] = 'other -> math.mix'; },
+  ]) {
+    const linked = mapped(kernel());
+    corrupt(linked);
+    await assert.rejects(createDirectPipeline(device, { linked }), e =>
+      e.cause === failure && e.diagnostics[0].message === problem.message && e.diagnostics[0].site === null);
+  }
+});
+
+test('abort and device loss take precedence over stale diagnostic queries', async () => {
+  for (const when of ['before', 'during', 'lost']) {
+    const { device, loss } = fixture();
+    const started = deferred(), info = deferred(), controller = new AbortController();
+    const queried = reports(device, () => { started.finish(); return info.promise; });
+    const linked = kernel();
+    const pipeline = await createDirectPipeline(device, { linked });
+    const compile = device.createComputePipelineAsync, failure = new Error('obsolete kernel');
+    device.createComputePipelineAsync = async () => { throw failure; };
+    const stale = pipeline.reload(mapped(kernel()), { signal: controller.signal });
+    const rejected = assert.rejects(stale, when === 'lost' ? /device lost: reset/ : { name: 'AbortError' });
+    if (when !== 'before') await started.promise;
+    if (when === 'lost') loss.finish({ message: 'reset' });
+    else {
+      controller.abort();
+      device.createComputePipelineAsync = compile;
+      linked.compute.source = 'next edit';
+      assert.equal((await pipeline.reload(linked)).status, 'rebuilt');
+    }
+    info.finish({ messages: [problem] });
+    await rejected;
+    assert.equal(failure.diagnostics, undefined);
+    assert.deepEqual(queried, when === 'before' ? [] : ['scale']);
+    if (when !== 'lost') assert.equal((await pipeline.reload(linked)).status, 'unchanged');
+  }
+});
+
 function sized(size) { return Object.assign(new GPUBuffer(), { size }); }
 
 test('one encoder alternates buffers, runs linked and explicit consumers, draws and copies before waiting', async () => {
