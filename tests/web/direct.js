@@ -7,7 +7,7 @@ function check(value, why) {
 async function rejects(promise, ...types) {
   try { await promise; }
   catch (error) {
-    if (types.includes(error.constructor.name)) return;
+    if (types.includes(error.constructor.name)) return error;
     throw error;
   }
   throw new Error('invalid pipeline or binding accepted');
@@ -63,7 +63,7 @@ async function postPixels(device, pipeline, exercise) {
   } finally { src.destroy(); dst.destroy(); }
 }
 
-export async function linkedPostProbe(adapter, linked) {
+export async function linkedPostProbe(adapter, linked, halfAlpha) {
   const requiredLimits = {};
   if (linked.product === 'web-immediate') {
     check(navigator.gpu.wgslLanguageFeatures.has('immediate_address_space'), 'immediate WGSL unavailable');
@@ -75,6 +75,7 @@ export async function linkedPostProbe(adapter, linked) {
   device.addEventListener('uncapturederror', event => errors.push(event.error.message));
   try {
     const pipeline = await createDirectPipeline(device, { linked, targets: [{ format }] });
+    const edits = [];
     const pixels = await postPixels(device, pipeline, async (draw, texture, sampler) => {
       const args = { texture, sampler, bearing: 0, dust: 0, strength: 0, pulse: 0, live: 0 };
       const render = gamma => draw({ args: { ...args, gamma } }, gamma);
@@ -86,11 +87,24 @@ export async function linkedPostProbe(adapter, linked) {
       await rejects(pipeline.reload({ ...linked, fragment: { ...linked.fragment, source: '@fragment fn invalid' } }),
         'GPUValidationError', 'GPUPipelineError');
       const bright = await render(0.5);
-      await pipeline.reload(linked);
+      const same = await pipeline.reload(linked);
+      check(same.status === 'unchanged' && !same.compiledStages.length, 'rebuilt unchanged shader');
+      const obsolete = new AbortController();
+      const cancelled = pipeline.reload(halfAlpha, { signal: obsolete.signal });
+      obsolete.abort();
+      const fresh = pipeline.reload(halfAlpha);
+      check((await rejects(cancelled, 'DOMException')).name === 'AbortError', 'wrong cancellation reason');
+      const changed = await fresh;
+      check(changed.status === 'rebuilt' && changed.compiledStages.join() === 'fragment', 'unexpected stage rebuild');
+      const dim = await draw({ args: { ...args, gamma: 1 } });
+      check(dim[3] === 128 && dim.slice(0, 3).every((v, i) => v === neutral[i]), 'edited shader did not reach the pixel');
+      const undo = await pipeline.reload(linked);
+      check(undo.status === 'restored' && !undo.compiledStages.length, 'undo recompiled');
+      edits.push(same, changed, dim, undo);
       return [neutral, bright, await render(2)];
     });
     check(!errors.length, errors.join('\n'));
-    return { product: linked.product, interface: linked.interface, pixels };
+    return { product: linked.product, interface: linked.interface, pixels, edits };
   } finally { device.destroy(); }
 }
 

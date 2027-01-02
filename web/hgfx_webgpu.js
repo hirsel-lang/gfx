@@ -440,35 +440,70 @@ export async function createDirectPipeline(device, descriptor) {
     }
     return device.createPipelineLayout(immediate ? { bindGroupLayouts, immediateSize: pushBytes } : { bindGroupLayouts });
   });
-  function compile(sources) {
+  let current, previous, pending;
+  async function prepare(sources) {
     if (!sources || Object.keys(sources).length !== names.length) throw new TypeError('expected WGSL for each stage');
-    return validateDirect(device, () => {
+    const code = {};
+    for (const name of names) {
+      code[name] = sources[name];
+      if (typeof code[name] !== 'string' || !stages[name].entryPoint) {
+        throw new TypeError(`missing ${name} source or entry point`);
+      }
+    }
+    const variants = [current, previous].filter(Boolean);
+    const compiledStages = [];
+    const cached = variants.find(v => names.every(name => v.code[name] === code[name]));
+    if (cached) {
+      // Let a concurrent device.lost handler run before publication. No device work to validate.
+      await Promise.resolve();
+      return { variant: cached, status: cached === current ? 'unchanged' : 'restored', compiledStages };
+    }
+    const modules = {};
+    const active = await validateDirect(device, () => {
       const next = { ...state, layout };
       for (const name of names) {
         const stage = stages[name];
-        const source = sources[name];
-        if (typeof source !== 'string' || !stage.entryPoint) throw new TypeError(`missing ${name} source or entry point`);
-        const module = device.createShaderModule({ label: stage.entryPoint, code: source });
-        next[name] = { ...stage, module };
+        const hit = variants.find(v => v.code[name] === code[name]);
+        if (hit) modules[name] = hit.modules[name];
+        else {
+          modules[name] = device.createShaderModule({ label: stage.entryPoint, code: code[name] });
+          compiledStages.push(name);
+        }
+        next[name] = { ...stage, module: modules[name] };
       }
       return compute ? device.createComputePipelineAsync(next) : device.createRenderPipelineAsync(next);
     });
+    return { variant: { active, code, modules }, status: 'rebuilt', compiledStages };
   }
-  let current = await compile(initial);
-  let reloading = false;
+  current = (await prepare(initial)).variant;
   const pipeline = {
-    async reload(sources) {
-      if (reloading) throw new Error('direct pipeline reload in progress');
-      if (linked) {
-        if (sources?.interface !== linked.digest || linkedShape(sources) !== linked.shape) {
-          throw new TypeError('incompatible linked pipeline interface');
+    async reload(sources, { signal } = {}) {
+      signal?.throwIfAborted();
+      if (pending && !pending.signal?.aborted) throw new Error('direct pipeline reload in progress');
+      const request = { signal };
+      pending = request;
+      try {
+        if (linked) {
+          if (sources?.interface !== linked.digest || linkedShape(sources) !== linked.shape) {
+            throw new TypeError('incompatible linked pipeline interface');
+          }
+          sources = compute ? { compute: sources.compute.source } :
+            { vertex: sources.vertex.source, fragment: sources.fragment.source };
         }
-        sources = compute ? { compute: sources.compute.source } :
-          { vertex: sources.vertex.source, fragment: sources.fragment.source };
+        const { variant, status, compiledStages } = await prepare(sources);
+        signal?.throwIfAborted();
+        if (directLoss.get(device)) throw directLoss.get(device);
+        if (variant !== current) {
+          previous = current;
+          current = variant;
+        }
+        return { status, compiledStages };
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw error;
+      } finally {
+        if (pending === request) pending = undefined;
       }
-      reloading = true;
-      try { current = await compile(sources); }
-      finally { reloading = false; }
     },
     [prepareDirect](owner, input) {
       if (owner !== device) throw new TypeError('direct pipeline belongs to a different device');
@@ -478,7 +513,7 @@ export async function createDirectPipeline(device, descriptor) {
       const groups = linked?.compute ? packed.groups : undefined;
       if (groups?.includes(0)) return;
       if (!ArrayBuffer.isView(push) || push.byteLength !== pushBytes) throw new RangeError('wrong direct push size');
-      return { active: current, entries, push, groups, immediate };
+      return { active: current.active, entries, push, groups, immediate };
     },
     async submit(input, encode) {
       const step = pipeline[prepareDirect](device, input);

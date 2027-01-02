@@ -71,6 +71,23 @@ interface on reload, including field order, stage ports and resource access.
 Rebuild the host and pipeline when this interface changes. The caller owns
 artifact and edition checks when loading a build.
 
+For both linked and raw pipelines, `reload` returns `{ status, compiledStages }`.
+Gfx compares the exact WGSL for each stage after checking the interface.
+A fragment-only edit normally reports `{ status: 'rebuilt', compiledStages:
+['fragment'] }`. Repeating the active sources reports `unchanged`. Returning
+to the previous successful sources reports `restored`. Both reuse the
+complete pipeline. A new combination of two cached stages still needs a
+pipeline build and can report `rebuilt` with an empty list. Each pipeline
+keeps only its active and previous successful variants on its own device.
+
+Use an `AbortController` to supersede an edit still compiling. Pass
+`{ signal: controller.signal }` as the second argument to `reload`, then
+call `controller.abort()` before requesting the newer edit. WebGPU can
+finish the old compilation in the background. Its promise rejects with
+the abort reason and it cannot change the active or previous variant.
+Overlapping requests without cancellation are rejected. Device loss
+also rejects an unchanged edit or an undo.
+
 ### Linked compute and maps
 
 A map returns one word per lane. For example, put this entry in
@@ -219,10 +236,12 @@ valid pipeline active. In-flight submissions retain their original pipeline.
 
 Run `node --test tests/web/test_direct.mjs` for reflection, completion and
 refusal cases. In a browser, `tests/web/direct.js` exports
-`linkedPostProbe(adapter, linked)` for the post pair above. Pass a fresh
-adapter and the parsed product for each profile. The probe creates and
-destroys its device and checks three gamma values across failed and
-successful reloads. `linkedMapProbe(device, linked)` checks the map above
+`linkedPostProbe(adapter, linked, halfAlpha)` for the post pair above. Pass
+a fresh adapter, the parsed product and a second product built for the
+same profile with only the final fragment alpha changed from `1.0f32` to
+`0.5f32`. The probe creates and destroys its device and checks three gamma
+values, failed and cancelled edits, the changed pixel and undo.
+`linkedMapProbe(device, linked)` checks the map above
 at zero, one and around a workgroup boundary, including untouched tail words,
 an undersized output and a forbidden alias. The caller owns this device.
 

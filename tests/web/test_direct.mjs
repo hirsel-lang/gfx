@@ -283,6 +283,106 @@ test('same-class swaps, changed access, device errors and rejected compiles pres
   await Promise.all([first, during, last]);
 });
 
+test('only active and previous successful variants supply stages, scoped to one pipeline', async () => {
+  for (const product of ['web', 'web-immediate']) {
+    const { device, renders, sources } = fixture();
+    device.limits.maxImmediateSize = 40;
+    const linked = pair(product);
+    const pipeline = await createDirectPipeline(device, { linked, targets });
+    const edit = (vertex, fragment) => ({ ...linked,
+      vertex: { ...linked.vertex, source: vertex }, fragment: { ...linked.fragment, source: fragment } });
+    const a = edit('vertex source', 'fragment source');
+    const b = edit('vertex source', 'blue');
+    const c = edit('wide', 'blue');
+    const d = edit('wide', 'fragment source');
+    const restored = { status: 'restored', compiledStages: [] };
+    const rebuilt = (...compiledStages) => ({ status: 'rebuilt', compiledStages });
+    const scope = device.pushErrorScope;
+    let validations = 0;
+    device.pushErrorScope = type => { ++validations; scope(type); };
+    assert.deepEqual(await pipeline.reload({ ...a, edition: 'new comment' }), { status: 'unchanged', compiledStages: [] });
+    assert.equal(validations, 0);
+    assert.deepEqual(await pipeline.reload(b), rebuilt('fragment'));
+    b.fragment.source = 'mutated after success';
+    await assert.rejects(pipeline.reload(edit('bad pair', 'invalid')), /incompatible pipeline/);
+    assert.deepEqual(await pipeline.reload(a), restored);
+    assert.deepEqual(await pipeline.reload(edit('vertex source', 'blue')), restored);
+    assert.equal(validations, 2);
+    assert.deepEqual(await pipeline.reload(c), rebuilt('vertex'));
+    assert.deepEqual(await pipeline.reload(d), rebuilt('fragment'));
+    assert.deepEqual(await pipeline.reload(edit('bad pair', 'blue')), rebuilt('vertex'));
+    assert.deepEqual(await pipeline.reload(edit('bad pair', 'fragment source')), rebuilt());
+    assert.deepEqual(sources, ['vertex source', 'fragment source', 'blue', 'bad pair', 'invalid',
+      'wide', 'fragment source', 'bad pair']);
+    assert.equal(renders.length, 7);
+    assert.deepEqual([renders.at(-1).vertex.module, renders.at(-1).fragment.module], ['bad pair', 'fragment source']);
+    await createDirectPipeline(device, { linked: a, targets });
+    assert.equal(renders.length, 8);
+    assert.equal(sources.length, 10);
+  }
+});
+
+test('a cancelled compile cannot publish or evict, whatever the order and outcome of the next edit', async () => {
+  for (const oldFirst of [true, false]) for (const staleFails of [true, false]) for (const newerFails of [true, false]) {
+    const { device, kernels, bound, pass, completions, sources } = fixture();
+    const pipeline = await createDirectPipeline(device, descriptor);
+    const submit = async () => {
+      const done = pipeline.submit({ push: new Uint32Array(1) }, (_, bind) => bind(pass));
+      completions.at(-1).finish();
+      await done;
+      return bound.at(-1);
+    };
+    const controller = new AbortController();
+    const compile = device.createComputePipelineAsync;
+    const waits = [deferred(), deferred()];
+    let i = 0;
+    device.createComputePipelineAsync = plan => waits[i++].promise.then(() => compile(plan));
+    const stale = pipeline.reload({ compute: staleFails ? 'invalid' : 'stale' }, { signal: controller.signal });
+    const rejected = assert.rejects(stale, { name: 'AbortError' });
+    controller.abort();
+    await assert.rejects(pipeline.reload({ compute: 'pre-cancelled' }, { signal: controller.signal }), { name: 'AbortError' });
+    const newer = pipeline.reload({ compute: newerFails ? 'invalid' : 'new' });
+    const settled = newerFails ? assert.rejects(newer, /incompatible pipeline/) : newer;
+    if (oldFirst) {
+      waits[0].finish();
+      await rejected;
+      await assert.rejects(pipeline.reload({ compute: 'interleaved' }), /in progress/);
+      assert.equal(await submit(), original);
+    }
+    waits[1].finish();
+    await settled;
+    const expected = newerFails ? original : 'new';
+    assert.equal(await submit(), expected);
+    waits[0].finish();
+    await rejected;
+    assert.equal(await submit(), expected);
+    assert.equal((await pipeline.reload({ compute: original })).status, newerFails ? 'unchanged' : 'restored');
+    assert.equal(await submit(), original);
+    assert.equal(kernels.length, 3);
+    assert.equal(sources.length, 3);
+    device.createComputePipelineAsync = compile;
+    assert.deepEqual(await pipeline.reload({ compute: 'stale' }), { status: 'rebuilt', compiledStages: ['compute'] });
+    assert.equal(kernels.length, 4);
+  }
+});
+
+test('aborting a restore leaves the previous variant available and a lost device rejects cached results', async () => {
+  const { device, loss, kernels } = fixture();
+  const pipeline = await createDirectPipeline(device, descriptor);
+  const edit = { compute: 'next' };
+  await pipeline.reload(edit);
+  const controller = new AbortController();
+  const undo = pipeline.reload({ compute: original }, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(undo, { name: 'AbortError' });
+  assert.equal((await pipeline.reload(edit)).status, 'unchanged');
+  const restore = pipeline.reload({ compute: original });
+  loss.finish({ message: 'lost during undo' });
+  await assert.rejects(restore, /lost during undo/);
+  await assert.rejects(pipeline.reload(edit), /lost during undo/);
+  assert.equal(kernels.length, 2);
+});
+
 test('device loss during reload rejects late success and retains storage until queue settlement', async () => {
   const { device, renders, buffers, loss, pass, completions } = fixture();
   const linked = pair();
