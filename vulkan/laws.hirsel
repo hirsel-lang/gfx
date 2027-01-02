@@ -807,6 +807,77 @@ fn repeated_state_law(mut c: Context, draw: Bytes) -> Result[(), Failure] {
     Ok(())
 }
 
+fn short_compute_law() -> Result[(), Failure] {
+    let mut c = empty_context(8, 8)
+    c.device = 31
+    c.layout = 32
+    c.set = 33
+    c.queue = 34
+    let mut pipe = empty_pipeline()
+    pipe.compute = true
+    pipe.handle = 77
+    list.push(mut c.pipelines, take pipe)
+    for i in 0u64 .. 2 {
+        list.push(
+            mut c.frames,
+            Frame(
+                cmd: 90 + i,
+                copy_cmd: 0,
+                upload: empty_buffer(),
+                fence: 55 + i,
+                acquire: 0,
+                submitted: 0,
+                marks: 0,
+                retired: no_timestamps(0, 0),
+            ),
+        )
+    }
+    let waits = cell.new(0u64)
+    let recorded = cell.new(0u64)
+    let submits = cell.new(0u64)
+    let recordings: List[u64] = [1, 2, 2, 2, 3, 3, 3, 4, 5, 5]
+    let invoke = fn(
+        name: String,
+        args: List[u64],
+        _mask: u64,
+        mut p: Packet,
+    ) -> Result[u64, Failure] {
+        if name == "vkWaitForFences" {
+            assert(cell.get(waits) == cell.get(submits))
+            cell.set(waits, cell.get(waits) + 1)
+        } else if name == "vkCmdPushConstants" {
+            let i = cell.get(recorded)
+            assert(u32_at(p.data, 124) == [11u32, 22u32, 33u32, 22u32, 33u32][i])
+            cell.set(recorded, i + 1)
+        } else if name == "vkQueueSubmit" {
+            let i = cell.get(submits)
+            assert(cell.get(recorded) == recordings[i])
+            assert(cell.get(waits) == i + 1 && args[3] == 55 + i % 2)
+            assert(u64_at(p.data, 72) == 90 + i % 2)
+            cell.set(submits, i + 1)
+        }
+        Ok(0)
+    }
+    let os = Virtual(take invoke, None)
+    let keys: List[u32] = [11, 22, 11, 22, 33, 22, 33, 22, 33, 22]
+    for i in 0u64 .. list.len(keys) {
+        if i == 7 {
+            invalidate_commands(mut c)
+        }
+        let mut enc = gfx_core_cmd.new_encoder(256)
+        let mut push: Bytes = list.filled(128, 0)
+        list.set_word_le(mut push, 124, keys[i])
+        gfx_core_cmd.bind_compute(mut enc, 1)
+        result.unwrap(gfx_core_cmd.push_const(mut enc, gfx_core_cmd.STAGE_COMPUTE, 0, push))
+        gfx_core_cmd.dispatch(mut enc, 64, 1, 1)
+        assert(frame_begin(os, mut c, true)? == i + 1)
+        frame_encode(os, mut c, gfx_core_cmd.finish(take enc))?
+        frame_latch_and_submit(os, mut c, 0, 0, [])?
+    }
+    assert(wait_submitted(os, mut c, list.len(keys), 1)? && c.synced)
+    Ok(())
+}
+
 fn command_law() -> Result[(), Failure] {
     let stream: Bytes = [
         8,
@@ -1113,6 +1184,7 @@ fn native_frame() -> Result[(), Failure] {
     poll_law()?
     catalog_law()?
     projection_law()?
+    short_compute_law()?
     command_law()?
     validation_law()
 }

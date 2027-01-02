@@ -25,10 +25,14 @@ fn invalidate_commands(mut c: Context) {
     }
 }
 
-fn prepare_draws(mut c: Context, stream: Bytes) -> Result[bool, Failure] {
+fn prepare_replay(mut c: Context, stream: Bytes) -> Result[bool, Failure] {
     list.clear(mut c.draws)
     list.clear(mut c.signature)
+    let small = list.len(stream) < 512
     if c.chain != 0 {
+        if small {
+            return Ok(false)
+        }
         list.put_word_le(mut c.signature, c.image)
         list.put_word_le(mut c.signature, c.images[c.image].layout)
     }
@@ -38,7 +42,7 @@ fn prepare_draws(mut c: Context, stream: Bytes) -> Result[bool, Failure] {
     while at < list.len(stream) {
         let op = short(stream, at)
         let next = at + short(stream, at + 2)
-        if op == 18 {
+        if op == 18 || (small && op == 8) {
             return Ok(false)
         }
         if op == 11 {
@@ -79,7 +83,7 @@ fn record(os: Service, mut c: Context, stream: Bytes) -> Result[(), Failure] {
     let index = c.serial % 2
     let f = c.frames[index]
     let n = list.len(stream)
-    if n < 512 || n > TRANSFER_BYTES || !prepare_draws(mut c, stream)? {
+    if n > TRANSFER_BYTES || !prepare_replay(mut c, stream)? {
         c.recordings[index].valid = false
         let marks = record_commands(os, mut c, stream, f.cmd, 0)?
         c.encoded_marks = marks
