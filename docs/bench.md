@@ -108,3 +108,58 @@ the single submit-through-completion interval. `serial_cull_ns` sums the
 per-submission device intervals. `batch_cull_ns` spans the combined graph.
 Poisoning, command preparation, timestamp retrieval, readback and verification
 are outside these timed intervals.
+
+## WebGPU maps with full and half precision
+
+The [map benchmark](../bench/web/precision.js) measures the device pass,
+a submission using resident buffers, and a complete upload, dispatch,
+readback and copy into host memory. Build it from the checkout root with
+a compiler supporting reflected maps.
+
+```sh
+mkdir -p target/precision
+for name in single rounded packed; do
+  hirsel build bench/web --gpu "$name.gpu.json" -o "target/precision/$name.json"
+done
+```
+
+Use a secure browser context with the checkout root available, a
+`timestamp-query` adapter and JavaScript `Float16Array`. Check the adapter
+information before comparing numbers. The shader does not require the
+device's optional half feature.
+
+```js
+const { measureMaps } = await import('./bench/web/precision.js');
+const adapter = await navigator.gpu.requestAdapter();
+const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
+try {
+  const products = {};
+  for (const name of ['single', 'rounded', 'packed']) {
+    products[name] = await (await fetch('./target/precision/' + name + '.json')).json();
+  }
+  const { summary, rows } = await measureMaps(device, products);
+  console.log(device.adapterInfo, summary, rows);
+} finally {
+  device.destroy();
+}
+```
+
+Each variant evaluates `x * 1.5 + 0.25 - x` on 1,048,576 scalar values.
+The dyadic inputs vary by round and all intermediates fit binary16 exactly.
+The host checks every word against the independent formula `x / 2 + 0.25`.
+`single` uses f32. `rounded` uses f32 storage and rounds each arithmetic
+result to f16. `packed` reads and writes two f16 values per word.
+`converted` runs the same packed shader and includes host conversion
+from and back to f32 in its time.
+
+One block of 12 warmup rounds precedes three measured blocks. Orders
+rotate within each block. The output buffers are poisoned before timing.
+`gpuMs` comes from timestamps around the compute pass. `wallMs` includes
+binding, submission, timestamp resolution, queue completion and, in
+`roundtrip`, input upload and reading the output into a host array. The
+resident case uploads input before timing and reads the result only after
+the measured submission. Buffer allocation, compilation, test data generation
+and comparison stay outside the timed intervals. `inputBytes` and
+`outputBytes` count application payloads during those intervals. Keep
+the chronological `rows` alongside the adapter, driver, product digests
+and browser version.

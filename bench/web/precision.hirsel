@@ -1,0 +1,28 @@
+pub fn single(i: u32, table: gpu.Read) -> u32 {
+    let x = float.from_bits32(gpu.load(table, i))
+    let mut y = x * 1.5f32
+    y += 0.25f32
+    float.to_bits32(y - x)
+}
+
+fn step(x: f16) -> f16 {
+    let mut y = x * 1.5f16
+    y += 0.25f16
+    y - x
+}
+
+pub fn rounded(i: u32, table: gpu.Read) -> u32 {
+    let x = float.narrow16(float.from_bits32(gpu.load(table, i)))
+    float.to_bits32(float.widen16(step(x)))
+}
+
+fn lane(bits: u16) -> u32 {
+    int.widen(float.to_bits16(step(float.from_bits16(bits))))
+}
+
+pub fn packed(i: u32, table: gpu.Read) -> u32 {
+    let pair = gpu.load(table, i)
+    let lo = lane(int.truncate(pair))
+    let hi = lane(int.truncate(pair >> 16u32))
+    lo | (hi << 16u32)
+}
