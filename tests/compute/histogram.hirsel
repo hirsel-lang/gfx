@@ -1,0 +1,22 @@
+fn offset(x: u32, width: u32, height: u32) -> u32 {
+    let row = gpu.wrapping_add(gpu.grid_y(), gpu.wrapping_mul(gpu.grid_z(), height))
+    gpu.wrapping_add(x, gpu.wrapping_mul(width, row))
+}
+
+pub fn histogram(
+    x: u32,
+    table: gpu.Read,
+    tickets: gpu.Write,
+    bins: gpu.Atomic,
+    width: u32,
+    height: u32,
+    depth: u32,
+) {
+    if x < width && gpu.grid_y() < height && gpu.grid_z() < depth {
+        let i = offset(x, width, height)
+        let bucket = gpu.load(table, i) & 15u32
+        let previous = gpu.atomic_add(bins, bucket, 1u32)
+        gpu.store(tickets, i, previous ^ (gpu.local_index() << 24u32))
+        let _ = gpu.atomic_add(bins, 16u32, 1u32)
+    }
+}

@@ -185,6 +185,11 @@ successful reloads. `linkedMapProbe(device, linked)` checks the map above
 at zero, one and around a workgroup boundary, including untouched tail words,
 an undersized output and a forbidden alias. The caller owns this device.
 
+The [3D histogram](../tests/compute/README.md) runs one Hirsel compute
+entry through WebGPU, Vulkan and Metal. `linkedHistogramProbe(device, linked)`
+checks the grid and local indices, atomic return values, unsigned counter
+wraparound, alias rejection and untouched memory on both WebGPU profiles.
+
 For `directProbe(device, profile, sources, width, pushWords)`, supply WGSL
 strings keyed by `vs_post`, `fs_post` and `cs_voxel_cull`, the cull
 workgroup width and the cull push length in words. The default 64 and 8

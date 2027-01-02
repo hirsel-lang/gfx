@@ -227,3 +227,69 @@ export async function linkedMapProbe(device, linked) {
     return counts;
   } finally { table.destroy(); output.destroy(); }
 }
+
+export async function linkedHistogramProbe(device, linked) {
+  const pipeline = await createDirectPipeline(device, { linked });
+  const tile = linked.compute.workgroup;
+  check(String(tile) === '8,4,2', 'unexpected histogram tile');
+  const shapes = [[0, 5, 3], [7, 0, 9], [7, 5, 0], [1, 1, 1], [7, 3, 1], [8, 4, 2],
+    [9, 5, 3], [19, 12, 11], [64, 17, 5], [131, 37, 11]];
+  const poison = 0xabababab;
+  const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+  const allocate = data => {
+    const buffer = device.createBuffer({ size: data.byteLength, usage });
+    device.queue.writeBuffer(buffer, 0, data);
+    return buffer;
+  };
+  const totals = [];
+  for (const [width, height, depth] of shapes) {
+    const n = width * height * depth;
+    const groups = [width, height, depth].map((v, i) => Math.max(1, Math.ceil(v / tile[i])));
+    const input = new Uint32Array(n + 64).fill(poison);
+    const initial = new Uint32Array(32).fill(poison);
+    const sizes = new Uint32Array(16);
+    for (let b = 0; b < 16; b++) initial[b] = b % 2 ? 0xfffffffe : b * 17;
+    initial[16] = 0;
+    for (let i = 0; i < n; i++) {
+      input[i] = width === 64 ? 13 : Math.imul(i + 11, 0x9e3779b9) ^ (i >>> 4);
+      sizes[input[i] & 15]++;
+    }
+    const table = allocate(input);
+    const tickets = allocate(new Uint32Array(input.length).fill(poison));
+    const bins = allocate(initial);
+    const args = { width, height, depth, bins, tickets, table };
+    const result = readback(device, tickets.size + bins.size);
+    try {
+      await rejects(pipeline.dispatch({ ...args, bins: tickets }, groups), 'TypeError');
+      await rejects(pipeline.dispatch({ ...args, tickets: table }, groups), 'TypeError');
+      await pipeline.submit({ args, workgroups: groups }, (encoder, dispatch) => {
+        const pass = encoder.beginComputePass();
+        dispatch(pass);
+        pass.end();
+        encoder.copyBufferToBuffer(tickets, 0, result, 0, tickets.size);
+        encoder.copyBufferToBuffer(bins, 0, result, tickets.size, bins.size);
+      });
+      await result.mapAsync(GPUMapMode.READ);
+      const output = new Uint32Array(result.getMappedRange());
+      const counters = output.subarray(input.length);
+      check(counters[16] === n, 'ignored atomic result lost its side effect');
+      check(output.subarray(n, input.length).every(x => x === poison), 'ticket tail written');
+      check(counters.subarray(17).every(x => x === poison), 'counter tail written');
+      const seen = Array.from(sizes, (size, bucket) => {
+        const end = (initial[bucket] + size) >>> 0;
+        check(counters[bucket] === end, `wrong count for bucket ${bucket}`);
+        return new Uint8Array(size);
+      });
+      let i = 0;
+      for (let z = 0; z < depth; z++) for (let y = 0; y < height; y++) for (let x = 0; x < width; x++, i++) {
+        const lane = x % 8 + 8 * (y % 4) + 32 * (z % 2);
+        const bucket = input[i] & 15;
+        const ticket = ((output[i] ^ (lane << 24)) - initial[bucket]) >>> 0;
+        check(seen[bucket][ticket] === 0, `duplicate or out-of-range ticket ${ticket} at ${i} in bucket ${bucket}`);
+        seen[bucket][ticket] = 1;
+      }
+      totals.push(counters[16]);
+    } finally { result.destroy(); table.destroy(); tickets.destroy(); bins.destroy(); }
+  }
+  return totals;
+}

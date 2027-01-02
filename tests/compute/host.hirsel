@@ -1,0 +1,234 @@
+const POISON: u32 = 0xabababab
+
+fn report(out: Stdout, text: String) {
+    if let Error(_) = stdout.write_line(out, text) {
+        fail("could not write histogram result")
+    }
+}
+
+fn base(bucket: u64) -> u32 {
+    if bucket % 2 == 0 {
+        int.narrow(17 * bucket)
+    } else {
+        0xfffffffe
+    }
+}
+
+fn word(raw: Bytes, i: u64) -> u32 {
+    list.word_le(raw, 4 * i)
+}
+
+fn verify(
+    shape: Inline[u32, 3],
+    input: List[u32],
+    counts: List[u32],
+    tickets: Bytes,
+    counters: Bytes,
+) {
+    let n: u64 = int.widen(shape[0] * shape[1] * shape[2])
+    let mut start = list.filled(16, 0u64)
+    let mut total = 0u64
+    for b in 0u64 .. 16 {
+        assert(word(counters, b) == int.wrapping_add(base(b), counts[b]))
+        start[b] = total
+        total += int.widen(counts[b])
+    }
+    assert(total == n && word(counters, 16) == int.narrow(n))
+    for j in 17u64 .. 32 {
+        assert(word(counters, j) == POISON)
+    }
+    for j in n .. n + 64 {
+        assert(word(tickets, j) == POISON)
+    }
+    let mut seen = list.filled(n, false)
+    let mut i = 0u64
+    for z in 0u32 .. shape[2] {
+        for y in 0u32 .. shape[1] {
+            for x in 0u32 .. shape[0] {
+                let lane = x % 8 + 8 * (y % 4) + 32 * (z % 2)
+                let bucket: u64 = int.widen(input[i] & 15)
+                let old = word(tickets, i) ^ (lane << 24u32)
+                let id = int.wrapping_sub(old, base(bucket))
+                assert(id < counts[bucket])
+                let slot = start[bucket] + int.widen(id)
+                assert(!seen[slot])
+                seen[slot] = true
+                i += 1
+            }
+        }
+    }
+    assert(i == n)
+}
+
+fn groups(n: u32, tile: u32) -> u32 {
+    if n == 0 {
+        1
+    } else {
+        1 + (n - 1) / tile
+    }
+}
+
+fn run_case(
+    mut ctx: gpu.Context,
+    pipeline: gpu.Pipeline,
+    clock: Clock,
+    shape: Inline[u32, 3],
+) -> Result[(), gpu.GfxError] {
+    let n: u64 = int.widen(shape[0] * shape[1] * shape[2])
+    let mut input = list.filled(n + 64, POISON)
+    let mut counts = list.filled(16, 0u32)
+    let mut initial = list.filled(32, POISON)
+    for b in 0u64 .. 16 {
+        initial[b] = base(b)
+    }
+    initial[16] = 0
+    for i in 0u64 .. n {
+        let v: u32 = int.narrow(i)
+        let value = if shape[0] == 64 {
+            13u32
+        } else {
+            int.wrapping_mul(v + 11, 0x9e3779b9u32) ^ (v >> 4u32)
+        }
+        input[i] = value
+        let bucket: u64 = int.widen(value & 15)
+        counts[bucket] += 1
+    }
+    let capacity = 4 * list.len(input)
+    let usage = gpu.USAGE_STORAGE | gpu.USAGE_READBACK
+    let table = gpu.create_buffer(mut ctx, capacity, gpu.USAGE_STORAGE | gpu.USAGE_HOST_RING)?
+    let tickets = gpu.create_buffer(mut ctx, capacity, usage)?
+    let bins = gpu.create_buffer(mut ctx, 128, usage)?
+    let mut ticket_data = list.filled(capacity, 0xabu8)
+    let mut counters = list.filled(128, 0u8)
+    gpu.upload_u32(mut ctx, table, 0, input)?
+    gpu.upload_u32(mut ctx, bins, 0, initial)?
+    gpu.upload_u8(mut ctx, tickets, 0, ticket_data)?
+    let args = kernel.Args_histogram(
+        table: kernel.ReadBuffer_histogram(slot: gpu.storage_words(ctx, table, 0, n)?),
+        tickets: kernel.WriteBuffer_histogram(slot: gpu.storage_words(ctx, tickets, 0, n)?),
+        bins: kernel.AtomicBuffer_histogram(slot: gpu.storage_words(ctx, bins, 0, 17)?),
+        width: shape[0],
+        height: shape[1],
+        depth: shape[2],
+    )
+    let mut push: Bytes = list.with_capacity(int.widen(kernel.push_bytes_histogram()))
+    assert(kernel.pack_histogram(mut push, args))
+    let tile = kernel.local_size_histogram()
+    let mut enc = gpu.gfx_core_cmd.new_encoder(256)
+    gpu.dispatch_checked(
+        mut enc,
+        pipeline,
+        groups(shape[0], tile[0]),
+        groups(shape[1], tile[1]),
+        groups(shape[2], tile[2]),
+        push,
+    )?
+    let submitted = gpu.compute_submit(mut ctx, gpu.gfx_core_cmd.finish(take enc))?
+    if let TimedOut = gpu.compute_wait(
+        mut ctx,
+        submitted,
+        5000000000,
+        scoped fn(ns: u64) {
+            std.clock.sleep_ns(clock, ns)
+        },
+    )? {
+        fail("histogram timed out")
+    }
+    gpu.download_u8(mut ctx, tickets, 0, mut ticket_data)?
+    gpu.download_u8(mut ctx, bins, 0, mut counters)?
+    verify(shape, input, counts, ticket_data, counters)
+    Ok(())
+}
+
+fn check_packers() {
+    for input in 0u32 .. 3 {
+        for output in 0u32 .. 3 {
+            for atomic in 0u32 .. 3 {
+                let args = kernel.Args_histogram(
+                    table: kernel.ReadBuffer_histogram(slot: input),
+                    tickets: kernel.WriteBuffer_histogram(slot: output),
+                    bins: kernel.AtomicBuffer_histogram(slot: atomic),
+                    width: 7,
+                    height: 5,
+                    depth: 3,
+                )
+                let mut dst: Bytes = list.with_capacity(32)
+                list.put_word_le(mut dst, POISON)
+                let ok = kernel.pack_histogram(mut dst, args)
+                assert(ok == (input != output && input != atomic && output != atomic))
+                if ok {
+                    assert(list.len(dst) == 28)
+                    assert(
+                        word(dst, 1) == input && word(dst, 2) == output && word(dst, 3) == atomic,
+                    )
+                    assert(word(dst, 4) == 7 && word(dst, 5) == 5 && word(dst, 6) == 3)
+                } else {
+                    assert(list.len(dst) == 4)
+                }
+                assert(word(dst, 0) == POISON)
+            }
+        }
+    }
+}
+
+fn execute(f: Foreign[gpu.Gfx], clock: Clock, out: Stdout) -> Result[(), gpu.GfxError] {
+    check_packers()
+    let flags = gpu.FLAG_HEADLESS | gpu.FLAG_GPU_REQUIRED | gpu.FLAG_VALIDATION
+    let mut ctx = gpu.create(f, 8, 8, flags, "", [])?
+    let caps = gpu.compute_capabilities(ctx)?
+    let metal = caps.backend_id == gpu.BACKEND_METAL
+    report(
+        out, "adapter=\(caps.adapter_name) backend=\(caps.backend_id) type=\(caps.device_type) driver=\(caps.driver_version)",
+    )
+    if metal {
+        gpu.load_shader_library(mut ctx, string.as_bytes(kernel.msl_histogram()))?
+    }
+    let pipeline = gpu.create_compute_pipeline(
+        mut ctx,
+        kernel.shader_histogram(metal),
+        [],
+        kernel.push_bytes_histogram(),
+        kernel.local_size_histogram(),
+    )?
+    let shapes: List[
+        Inline[u32, 3],
+    ] = [
+        [0, 5, 3],
+        [7, 0, 9],
+        [7, 5, 0],
+        [1, 1, 1],
+        [7, 3, 1],
+        [8, 4, 2],
+        [9, 5, 3],
+        [19, 12, 11],
+        [64, 17, 5],
+        [131, 37, 11],
+    ]
+    for shape in shapes {
+        run_case(mut ctx, pipeline, clock, shape)?
+        report(out, "\(shape[0]) x \(shape[1]) x \(shape[2]) counts, tickets and tails matched")
+    }
+    match gpu.validation_counts(ctx) {
+        Ok(v) => {
+            report(out, "validation errors=\(v.errors) warnings=\(v.warnings)")
+            assert(v.errors == 0)
+        },
+        Error(e) => {
+            assert(e.code == gpu.ERR_UNSUPPORTED)
+            report(out, "validation counters unavailable")
+        },
+    }
+    gpu.destroy_pipeline(mut ctx, take pipeline)?
+    gpu.destroy(take ctx)
+    Ok(())
+}
+
+pub fn main(f: Foreign[gpu.Gfx], clock: Clock, out: Stdout) -> Result[(), Exit] {
+    match execute(f, clock, out) {
+        Ok(()) => Ok(()),
+        Error(e) => {
+            report(out, "histogram failed \(e.code) \(e.message)")
+            Error(Exit(status: 1))
+        },
+    }
+}
