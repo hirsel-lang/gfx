@@ -1,0 +1,351 @@
+fn direct_metal_case(p: P, out: Stdout) -> Result[(String, List[u64]), WriteError] {
+    let (take source, ranges) = result.unwrap(shader.msl_direct_mapped(p))
+    let entry = result.unwrap(shader.validated_layout(p)).entry
+    assert(string.contains(source, "[[host_name(\"\(entry)\")]]"))
+    assert(!string.contains(source, "Heap_") && !string.contains(source, "heap."))
+    let mut ids: List[u64] = []
+    let mut last = 0u64
+    let mut previous = 0u64
+    for (instruction, start, end) in ranges {
+        assert(last < instruction && instruction <= shader.instruction_count(p))
+        assert(previous < start && start < end && end < string.byte_len(source))
+        if last != 0 {
+            assert(string.is_empty(string.trim(string.slice(source, previous, start))))
+        }
+        let text = string.slice(source, start, end)
+        assert(text == string.trim(text) && !string.contains(text, "\n"))
+        assert(string.slice(source, end, end + 1) == "\n")
+        if string.starts_with(text, "uint")
+            || string.starts_with(text, "int")
+            || string.starts_with(text, "float")
+            || string.starts_with(text, "bool") {
+            assert(string.contains(text, " v\(instruction) = "))
+        }
+        if string.starts_with(text, "dst.") {
+            assert(string.starts_with(text, "dst.a\(instruction) = "))
+        }
+        list.push(mut ids, instruction)
+        last = instruction
+        previous = end
+    }
+    let mut row = "metal \(entry) "
+    artifact(mut row, string.as_bytes(source))
+    stdout.write_line(out, row)?
+    Ok((take source, take ids))
+}
+
+@test
+fn metal_direct_stages_and_images(out: Stdout) -> Result[(), WriteError] {
+    let mut v = shader.program("vs_main", Vertex, 0)
+    let index = shader.input(VertexId, shader.U, mut v)
+    let x = shader.cast(Float, index, mut v)
+    shader.output(Position, shader.splat(x, 4, mut v), mut v)
+    shader.output(Smooth(0), shader.splat(x, 2, mut v), mut v)
+    let mut f = shader.program("fs_main", Fragment, 32)
+    let uv = shader.input(Smooth(0), shader.F2, mut f)
+    let tex = shader.push(0, mut f)
+    let sampler = shader.push(1, mut f)
+    let xy = shader.cast(Sint, uv, mut f)
+    let mip = shader.push(31, mut f)
+    let a = shader.fetch(tex, xy, mip, mut f)
+    let b = shader.sample_lod(tex, sampler, uv, shader.real(0.0, mut f), mut f)
+    let c = shader.sample(shader.push(0, mut f), sampler, uv, mut f)
+    shader.output(Color, add(add(a, b, mut f), c, mut f), mut f)
+    result.unwrap(shader.link(v, f))
+    let (vs, vertex_ids) = direct_metal_case(v, out)?
+    assert(vertex_ids == [1, 2, 3, 4, 5, 6])
+    assert(string.contains(vs, "vertex Out_vs_main shader_vs_main(uint a1 [[vertex_id]])"))
+    assert(string.contains(vs, "[[position]]") && string.contains(vs, "[[user(locn0)]]"))
+    let (fs, fragment_ids) = direct_metal_case(f, out)?
+    assert(fragment_ids == [1, 4, 5, 6, 7, 8, 10, 11, 12, 13])
+    assert(string.contains(fs, "fragment Out_fs_main shader_fs_main(In_fs_main src [[stage_in]]"))
+    assert(string.contains(fs, "[[color(0)]]") && string.contains(fs, "dst.a13 = v12;"))
+    assert(string.contains(fs, "texture2d<float> hRes0 [[texture(0)]]"))
+    assert(string.contains(fs, "sampler hRes1 [[sampler(1)]]"))
+    assert(string.contains(fs, "constant uint* pc [[buffer(0)]]") && string.contains(fs, "pc[31]"))
+    assert(!string.contains(fs, "pc[0]") && !string.contains(fs, "pc[1]"))
+    assert(string.contains(fs, "hRes0.read(uint2(v4), v5)"))
+    assert(string.contains(fs, "hRes0.sample(hRes1, v1, level(v7))"))
+    assert(string.contains(fs, "hRes0.sample(hRes1, v1)"))
+    let heap = result.unwrap(shader.emit_msl(f))
+    assert(string.contains(heap, "constant Heap_fs_main& heap [[buffer(1)]]"))
+    assert(string.contains(heap, "heap.textures[v2].sample(heap.samplers[v3], v1, level(v7))"))
+    assert(string.contains(heap, "heap.textures[v9].sample(heap.samplers[v3], v1)"))
+    let (fetch, _) = direct_metal_case(web_fetch(), out)?
+    assert(string.contains(fetch, "texture2d<float, access::read> hRes0 [[texture(0)]]"))
+    assert(!string.contains(fetch, "[[sampler(") && !string.contains(fetch, "[[buffer("))
+    let (ui, _) = direct_metal_case(ui_fragment(), out)?
+    assert(string.contains(ui, "[[user(locn2), flat]]") && !string.contains(ui, "[[buffer("))
+    let (clip, _) = direct_metal_case(clipped_color(), out)?
+    assert(string.contains(clip, "discard_fragment(); return {};"))
+    Ok(())
+}
+
+@test
+fn metal_direct_storage_views(out: Stdout) -> Result[(), WriteError] {
+    let mut p = shader.program("cs_map", Compute(x: 1, y: 1, z: 1), 32)
+    let src = shader.push(0, mut p)
+    let dst = shader.push(7, mut p)
+    let count = shader.push(29, mut p)
+    let index = shader.push(31, mut p)
+    let wide = shader.load4(src, index, mut p)
+    let one = shader.load(shader.push(0, mut p), index, mut p)
+    let old = shader.atomic_add(count, index, one, mut p)
+    shader.store4(dst, index, wide, mut p)
+    shader.store(dst, index, old, mut p)
+    let (source, ids) = direct_metal_case(shader.strict(p), out)?
+    assert(ids == [4, 5, 7, 8, 9, 10])
+    assert(string.contains(source, "#pragma STDC FP_CONTRACT OFF"))
+    assert(string.contains(source, "device const uint* hRes0 [[buffer(1)]]"))
+    assert(string.contains(source, "device uint* hRes7 [[buffer(8)]]"))
+    assert(string.contains(source, "device atomic_uint* hRes29 [[buffer(30)]]"))
+    assert(string.contains(source, "uint v4 = pc[31];"))
+    assert(string.contains(source, "uint4 v5 = reinterpret_cast<device const uint4*>(hRes0)[v4];"))
+    assert(string.contains(source, "uint v7 = hRes0[v4];"))
+    assert(string.contains(
+        source,
+        "uint v8 = atomic_fetch_add_explicit(&hRes29[v4], v7, memory_order_relaxed);",
+    ))
+    assert(string.contains(source, "reinterpret_cast<device uint4*>(hRes7)[v4] = v5;"))
+    assert(string.contains(source, "hRes7[v4] = v8;"))
+    let (culling, _) = direct_metal_case(cull(), out)?
+    assert(string.contains(culling, "atomic_fetch_add_explicit(&hRes3["))
+    assert(string.contains(culling, "atomic_store_explicit(&hRes3["))
+    let (tiles, _) = direct_metal_case(web_tiles(), out)?
+    assert(string.contains(tiles, "threadgroup uint4 v6[8];"))
+    assert(!string.contains(tiles, "pc[") && !string.contains(tiles, "[[buffer(0)]]"))
+    let mut mixed = shader.program("cs_atomic_views", Compute(x: 1, y: 1, z: 1), 1)
+    let slot = shader.push(0, mut mixed)
+    let i = shader.uint(1, mut mixed)
+    let x = shader.load4(slot, i, mut mixed)
+    shader.store4(slot, i, x, mut mixed)
+    let delta = shader.load(slot, i, mut mixed)
+    let _ = shader.atomic_add(slot, i, delta, mut mixed)
+    let (atomic, mixed_ids) = direct_metal_case(mixed, out)?
+    assert(mixed_ids == [2, 3, 4, 5, 6])
+    assert(!string.contains(atomic, "reinterpret_cast"))
+    assert(string.contains(
+        atomic,
+        "uint v5 = atomic_load_explicit(&hRes0[v2], memory_order_relaxed);",
+    ))
+    for k in 0u32 .. 4u32 {
+        let address = "&hRes0[4u * size_t(v2) + \(k)u]"
+        assert(string.contains(atomic, "atomic_load_explicit(\(address), memory_order_relaxed)"))
+        assert(string.contains(
+            atomic, "atomic_store_explicit(\(address), v3[\(k)], memory_order_relaxed)",
+        ))
+    }
+    Ok(())
+}
+
+@test
+fn metal_repeated_operands_keep_nan_tests_and_atomic_effects(
+    out: Stdout,
+) -> Result[(), WriteError] {
+    let mut p = shader.program("cs_compare", Compute(x: 1, y: 1, z: 1), 2)
+    let bins = shader.push(0, mut p)
+    let zero = shader.uint(0, mut p)
+    let one = shader.uint(1, mut p)
+    let old = shader.atomic_add(bins, zero, one, mut p)
+    let both = shader.splat(old, 2, mut p)
+    let x = shader.bits(Float, shader.push(1, mut p), mut p)
+    let ops: List[shader.Binary] = [Eq, Ne, Lt, Le, Gt, Ge]
+    for op in ops {
+        let a = shader.binary(op, old, old, mut p)
+        let b = shader.unary(All, shader.binary(op, both, both, mut p), mut p)
+        let c = shader.binary(op, x, x, mut p)
+        for test in [a, b, c] {
+            shader.begin_if(test, mut p)
+            let _ = shader.atomic_add(bins, one, one, mut p)
+            shader.end(mut p)
+        }
+    }
+    let (direct, _) = direct_metal_case(p, out)?
+    for source in [direct, result.unwrap(shader.emit_msl(p))] {
+        assert(string.contains(source, "(void)atomic_fetch_add_explicit("))
+        assert(!string.contains(source, "uint v4 = ") && !string.contains(source, "uint2 v5 = "))
+        for value in ["true", "false"] {
+            assert(string.contains(source, " = \(value);"))
+            assert(string.contains(source, " = bool2(\(value));"))
+        }
+        for token in ["==", "!=", "<", "<=", ">", ">="] {
+            assert(string.contains(source, "v7 \(token) v7;"))
+        }
+    }
+    Ok(())
+}
+
+@test
+fn metal_liveness_keeps_effects_and_order(out: Stdout) -> Result[(), WriteError] {
+    let mut p = shader.program("cs_histogram", Compute(x: 16, y: 1, z: 1), 6)
+    let index = shader.input(LocalIndex, shader.U, mut p)
+    let _ = shader.input(GridId, shader.U3, mut p)
+    let bins = shader.push(1, mut p)
+    let unused = shader.load(bins, shader.push(5, mut p), mut p)
+    let _ = shader.local(unused, mut p)
+    let zero = shader.uint(0, mut p)
+    let one = shader.uint(1, mut p)
+    let group = shader.shared_word(mut p)
+    let tile = shader.shared_array(shader.U, 16, mut p)
+    let leader = shader.binary(Eq, index, zero, mut p)
+    shader.begin_if(leader, mut p)
+    shader.shared_store(group, zero, mut p)
+    shader.end(mut p)
+    shader.shared_store_at(tile, index, one, mut p)
+    shader.group_barrier(mut p)
+    let _ = shader.shared_load(group, mut p)
+    let value = shader.shared_load_at(tile, index, mut p)
+    let _ = shader.shared_add(group, value, mut p)
+    shader.group_barrier(mut p)
+    let total = shader.shared_load(group, mut p)
+    let local = shader.local(total, mut p)
+    shader.begin_loop(mut p)
+    let before = shader.get(local, mut p)
+    shader.set(local, zero, mut p)
+    shader.break_if(shader.binary(Eq, before, zero, mut p), mut p)
+    let _ = shader.atomic_add(bins, index, before, mut p)
+    shader.continue_if(leader, mut p)
+    shader.end(mut p)
+    let (direct, ids) = direct_metal_case(p, out)?
+    assert(
+        ids
+            == [
+                1,
+                7,
+                8,
+                9,
+                11,
+                12,
+                13,
+                14,
+                15,
+                16,
+                17,
+                18,
+                19,
+                20,
+                21,
+                22,
+                23,
+                24,
+                25,
+                26,
+                27,
+                28,
+                29,
+                30,
+            ],
+    )
+    assert(!string.contains(direct, "pc[") && !string.contains(direct, "[[buffer(0)]]"))
+    assert(string.contains(
+        direct,
+        "(void)atomic_fetch_add_explicit(&hRes1[v1], v24, memory_order_relaxed);",
+    ))
+    let heap = result.unwrap(shader.emit_msl(p))
+    assert(string.contains(heap, "uint v3 = pc[1];") && !string.contains(heap, "hRes"))
+    assert(string.contains(
+        heap,
+        "(void)atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(&heap.buffers[v3][v1]), v24, memory_order_relaxed);",
+    ))
+    for source in [direct, heap] {
+        assert(string.contains(source, "uint3 a2 [[thread_position_in_grid]]"))
+        for id in [2u64, 4u64, 5u64, 6u64, 17u64, 19u64, 28u64] {
+            assert(!string.contains(source, " v\(id) = "))
+        }
+        assert(string.contains(source, "threadgroup uint v10[16];"))
+        assert(string.contains(
+            source,
+            "if (v11) {\n        atomic_store_explicit(&v9, v7, memory_order_relaxed);",
+        ))
+        assert(string.contains(source, "v10[v1] = v8;\n    threadgroup_barrier("))
+        assert(string.contains(source, "(void)atomic_load_explicit(&v9, memory_order_relaxed);"))
+        assert(string.contains(
+            source,
+            "(void)atomic_fetch_add_explicit(&v9, v18, memory_order_relaxed);\n    threadgroup_barrier(",
+        ))
+        assert(string.contains(
+            source,
+            "while (true) {\n        uint v24 = v22;\n        v22 = v7;",
+        ))
+        assert(string.contains(source, "if (v26) break;\n        (void)atomic_fetch_add_explicit("))
+        assert(string.contains(source, "if (v11) continue;"))
+    }
+    Ok(())
+}
+
+fn metal_refusal(p: P, instruction: u64, reason: shader.Reason) {
+    let Error(d) = shader.msl_direct_mapped(p) else {
+        fail("invalid direct Metal binding accepted")
+    }
+    assert(d.instruction == instruction && d.reason == reason)
+}
+
+@test
+fn metal_direct_limits_and_refusals() {
+    let stage: shader.Stage = Compute(x: 1, y: 1, z: 1)
+    for word in 0u32 .. 32u32 {
+        let mut p = shader.program("buffer_slot", stage, 32)
+        let buffer = shader.push(word, mut p)
+        let index = shader.uint(0, mut p)
+        let data = shader.load(buffer, index, mut p)
+        shader.store(buffer, index, data, mut p)
+        assert(result.is_ok(shader.emit_msl(p)))
+        if word < 30 {
+            let (source, _) = result.unwrap(shader.msl_direct_mapped(p))
+            assert(string.contains(source, "device uint* hRes\(word) [[buffer(\(word + 1))]]"))
+            assert(!string.contains(source, "[[buffer(0)]]"))
+        } else {
+            metal_refusal(p, 3, BadLayout)
+        }
+        let mut f = shader.program("image_slot", Fragment, 32)
+        let uv = shader.input(Smooth(0), shader.F2, mut f)
+        let tex = shader.push(31 - word, mut f)
+        let sampler = shader.push(word, mut f)
+        shader.output(Color, shader.sample(tex, sampler, uv, mut f), mut f)
+        assert(result.is_ok(shader.emit_msl(f)))
+        if word < 16 {
+            let (source, _) = result.unwrap(shader.msl_direct_mapped(f))
+            assert(string.contains(source, "[[texture(\(31 - word))]]"))
+            assert(string.contains(source, "[[sampler(\(word))]]"))
+        } else {
+            metal_refusal(f, 4, BadLayout)
+        }
+    }
+    let mut mixed = shader.program("mixed", stage, 1)
+    let handle = shader.push(0, mut mixed)
+    let other = shader.push(0, mut mixed)
+    let _ = shader.load(handle, other, mut mixed)
+    assert(result.is_ok(shader.emit_msl(mixed)))
+    metal_refusal(mixed, 3, BadLayout)
+    let mut indirect = shader.program("indirect", stage, 1)
+    let source = shader.push(0, mut indirect)
+    let zero = shader.uint(0, mut indirect)
+    let computed = shader.load(source, zero, mut indirect)
+    shader.store4(computed, zero, shader.splat(zero, 4, mut indirect), mut indirect)
+    assert(string.contains(result.unwrap(shader.emit_msl(indirect)), "heap.buffers[v3]"))
+    metal_refusal(indirect, 5, BadLayout)
+    for bad in 0u32 .. 3u32 {
+        let mut f = shader.program("ambiguous", Fragment, 1)
+        let uv = shader.input(Smooth(0), shader.F2, mut f)
+        let tex = if bad == 0 {
+            shader.uint(0, mut f)
+        } else {
+            shader.push(0, mut f)
+        }
+        let sampler = if bad == 1 {
+            shader.uint(1, mut f)
+        } else {
+            shader.push(0, mut f)
+        }
+        shader.output(Color, shader.sample(tex, sampler, uv, mut f), mut f)
+        metal_refusal(f, 4, BadLayout)
+    }
+    let mut invalid = shader.program("invalid", stage, 1)
+    let slot = shader.push(0, mut invalid)
+    let _ = shader.load(slot, shader.real(0.0, mut invalid), mut invalid)
+    metal_refusal(invalid, 3, BadType)
+    let Error(d) = shader.emit_msl(invalid) else {
+        fail("unused invalid load passed heap validation")
+    }
+    assert(d.instruction == 3 && d.reason == BadType)
+}

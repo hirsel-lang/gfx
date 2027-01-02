@@ -40,6 +40,23 @@ For code export, `shader.compile(p)?` exposes the entry, stage, SPIR-V words and
 
 Data at push word `i` keeps byte offset `4 * i`. The stage skips resource words, so they can be left unset. A stage with only resources has no push constant variable. A computed handle, a literal handle or a resource word also used as data produces `BadLayout` at the offending instruction. For the Gfx descriptor heap, use `shader.emit_spirv(p)?` or `shader.artifact(p)?`.
 
+## Direct Metal bindings
+
+Use `shader.msl_direct_mapped(p)?` for a Metal 3 app that binds each resource on its render or compute encoder. The result contains MSL source and a list of `(instruction, start, end)` tuples. Look up the compiled function by its original entry name. The shader needs no argument buffer.
+
+| Push word `i` selects | Metal binding | Valid word |
+| --- | --- | --- |
+| Data | Buffer 0, byte offset `4 * i` | 0–31 |
+| Storage buffer | Buffer `i + 1` | 0–29 |
+| Texture | Texture `i` | 0–31 |
+| Sampler | Sampler `i` | 0–15 |
+
+Use `shader.validated_layout(p)?.uses` to identify resources. Keep data at its original offsets and leave resource words unset. The shader omits buffer 0 when it reads no data words. The 32-word push block bounds texture indices even though Metal accepts indices through 127.
+
+Each resource word gets one binding across all accesses, including scalar and four-word views of one buffer. On a buffer used by `atomic_add`, each lane of a four-word access uses a separate relaxed atomic operation. Indirect handles, mixed resource and data use, incompatible resource classes and out-of-range binding indices produce `BadLayout` at the offending instruction.
+
+Ranges identify one-based instructions in order. Each range covers the code emitted for one instruction from `start` through the byte before `end`. Offsets count UTF-8 bytes from zero. The signature, hoisted array declarations, omitted temporaries, indentation, newlines and generated function return have no range.
+
 ## WebGPU
 
 `shader.wgsl(p, false)?` binds each resource in group 0 at its push word index and reads the push block from group 1 binding 0. Use `shader.wgsl(p, true)?` only with immediate address space support. It reads the same words from immediates. Indirect resource selectors fail validation for this backend. Sampled textures require a filterable view. A fetch-only texture also accepts unfilterable floats.
@@ -67,7 +84,7 @@ The `hirsel` field contains a complete module with the stage accessors and a `me
 ## Layout and values
 
 * The third program argument is the push size in 32-bit words, up to 32. Push and storage offsets count words. Use `bits(Float, ...)` to read a packed float. `cast` converts numerically.
-* Both backends accept 128 push bytes. Metal buffer 0 holds the push data. Metal buffer 1 points to a 65,792-byte Metal 3 argument buffer. Its 64-bit slots hold 4,096 GPU addresses starting at byte 0, 4,096 texture IDs starting at byte 32,768 and 32 sampler IDs starting at byte 65,536.
+* Both native backends accept 128 push bytes. With the Gfx Metal heap, buffer 0 holds the push data. Buffer 1 points to a 65,792-byte Metal 3 argument buffer. Its 64-bit slots hold 4,096 GPU addresses starting at byte 0, 4,096 texture IDs starting at byte 32,768 and 32 sampler IDs starting at byte 65,536.
 * The Gfx Vulkan heap binds 4,096 storage buffers at set 0 binding 0, 4,096 sampled float textures at binding 1 and 32 samplers at binding 2. On both heap backends sampler index 0 is linear and 1 is nearest. Indices may vary per invocation.
 * Use `shader.link(vertex, fragment)` to check the interface. Vertex shaders emit `Position`. Fragments emit `Color` unless every path discards. `Smooth(n)` and `Flat(n)` share locations 0 through 15. Use flat interpolation for integers. Declare each port once at top level. `VertexId` and `InstanceId` include the draw base.
 * `shader.discard(mut p)` ends a fragment block without writing color or depth. Close the block with `otherwise` or `end`, or finish the stage. A varying discard can leave a partial quad even after a branch merge or on the next loop iteration. Evaluate derivatives and implicit samples before that decision, or use explicit LOD. SPIR-V 1.6 uses `OpTerminateInvocation`.

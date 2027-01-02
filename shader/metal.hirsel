@@ -1,4 +1,117 @@
-//! Metal 3 argument buffers. Each result gets a local name matching the source instruction.
+//! Metal 3 argument buffers and direct bindings share one instruction stream.
+
+type MetalBindings = MetalHeap(bool, bool) | MetalDirect(List[Option[Access]])
+
+type MetalUse: key = MetalDead | MetalStatement | MetalValue
+
+fn metal_first_data(code: Code) -> u32 noalloc {
+    if let Load | Load4 | Store | Store4 | AtomicAdd | Fetch = code {
+        1
+    } else if code == Sample || code == SampleLod {
+        2
+    } else {
+        0
+    }
+}
+
+/// Bind data at buffer 0, buffers at word + 1 and textures and samplers at word.
+/// Each emitted statement maps to (instruction, start byte, exclusive end byte).
+pub fn msl_direct_mapped(p: Program) -> Result[(String, List[(u64, u64, u64)]), Diagnostic] {
+    let meta = validated_layout(p)?
+    let take slots = direct_slots(p.push_words, meta.uses)?
+    for i in 0u64 .. list.len(p.nodes) {
+        let n = p.nodes[i]
+        let data = metal_first_data(n.code)
+        for k in 0u32 .. 4u32 {
+            let Some(word) = binding_word(p, n.args[k]) else {
+                continue
+            }
+            if let Some(access) = slots[word] {
+                let limit: u32 = match heap_class(access) {
+                    BufferHeap => 30,
+                    TextureHeap => 128,
+                    SamplerHeap => 16,
+                }
+                if k >= data || word >= limit {
+                    return Error(Diagnostic(instruction: i + 1, reason: BadLayout))
+                }
+            }
+        }
+    }
+    let mut ranges: List[(u64, u64, u64)] = list.with_capacity(list.len(p.nodes))
+    let take source = metal_emit(p, MetalDirect(take slots), mut ranges)
+    Ok((take source, take ranges))
+}
+
+// Comparing the same integer twice is a common way to seed a boolean local.
+// Retain the comparison for floats, where an unordered input can change the result.
+fn metal_constant_test(n: Node) -> Option[bool] noalloc {
+    if n.args[0].id == n.args[1].id && n.args[0].ty.kind != Float {
+        if let Two(Eq) | Two(Le) | Two(Ge) = n.code {
+            return Some(true)
+        }
+        if let Two(Ne) | Two(Lt) | Two(Gt) = n.code {
+            return Some(false)
+        }
+    }
+    None
+}
+
+fn metal_uses(p: Program, direct: bool) -> List[MetalUse] {
+    let mut id = list.len(p.nodes)
+    let mut uses: List[MetalUse] = list.filled(id + 1, MetalDead)
+    while id > 0 {
+        let n = p.nodes[id - 1]
+        if uses[id] == MetalDead {
+            if let Output(_)
+                | Store
+                | Store4
+                | Discard
+                | BeginIf
+                | Otherwise
+                | BeginLoop
+                | BreakIf
+                | ContinueIf
+                | End
+                | LocalSet
+                | SharedStore
+                | SharedStoreAt
+                | SharedLoad
+                | SharedAdd
+                | AtomicAdd
+                | Barrier = n.code {
+                uses[id] = MetalStatement
+            }
+        }
+        if uses[id] != MetalDead && metal_constant_test(n) == None {
+            let first: u32 = if direct {
+                metal_first_data(n.code)
+            } else {
+                0
+            }
+            for k in first .. 4u32 {
+                let arg = n.args[k].id
+                if arg != 0 {
+                    uses[arg] = MetalValue
+                }
+            }
+        }
+        id -= 1
+    }
+    take uses
+}
+
+fn metal_parameter(word: u64, access: Access) -> String {
+    match access {
+        BufferRead => "device const uint* hRes\(word) [[buffer(\(word + 1))]]",
+        BufferWrite => "device uint* hRes\(word) [[buffer(\(word + 1))]]",
+        BufferAtomic => "device atomic_uint* hRes\(word) [[buffer(\(word + 1))]]",
+        TextureSample => "texture2d<float> hRes\(word) [[texture(\(word))]]",
+        TextureFetch => "texture2d<float, access::read> hRes\(word) [[texture(\(word))]]",
+        SamplerRead => "sampler hRes\(word) [[sampler(\(word))]]",
+    }
+}
+
 fn metal_type(ty: Ty) -> String {
     let base: String = match ty.kind {
         Float => "float",
@@ -30,10 +143,19 @@ fn metal_attribute(port: Port, writing: bool) -> String {
     }
 }
 
-fn metal_signature(p: Program, r: Resources, mut out: String) -> bool {
+fn metal_signature(
+    p: Program,
+    bindings: MetalBindings,
+    uses: List[MetalUse],
+    mut out: String,
+) -> bool {
     let mut inputs = string.new()
     let mut outputs = string.new()
     let mut params: List[String] = list.new()
+    let mut push = false
+    if let MetalHeap(pushed, _) = view bindings {
+        push = pushed
+    }
     for i in 0u64 .. list.len(p.nodes) {
         let n = p.nodes[i]
         let id = i + 1
@@ -50,9 +172,11 @@ fn metal_signature(p: Program, r: Resources, mut out: String) -> bool {
                 let attr = metal_attribute(port, true)
                 string.push(mut outputs, "    \(metal_type(n.ty)) a\(id) [[\(attr)]];\n")
             },
+            Push(_) => if uses[id] == MetalValue {
+                push = true
+            },
             shader.Literal(..)
                 | shader.Invalid
-                | shader.Push(..)
                 | shader.One(..)
                 | shader.Two(..)
                 | shader.Three(..)
@@ -98,14 +222,20 @@ fn metal_signature(p: Program, r: Resources, mut out: String) -> bool {
     if returns_value {
         string.push(mut out, "struct Out_\(name) {\n\(outputs)};\n")
     }
-    if r.push {
+    if push {
         list.push(mut params, "constant uint* pc [[buffer(0)]]")
     }
-    if r.buffers || r.buffers4 || r.textures {
+    if let MetalHeap(_, true) = view bindings {
         string.push(
             mut out, "struct Heap_\(name) {\n    array<device uint*, \(HEAP_SLOTS)> buffers;\n    array<texture2d<float>, \(HEAP_SLOTS)> textures;\n    array<sampler, \(SAMPLER_SLOTS)> samplers;\n};\n",
         )
         list.push(mut params, "constant Heap_\(name)& heap [[buffer(1)]]")
+    } else if let MetalDirect(slots) = view bindings {
+        for i in 0u64 .. list.len(slots) {
+            if let Some(access) = slots[i] {
+                list.push(mut params, metal_parameter(i, access))
+            }
+        }
     }
     let prefix: String = match p.stage {
         Vertex => "vertex Out_\(name)",
@@ -133,7 +263,95 @@ fn metal_signature(p: Program, r: Resources, mut out: String) -> bool {
     returns_value
 }
 
-fn expression(n: Node, id: u64, stage: Stage) -> String {
+fn metal_buffer(p: Program, bindings: MetalBindings, n: Node) -> String {
+    let b = n.args[1].id
+    let c = n.args[2].id
+    let mut access: Option[Access] = None
+    let buffer = if let MetalDirect(slots) = view bindings {
+        let word = option.unwrap(binding_word(p, n.args[0]))
+        access = slots[word]
+        "hRes\(word)"
+    } else {
+        "heap.buffers[v\(n.args[0].id)]"
+    }
+    if n.code == AtomicAdd {
+        let ptr = if access == Some(BufferAtomic) {
+            "&\(buffer)[v\(b)]"
+        } else {
+            "reinterpret_cast<device atomic_uint*>(&\(buffer)[v\(b)])"
+        }
+        return "atomic_fetch_add_explicit(\(ptr), v\(c), memory_order_relaxed)"
+    }
+    if access == Some(BufferAtomic) {
+        if n.code == Load {
+            return "atomic_load_explicit(&\(buffer)[v\(b)], memory_order_relaxed)"
+        }
+        if n.code == Store {
+            return "atomic_store_explicit(&\(buffer)[v\(b)], v\(c), memory_order_relaxed)"
+        }
+        let mut lanes = string.new()
+        for k in 0u32 .. 4u32 {
+            let ptr = "&\(buffer)[4u * size_t(v\(b)) + \(k)u]"
+            if n.code == Load4 {
+                if k > 0 {
+                    string.push(mut lanes, ", ")
+                }
+                string.push(mut lanes, "atomic_load_explicit(\(ptr), memory_order_relaxed)")
+            } else {
+                if k > 0 {
+                    string.push(mut lanes, "; ")
+                }
+                string.push(
+                    mut lanes, "atomic_store_explicit(\(ptr), v\(c)[\(k)], memory_order_relaxed)",
+                )
+            }
+        }
+        if n.code == Load4 {
+            return "uint4(\(lanes))"
+        }
+        return take lanes
+    }
+    let target = if n.code == Load4 || n.code == Store4 {
+        let qualifier = if access == Some(BufferRead) {
+            "const "
+        } else {
+            ""
+        }
+        "reinterpret_cast<device \(qualifier)uint4*>(\(buffer))[v\(b)]"
+    } else {
+        "\(buffer)[v\(b)]"
+    }
+    if n.code == Store || n.code == Store4 {
+        "\(target) = v\(c)"
+    } else {
+        take target
+    }
+}
+
+fn metal_texture(p: Program, bindings: MetalBindings, n: Node) -> String {
+    let texture = if let MetalDirect(_) = view bindings {
+        "hRes\(option.unwrap(binding_word(p, n.args[0])))"
+    } else {
+        "heap.textures[v\(n.args[0].id)]"
+    }
+    let b = n.args[1].id
+    let c = n.args[2].id
+    if n.code == Fetch {
+        return "\(texture).read(uint2(v\(b)), v\(c))"
+    }
+    let sampler = if let MetalDirect(_) = view bindings {
+        "hRes\(option.unwrap(binding_word(p, n.args[1])))"
+    } else {
+        "heap.samplers[v\(b)]"
+    }
+    if n.code == SampleLod {
+        "\(texture).sample(\(sampler), v\(c), level(v\(n.args[3].id)))"
+    } else {
+        "\(texture).sample(\(sampler), v\(c))"
+    }
+}
+
+fn expression(n: Node, id: u64, p: Program, bindings: MetalBindings) -> String {
     let a = n.args[0].id
     let b = n.args[1].id
     let c = n.args[2].id
@@ -145,7 +363,7 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
         } else {
             "as_type<float>(\(word)u)"
         },
-        Input(port) => if stage == Fragment && port != Position {
+        Input(port) => if p.stage == Fragment && port != Position {
             "src.a\(id)"
         } else {
             "a\(id)"
@@ -173,6 +391,18 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
             "\(f.token)(v\(a))"
         },
         Two(op) => {
+            if let Some(value) = metal_constant_test(n) {
+                let bit = if value {
+                    "true"
+                } else {
+                    "false"
+                }
+                return if n.ty == B {
+                    bit
+                } else {
+                    "\(metal_type(n.ty))(\(bit))"
+                }
+            }
             let f = binary_op(op, kind)
             if f.operator {
                 "v\(a) \(f.token) v\(b)"
@@ -189,16 +419,12 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
             let f = ternary_op(op, kind)
             "\(f.token)(v\(a), v\(b), v\(c))"
         },
-        Load => "heap.buffers[v\(a)][v\(b)]",
-        Load4 => "reinterpret_cast<device uint4*>(heap.buffers[v\(a)])[v\(b)]",
+        Load | Load4 | AtomicAdd => metal_buffer(p, bindings, n),
         LocalVar | LocalGet => "v\(a)",
         SharedLoad => "atomic_load_explicit(&v\(a), memory_order_relaxed)",
         SharedLoadAt => "v\(a)[v\(b)]",
         SharedAdd => "atomic_fetch_add_explicit(&v\(a), v\(b), memory_order_relaxed)",
-        AtomicAdd => "atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(&heap.buffers[v\(a)][v\(b)]), v\(c), memory_order_relaxed)",
-        Sample => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c))",
-        SampleLod => "heap.textures[v\(a)].sample(heap.samplers[v\(b)], v\(c), level(v\(d)))",
-        Fetch => "heap.textures[v\(a)].read(uint2(v\(b)), v\(c))",
+        Sample | SampleLod | Fetch => metal_texture(p, bindings, n),
         shader.Literal(..)
             | shader.Invalid
             | shader.Input(..)
@@ -267,11 +493,22 @@ fn expression(n: Node, id: u64, stage: Stage) -> String {
 }
 
 fn metal_source(p: Program, r: Resources) -> String {
-    let mut out = string.new()
-    let returns_value = metal_signature(p, r, mut out)
+    let mut unused: List[(u64, u64, u64)] = []
+    metal_emit(p, MetalHeap(r.push, r.buffers || r.buffers4 || r.textures), mut unused)
+}
+
+fn metal_emit(p: Program, bindings: MetalBindings, mut ranges: List[(u64, u64, u64)]) -> String {
+    let direct = if let MetalDirect(_) = view bindings {
+        true
+    } else {
+        false
+    }
+    let uses = metal_uses(p, direct)
+    let mut out = string.with_capacity(24 * list.len(p.nodes))
+    let returns_value = metal_signature(p, bindings, uses, mut out)
     for i in 0u64 .. list.len(p.nodes) {
         let n = p.nodes[i]
-        if let SharedArray(count) = n.code {
+        if let SharedArray(count) = n.code && uses[i + 1] == MetalValue {
             string.push(mut out, "    threadgroup \(metal_type(n.ty)) v\(i + 1)[\(count)];\n")
         }
     }
@@ -279,6 +516,9 @@ fn metal_source(p: Program, r: Resources) -> String {
     for i in 0u64 .. list.len(p.nodes) {
         let n = p.nodes[i]
         let id = i + 1
+        if uses[id] == MetalDead {
+            continue
+        }
         let a = n.args[0].id
         let b = n.args[1].id
         let c = n.args[2].id
@@ -289,12 +529,10 @@ fn metal_source(p: Program, r: Resources) -> String {
             depth -= 1
         }
         string.push_fill(mut out, ' ', 4 * depth)
+        let start = string.byte_len(out)
         match n.code {
             Output(_) => string.push(mut out, "dst.a\(id) = v\(a);\n"),
-            Store => string.push(mut out, "heap.buffers[v\(a)][v\(b)] = v\(c);\n"),
-            Store4 => string.push(
-                mut out, "reinterpret_cast<device uint4*>(heap.buffers[v\(a)])[v\(b)] = v\(c);\n",
-            ),
+            Store | Store4 => string.push(mut out, "\(metal_buffer(p, bindings, n));\n"),
             LocalSet => string.push(mut out, "v\(a) = v\(b);\n"),
             SharedVar => string.push(mut out, "threadgroup atomic_uint v\(id);\n"),
             SharedArray(_) => (),
@@ -345,9 +583,16 @@ fn metal_source(p: Program, r: Resources) -> String {
                 | shader.SharedLoadAt
                 | shader.SharedAdd
                 | shader.AtomicAdd => {
-                let expr = expression(n, id, p.stage)
-                string.push(mut out, "\(metal_type(n.ty)) v\(id) = \(expr);\n")
+                let expr = expression(n, id, p, bindings)
+                if uses[id] == MetalValue {
+                    string.push(mut out, "\(metal_type(n.ty)) v\(id) = \(expr);\n")
+                } else {
+                    string.push(mut out, "(void)\(expr);\n")
+                }
             },
+        }
+        if direct {
+            list.push(mut ranges, (id, start, string.byte_len(out) - 1))
         }
     }
     if returns_value && p.nodes[list.len(p.nodes) - 1].code != Discard {
