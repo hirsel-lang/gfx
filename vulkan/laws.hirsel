@@ -163,12 +163,7 @@ fn pointer_law() {
 
 fn queued_input(take events: List[Event]) -> Wayland {
     let cursor = cell.new(0u64)
-    let next = fn(
-        queue: u64,
-        mut meta: List[u64],
-        mut args: List[u64],
-        mut text: Bytes,
-    ) -> i32 {
+    let next = fn(queue: u64, mut meta: List[u64], mut args: List[u64], mut text: Bytes) -> i32 {
         assert(queue == 72)
         let i = cell.get(cursor)
         if i == list.len(events) {
@@ -291,12 +286,7 @@ fn text_event(proxy: u64, opcode: u32, take args: List[u64], take text: String) 
     Event(proxy: proxy, opcode: opcode, args: take args, text: take text, now_ns: 1)
 }
 
-fn observe_window(
-    name: String,
-    args: List[u64],
-    mask: u64,
-    mut p: Packet,
-) -> Result[u64, Failure] {
+fn observe_window(name: String, args: List[u64], mask: u64, mut p: Packet) -> Result[u64, Failure] {
     match name {
         "wl_display_connect" => Ok(10),
         "ProtocolUpload" => {
@@ -697,12 +687,7 @@ fn clipboard_law() -> Result[(), Failure] {
     Ok(())
 }
 
-fn inspect_call(
-    name: String,
-    args: List[u64],
-    mask: u64,
-    mut p: Packet,
-) -> Result[u64, Failure] {
+fn inspect_call(name: String, args: List[u64], mask: u64, mut p: Packet) -> Result[u64, Failure] {
     if name == "vkCmdBeginRendering" {
         assert(mask == 2 && args[0] == 99 && u32_at(p.data, 0) == 1000044000)
         assert(u32_at(p.data, 28) == 640 && u32_at(p.data, 32) == 480)
@@ -1192,12 +1177,7 @@ pub fn observe_probe(
     Ok(0)
 }
 
-fn refuse_call(
-    name: String,
-    args: List[u64],
-    mask: u64,
-    mut p: Packet,
-) -> Result[u64, Failure] {
+fn refuse_call(name: String, args: List[u64], mask: u64, mut p: Packet) -> Result[u64, Failure] {
     fail("invalid call reached dispatch")
 }
 

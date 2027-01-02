@@ -18,10 +18,7 @@ pub opaque resource type Session {
 }
 
 pub type Service =
-    Virtual(
-        own fn(String, List[u64], u64, mut Packet) -> Result[u64, Failure],
-        Option[Wayland],
-    )
+    Virtual(own fn(String, List[u64], u64, mut Packet) -> Result[u64, Failure], Option[Wayland])
     | Live(Session)
 
 pub fn open_service(grant: Foreign[gfx.Gfx]) -> Result[Service, Failure] {

@@ -372,7 +372,9 @@ fn declarations(mut m: Module, r: Resources, words: u32) noalloc {
     inst1(mut m.globals, 19, VOID_ID)
     inst2(mut m.globals, 33, FN_TYPE, VOID_ID)
     inst2(mut m.globals, 22, tid(F), 32)
-    if r.half { inst2(mut m.globals, 22, F16_ID, 16) }
+    if r.half {
+        inst2(mut m.globals, 22, F16_ID, 16)
+    }
     inst3(mut m.globals, 21, tid(U), 32, 0)
     inst3(mut m.globals, 21, tid(I), 32, 1)
     inst1(mut m.globals, 20, tid(B))

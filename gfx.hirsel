@@ -1016,10 +1016,7 @@ pub fn displays(mut ctx: Context) -> Result[List[DisplayInfo], GfxError] {
     }
 }
 
-pub fn display_modes(
-    mut ctx: Context,
-    display_id: u32,
-) -> Result[List[DisplayMode], GfxError] {
+pub fn display_modes(mut ctx: Context, display_id: u32) -> Result[List[DisplayMode], GfxError] {
     match ctx.backend {
         Vk(mut v) => match v.desktop {
             Offscreen => Error(unsupported()),
@@ -1291,10 +1288,7 @@ pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, 
     poll_events(mut ctx, mut events_out, false)
 }
 
-pub fn poll_input_timed(
-    mut ctx: Context,
-    mut events_out: Bytes,
-) -> Result[InputPoll, GfxError] {
+pub fn poll_input_timed(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] {
     poll_events(mut ctx, mut events_out, true)
 }
 
@@ -1613,11 +1607,7 @@ pub fn create_texture(mut ctx: Context, desc: TextureDesc) -> Result[Texture, Gf
     }
 }
 
-fn release_texture(
-    mut ctx: Context,
-    id: u32,
-    mac: Option[metal.Texture],
-) -> Result[(), GfxError] {
+fn release_texture(mut ctx: Context, id: u32, mac: Option[metal.Texture]) -> Result[(), GfxError] {
     match ctx.backend {
         Mac(mut m) => metal.destroy_texture(mut m, option.unwrap(mac)) ?=> apple_error,
         Vk(mut v) => vulkan.destroy_texture(v.os, mut v.gpu, id) ?=> map_failure,
@@ -1632,12 +1622,7 @@ pub fn destroy_texture(mut ctx: Context, take texture: Texture) -> Result[(), Gf
     release_texture(mut ctx, texture.id, texture.mac)
 }
 
-pub fn upload_u8(
-    mut ctx: Context,
-    buf: Buffer,
-    dst_off: u64,
-    src: Bytes,
-) -> Result[(), GfxError] {
+pub fn upload_u8(mut ctx: Context, buf: Buffer, dst_off: u64, src: Bytes) -> Result[(), GfxError] {
     if buf.owner_id != ctx.owner_id
         || dst_off > buf.size_bytes
         || list.len(src) > (buf.size_bytes - dst_off) / 1 {
@@ -1746,12 +1731,14 @@ pub fn download_f32(
         return Error(invalid())
     }
     match ctx.backend {
-        Mac(mut m) => metal.download_f32(
-            mut m, option.unwrap(src.mac), src_off, mut dst, dst_start, words,
-        ) ?=> apple_error,
-        Vk(mut v) => vulkan.download_f32(
-            v.os, mut v.gpu, src.id, src_off, mut dst, dst_start, words,
-        ) ?=> map_failure,
+        Mac(
+            mut m,
+        ) => metal.download_f32(mut m, option.unwrap(src.mac), src_off, mut dst, dst_start, words)
+            ?=> apple_error,
+        Vk(
+            mut v,
+        ) => vulkan.download_f32(v.os, mut v.gpu, src.id, src_off, mut dst, dst_start, words)
+            ?=> map_failure,
     }
     Ok(())
 }
@@ -2248,10 +2235,7 @@ pub fn frame_latch_and_submit(
 /// Submit a compute-only command stream from a headless context. It does not acquire a
 /// drawable or perform a late uniform write, so buffers and pipelines remain valid for
 /// subsequent submissions.
-pub fn compute_submit(
-    mut ctx: Context,
-    cmd_bytes: Bytes,
-) -> Result[ComputeSubmission, GfxError] {
+pub fn compute_submit(mut ctx: Context, cmd_bytes: Bytes) -> Result[ComputeSubmission, GfxError] {
     if get_surface_info(mut ctx)?.caps_bits & CAP_HEADLESS == 0 {
         return Error(invalid())
     }
@@ -2318,12 +2302,7 @@ pub fn idle_wait_count(ctx: Context) -> Result[u64, GfxError] {
 
 pub type GpuTime = Unsupported | Expired | NotReady | Nanoseconds(f64)
 
-pub fn gpu_time(
-    mut ctx: Context,
-    frame: u64,
-    first: u32,
-    last: u32,
-) -> Result[GpuTime, GfxError] {
+pub fn gpu_time(mut ctx: Context, frame: u64, first: u32, last: u32) -> Result[GpuTime, GfxError] {
     if first >= 64 || last >= 64 {
         return Error(invalid())
     }

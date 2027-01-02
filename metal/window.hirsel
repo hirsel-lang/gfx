@@ -302,10 +302,7 @@ fn scan_modes(
     take result
 }
 
-pub fn display_modes(
-    mut ctx: Context,
-    display_id: u32,
-) -> Result[List[DisplayMode], GfxError] {
+pub fn display_modes(mut ctx: Context, display_id: u32) -> Result[List[DisplayMode], GfxError] {
     let mut out: List[DisplayMode] = []
     let _ = find_screen(ctx.d.os, display_id)?
     let _ = scan_modes(ctx.d.os, display_id, None, mut out)?

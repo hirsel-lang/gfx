@@ -9,11 +9,7 @@ fn begin(mut ctx: gpu.Context) -> Result[(), gpu.GfxError] {
     }
 }
 
-fn submit(
-    mut ctx: gpu.Context,
-    latch: gpu.Buffer,
-    commands: Bytes,
-) -> Result[(), gpu.GfxError] {
+fn submit(mut ctx: gpu.Context, latch: gpu.Buffer, commands: Bytes) -> Result[(), gpu.GfxError] {
     gpu.frame_encode(mut ctx, commands)?
     gpu.frame_latch_and_submit(mut ctx, latch, 0, list.new())
 }
@@ -414,10 +410,7 @@ fn headless_host_ring_batches(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     Ok(())
 }
 
-fn dropped_destination(
-    mut ctx: gpu.Context,
-    mut writes: gpu.Scatter,
-) -> Result[(), gpu.GfxError] {
+fn dropped_destination(mut ctx: gpu.Context, mut writes: gpu.Scatter) -> Result[(), gpu.GfxError] {
     let temp = gpu.create_scatter_buffer(mut ctx, 8, gpu.USAGE_STORAGE, 0)?
     gpu.scatter_span(mut writes, temp, 0, gpu.SourceA, 0, 4)
 }
@@ -533,11 +526,7 @@ fn scatter_boundaries(f: Foreign[gpu.Gfx], mut ctx: gpu.Context) -> Result[(), g
     submit(mut ctx, next, empty)
 }
 
-fn new_streams(
-    mut ctx: gpu.Context,
-    slot: u64,
-    seed: Bytes,
-) -> Result[Streams, gpu.GfxError] {
+fn new_streams(mut ctx: gpu.Context, slot: u64, seed: Bytes) -> Result[Streams, gpu.GfxError] {
     let usage = gpu.USAGE_STORAGE
     let buffers = Streams(
         lights: gpu.create_scatter_buffer(mut ctx, CARDS, usage, slot)?,
@@ -743,9 +732,7 @@ fn slot_submissions(
 }
 
 @test
-fn headless_alternating_slot_late_camera_latch(
-    f: Foreign[gpu.Gfx],
-) -> Result[(), gpu.GfxError] {
+fn headless_alternating_slot_late_camera_latch(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let mut ctx = gpu.create(f, 8, 8, gpu.FLAG_HEADLESS, "", [])?
     let mut ring: List[SlotUploads] = list.with_capacity(gpu.FRAME_SLOTS)
     for slot in 0u64 .. gpu.FRAME_SLOTS {

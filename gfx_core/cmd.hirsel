@@ -350,12 +350,20 @@ pkg fn compact_launch(
     let reads = layout[7]
     let (visible, capacity) = output
     let (command, command_size) = indirect
-    if width == 0 || scale == 0 || stride == 0
-        || words > 32 || list.len(push) != 4 * (int.widen(words) : u64)
-        || dst >= words || args >= words || size >= words
-        || dst == args || dst == size || args == size
+    if width == 0
+        || scale == 0
+        || stride == 0
+        || words > 32
+        || list.len(push) != 4 * (int.widen(words) : u64)
+        || dst >= words
+        || args >= words
+        || size >= words
+        || dst == args
+        || dst == size
+        || args == size
         || (words < 32 && reads >> words != 0)
-        || visible == command || command_size < 20
+        || visible == command
+        || command_size < 20
         || (list.word_le(push, 4 * int.widen(dst)) : u32) != visible
         || (list.word_le(push, 4 * int.widen(args)) : u32) != command {
         return Error(InvalidArg())
@@ -371,8 +379,10 @@ pkg fn compact_launch(
     let count: u32 = list.word_le(push, 4 * int.widen(size))
     let n: u64 = int.widen(count)
     let groups = (n + width - 1) / width
-    if n * scale > 0xffffffff || n * stride > 0x100000000
-        || groups * width > 0x100000000 || n * stride > capacity / 4 {
+    if n * scale > 0xffffffff
+        || n * stride > 0x100000000
+        || groups * width > 0x100000000
+        || n * stride > capacity / 4 {
         return Error(InvalidArg())
     }
     Ok(CompactLaunch(

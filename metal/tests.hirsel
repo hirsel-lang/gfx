@@ -394,12 +394,7 @@ fn frame_law() -> Result[(), GfxError] {
     Ok(())
 }
 
-fn absent_service(
-    call: AppleCall,
-    data: Bytes,
-    mut out: Bytes,
-    mut result: List[u64],
-) -> i32 {
+fn absent_service(call: AppleCall, data: Bytes, mut out: Bytes, mut result: List[u64]) -> i32 {
     assert(
         call.receiver == 0
             && call.name == "pthread_main_np"

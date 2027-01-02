@@ -198,7 +198,11 @@ fn half_rounding_requires_only_the_selected_stages_device_features() {
         let input = shader.push(0, mut p)
         let output = shader.push(1, mut p)
         let x = shader.bits(Float, input, mut p)
-        let y = if half { shader.unary(RoundF16, x, mut p) } else { x }
+        let y = if half {
+            shader.unary(RoundF16, x, mut p)
+        } else {
+            x
+        }
         shader.store(output, shader.uint(0, mut p), shader.bits(Uint, y, mut p), mut p)
         let source = result.unwrap(shader.wgsl(p, false))
         assert(shader.requires_f16(p) == half)
@@ -215,13 +219,24 @@ fn half_rounding_requires_only_the_selected_stages_device_features() {
             assert(count > 0 && count <= list.len(c.words) - i)
             let op = c.words[i] & 65535
             if op == 17 {
-                arithmetic = arithmetic || c.words[i+1] == 9
-                storage = storage || c.words[i+1] == 4433
-            } else if op == 115 { ops += 1 }
+                arithmetic = arithmetic || c.words[i + 1] == 9
+                storage = storage || c.words[i + 1] == 4433
+            } else if op == 115 {
+                ops += 1
+            }
             i += count
         }
         assert(arithmetic == half && storage == half)
-        assert(ops == (if half { 2u64 } else { 0u64 }))
+        assert(
+            ops
+                == (
+                    if half {
+                        2u64
+                    } else {
+                        0u64
+                    }
+                ),
+        )
     }
 }
 

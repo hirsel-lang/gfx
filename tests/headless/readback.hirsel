@@ -170,9 +170,7 @@ fn assert_idle_mouse(mouse: gpu.RawMouse) {
 }
 
 @test
-fn headless_nonblocking_begin_and_pointer_poll(
-    f: Foreign[gpu.Gfx],
-) -> Result[(), gpu.GfxError] {
+fn headless_nonblocking_begin_and_pointer_poll(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     let empty: Bytes = list.new()
     let mut ctx = gpu.create(f, 32, 32, gpu.FLAG_HEADLESS, "", empty)?
     let mut samples: Bytes = list.with_capacity(gpu.POINTER_SAMPLE_BYTES)

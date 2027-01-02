@@ -16,12 +16,7 @@ fn win32_service() -> Service {
         [0, 0, 0, 0, 0],
     ]
     let cursor = cell.new(0u64)
-    let next = fn(
-        window: u64,
-        mut meta: List[u64],
-        mut args: List[u64],
-        mut text: Bytes,
-    ) -> i32 {
+    let next = fn(window: u64, mut meta: List[u64], mut args: List[u64], mut text: Bytes) -> i32 {
         assert(window == 5 && list.is_empty(text))
         let i = cell.get(cursor)
         if i == list.len(queue) {

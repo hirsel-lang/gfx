@@ -377,9 +377,10 @@ the latter with `hirsel build wayland --set build.root_limit=67108864 -o window`
 Launch the executable with the compositor’s `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`.
 It exercises three fullscreen cycles, windowed resizes and both acquire paths.
 
-The Windows law in `tests/windows` needs an interactive session. Build it for
-`x86_64-pc-windows-msvc` in the same way and start it as `driver.exe
-window.exe` from a directory with copies of `ui_vs.spv` and `ui_fs.spv` from
+The Windows law in `tests/windows` needs an interactive session. Copy
+`tests/windows` to a sibling of `gfx` named `window` in a scratch workspace
+and rename its `fixture.hdata` to `hirsel.hdata`. Build the `window` member
+for `x86_64-pc-windows-msvc` and start it as `driver.exe window.exe` from a directory with copies of `ui_vs.spv` and `ui_fs.spv` from
 `shaders/out`. `driver.c` sends it keys, buttons, wheel and raw motion through
 `SendInput`. The law compares a drawn image, the event order, focus loss, event
 overflow, every placement and the clipboard. Without a Vulkan driver it exits

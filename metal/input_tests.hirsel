@@ -1,9 +1,4 @@
-fn queued_service(
-    call: AppleCall,
-    data: Bytes,
-    mut out: Bytes,
-    mut result: List[u64],
-) -> i32 {
+fn queued_service(call: AppleCall, data: Bytes, mut out: Bytes, mut result: List[u64]) -> i32 {
     result[0] = match call.op {
         4 => {
             assert(call.receiver == 0 && call.words == [8u64])
@@ -199,12 +194,7 @@ fn overflow_law(mut ctx: Context) -> Result[(), GfxError] {
     Ok(())
 }
 
-fn window_service(
-    call: AppleCall,
-    data: Bytes,
-    mut out: Bytes,
-    mut result: List[u64],
-) -> i32 {
+fn window_service(call: AppleCall, data: Bytes, mut out: Bytes, mut result: List[u64]) -> i32 {
     result[0] = match call.name {
         "sharedApplication" => 500,
         "contentView" => 501,

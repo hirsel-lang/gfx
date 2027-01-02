@@ -67,8 +67,8 @@ jobs:
 
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-87eeccef
-          sha256: ba354091accf4bb0ba6eb61181e791502b0a7ad6268581381bb9bafb07c63597
+          seed: bootstrap-3900f90c
+          sha256: cfdd37d2d1a3bd87926f7eb067554c81c79bd700d9d90eab64e09ec5915b6437
 
       - name: Validate every generated module and run the headless laws on software Vulkan
         env:
@@ -114,6 +114,7 @@ jobs:
         run: |
           python3 tests/web/test_build_wgsl.py
           node tests/web/test_webgpu_fallbacks.mjs
+          node --test tests/web/test_direct.mjs
 
       - name: Compile the Linux C backend for direct tests
         run: |
@@ -259,8 +260,8 @@ jobs:
 
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-87eeccef
-          sha256: f3fb4736769f3ca3c4ac11de03c25df5cbdc7cf0263fe6fd59722e8b8bb4ebac
+          seed: bootstrap-3900f90c
+          sha256: 013c7be77eade2ac1d2049b0726ffb12e203aab4be52b8c6b7a9f1252fb37646
 
       - name: Run Metal compute and export the kernels
         timeout-minutes: 5
@@ -402,13 +403,14 @@ jobs:
 
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-87eeccef
-          sha256: ba354091accf4bb0ba6eb61181e791502b0a7ad6268581381bb9bafb07c63597
+          seed: bootstrap-3900f90c
+          sha256: cfdd37d2d1a3bd87926f7eb067554c81c79bd700d9d90eab64e09ec5915b6437
 
       - name: Build the law
         run: |
           mkdir -p law/run
           cp -R gfx/tests/windows law/window
+          mv law/window/fixture.hdata law/window/hirsel.hdata
           cp -R gfx law/gfx
           printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "window"])' > law/hirsel.hdata
           cd law

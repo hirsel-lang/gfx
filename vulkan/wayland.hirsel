@@ -213,12 +213,7 @@ fn request(
     }
 }
 
-fn send_request(
-    os: Service,
-    proxy: u64,
-    opcode: u64,
-    args: List[u64],
-) -> Result[(), Failure] {
+fn send_request(os: Service, proxy: u64, opcode: u64, args: List[u64]) -> Result[(), Failure] {
     let _ = request(os, proxy, opcode, 0, args, list.len(args), "")?
     Ok(())
 }
@@ -398,12 +393,7 @@ fn drop_proxy(os: Service, proxy: u64) {
     }
 }
 
-fn capabilities(
-    os: Service,
-    mut w: Window,
-    bits: u64,
-    recv_mono_ns: u64,
-) -> Result[(), Failure] {
+fn capabilities(os: Service, mut w: Window, bits: u64, recv_mono_ns: u64) -> Result[(), Failure] {
     if bits & 1 != 0 && w.pointer == 0 {
         w.pointer = child_proxy(os, w.seat, 0, interface_token(os, "wl_pointer_interface")?, [0])?
         if w.manager != 0 {
@@ -653,11 +643,7 @@ fn cancel_source(os: Service, mut w: Window) {
     list.clear(mut w.clipboard_text)
 }
 
-fn advance_send(
-    os: Service,
-    mut transfer: ClipboardSend,
-    text: Bytes,
-) -> Result[(), Failure] {
+fn advance_send(os: Service, mut transfer: ClipboardSend, text: Bytes) -> Result[(), Failure] {
     let token = transfer.token
     if token == 0 {
         return Ok(())
@@ -993,12 +979,7 @@ fn connect(os: Service, mut w: Window, title: String) -> Result[(), Failure] {
     Ok(())
 }
 
-pub fn open_window(
-    os: Service,
-    width: u32,
-    height: u32,
-    title: String,
-) -> Result[Window, Failure] {
+pub fn open_window(os: Service, width: u32, height: u32, title: String) -> Result[Window, Failure] {
     let mut w = blank_window(width, height)
     match connect(os, mut w, title) {
         Ok(()) => Ok(take w),
@@ -1203,12 +1184,7 @@ pub fn set_clipboard_text(os: Service, mut w: Window, text: Bytes) -> Result[(),
     Ok(())
 }
 
-fn read_selection(
-    os: Service,
-    mut w: Window,
-    reader: u64,
-    mut out: Bytes,
-) -> Result[u32, Failure] {
+fn read_selection(os: Service, mut w: Window, reader: u64, mut out: Bytes) -> Result[u32, Failure] {
     let offer = w.clipboard_offer
     let mut p = block(TRANSFER_BYTES)
     for attempt in 0u64 .. 4096u64 {

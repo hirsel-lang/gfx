@@ -99,12 +99,7 @@ fn projection_law() -> Result[(), GfxError] {
     Ok(())
 }
 
-fn headless_service(
-    call: AppleCall,
-    data: Bytes,
-    mut out: Bytes,
-    mut result: List[u64],
-) -> i32 {
+fn headless_service(call: AppleCall, data: Bytes, mut out: Bytes, mut result: List[u64]) -> i32 {
     assert(result == [0u64])
     result[0] = match call.name {
         "pthread_main_np"
@@ -216,12 +211,7 @@ fn headless_service(
     0
 }
 
-fn completed_service(
-    call: AppleCall,
-    data: Bytes,
-    mut out: Bytes,
-    mut result: List[u64],
-) -> i32 {
+fn completed_service(call: AppleCall, data: Bytes, mut out: Bytes, mut result: List[u64]) -> i32 {
     result[0] = match call.name {
         "status" => {
             assert(call.receiver == 25)

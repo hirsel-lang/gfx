@@ -183,7 +183,9 @@ pub fn program(name: String, stage: Stage, push_words: u32) -> Program {
 
 pub fn requires_f16(p: Program) -> bool noalloc {
     for n in p.nodes {
-        if n.code == One(RoundF16) { return true }
+        if n.code == One(RoundF16) {
+            return true
+        }
     }
     false
 }

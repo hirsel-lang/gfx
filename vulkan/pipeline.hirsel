@@ -91,12 +91,7 @@ fn stage(mut p: Packet, at: u64, flag: u32, handle: u64, name: Bytes) {
     list.append(mut p.data, name)
 }
 
-fn compile_pipeline(
-    os: Service,
-    c: Context,
-    name: String,
-    mut p: Packet,
-) -> Result[u64, Failure] {
+fn compile_pipeline(os: Service, c: Context, name: String, mut p: Packet) -> Result[u64, Failure] {
     let out = (list.len(p.data) + 7) & 0xfffffffffffffff8
     let extra = out + 8 - list.len(p.data)
     list.fill(mut p.data, extra, 0)
@@ -199,7 +194,11 @@ fn graphics_info(layout: u64, pipe: Pipeline, flags: u32) -> Packet {
     if pipe.color != 0 {
         word(mut p, 652, 1)
         ptr(mut p, 656, 680)
-        let src = if flags & gfx.PSO_PREMULTIPLIED_ALPHA != 0 { 1u32 } else { 6u32 }
+        let src = if flags & gfx.PSO_PREMULTIPLIED_ALPHA != 0 {
+            1u32
+        } else {
+            6u32
+        }
         words(mut p, 680, [flags & 1, src, 7, 0, 1, 7, 0, 15])
     }
     ptr(mut p, 96, 736)

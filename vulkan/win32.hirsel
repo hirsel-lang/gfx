@@ -215,9 +215,17 @@ fn win32_refresh(os: Service, mut w: Win32) -> Result[(), Failure] {
     if state.focused != w.focused {
         w.focused = state.focused
         // A window that set its display's mode gives the display back with the focus.
-        let turn = if state.focused { 4u64 } else { 3 }
+        let turn = if state.focused {
+            4u64
+        } else {
+            3
+        }
         let placed = raw(os, "window.place", [w.token, turn, 0, 0, 0, 0])
-        let refused = if let Error(Invalid) = placed { true } else { false }
+        let refused = if let Error(Invalid) = placed {
+            true
+        } else {
+            false
+        }
         if !refused {
             let _ = placed?
         }
@@ -288,12 +296,7 @@ fn win32_settle(os: Service, mut w: Win32, width: u32, height: u32) -> Result[()
     Ok(())
 }
 
-pub fn win32_open(
-    os: Service,
-    width: u32,
-    height: u32,
-    title: String,
-) -> Result[Win32, Failure] {
+pub fn win32_open(os: Service, width: u32, height: u32, title: String) -> Result[Win32, Failure] {
     let mut dpi: u32 = 96
     for display in win32_displays(os)? {
         if display.primary {
@@ -392,10 +395,7 @@ fn win32_rate(mhz: u32) -> u32 {
     }
 }
 
-pub fn win32_display_modes(
-    os: Service,
-    display_id: u32,
-) -> Result[List[gfx.DisplayMode], Failure] {
+pub fn win32_display_modes(os: Service, display_id: u32) -> Result[List[gfx.DisplayMode], Failure] {
     let mut room = 256u64
     loop {
         let mut p = block(12 * room)
@@ -544,11 +544,7 @@ pub fn win32_handle(os: Service, w: Win32) -> Result[u64, Failure] {
     Ok(win32_state(os, w.token)?.handle)
 }
 
-pub fn win32_surface_info(
-    os: Service,
-    w: Win32,
-    c: Context,
-) -> Result[Inline[u32, 6], Failure] {
+pub fn win32_surface_info(os: Service, w: Win32, c: Context) -> Result[Inline[u32, 6], Failure] {
     let mut refresh_mhz = 0u32
     for display in win32_displays(os)? {
         if display.current {

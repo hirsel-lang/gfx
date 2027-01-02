@@ -121,12 +121,7 @@ fn target(t: Tables, id: u32, drawable: u64) -> Result[u64, GfxError] {
     image_object(t, id)
 }
 
-fn command(
-    e: Encoder,
-    name: String,
-    args: List[Argument],
-    data: Bytes,
-) -> Result[(), GfxError] {
+fn command(e: Encoder, name: String, args: List[Argument], data: Bytes) -> Result[(), GfxError] {
     (e.emit)(Issue(view name, view args, view data))
 }
 

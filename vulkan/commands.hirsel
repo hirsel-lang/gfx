@@ -323,12 +323,7 @@ fn fill_viewport(mut p: Packet, x: f32, y: f32, width: f32, height: f32, lo: f32
     )
 }
 
-fn begin_render(
-    os: Service,
-    mut c: Context,
-    mut r: Recording,
-    b: Bytes,
-) -> Result[(), Failure] {
+fn begin_render(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] {
     let color_id = arg(b, 4)
     let resolve_id = arg(b, 8)
     let depth_id = arg(b, 12)
@@ -417,12 +412,7 @@ fn begin_render(
     Ok(())
 }
 
-fn dynamic_state(
-    os: Service,
-    mut c: Context,
-    mut r: Recording,
-    b: Bytes,
-) -> Result[(), Failure] {
+fn dynamic_state(os: Service, mut c: Context, mut r: Recording, b: Bytes) -> Result[(), Failure] {
     let flags = u32_at(b, 4)
     let mut changed = flags
     if flags & 1 != 0 {
@@ -607,13 +597,7 @@ fn readback(os: Service, mut c: Context, cmd: u64, b: Bytes) -> Result[(), Failu
     memory_barrier(os, mut c, cmd, 0x1000, 0x1000, 0x4000, 0x2000)
 }
 
-fn indirect(
-    os: Service,
-    mut c: Context,
-    cmd: u64,
-    b: Bytes,
-    counted: bool,
-) -> Result[(), Failure] {
+fn indirect(os: Service, mut c: Context, cmd: u64, b: Bytes, counted: bool) -> Result[(), Failure] {
     let off = u64_at(b, 8)
     let count = arg(
         b,

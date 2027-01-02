@@ -197,12 +197,7 @@ fn simple(os: Service, name: String, args: List[u64]) -> Result[(), Failure] {
     issue(os, name, args, 0, mut p)
 }
 
-fn create_handle(
-    os: Service,
-    name: String,
-    owner: u64,
-    mut p: Packet,
-) -> Result[u64, Failure] {
+fn create_handle(os: Service, name: String, owner: u64, mut p: Packet) -> Result[u64, Failure] {
     let out = (list.len(p.data) + 7) & 0xfffffffffffffff8
     let extra = out + 8 - list.len(p.data)
     list.fill(mut p.data, extra, 0)

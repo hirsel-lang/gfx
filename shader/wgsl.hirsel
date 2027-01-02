@@ -422,7 +422,9 @@ fn wgsl_source(
     }
     let slots = wgsl_slots(p.push_words, meta.uses)?
     let mut out = string.with_capacity(24 * list.len(p.nodes))
-    if requires_f16(p) { string.push(mut out, "enable f16;\n") }
+    if requires_f16(p) {
+        string.push(mut out, "enable f16;\n")
+    }
     let mut uses = list.filled(list.len(p.nodes) + 1, 0u32)
     let returns_value = wgsl_signature(p, slots, immediates, mut uses, mut out)
     // Keep literal let bindings in scope. Substituting their text can change

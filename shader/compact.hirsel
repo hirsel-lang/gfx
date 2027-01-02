@@ -30,8 +30,12 @@ fn validate_compaction(p: Program) -> Result[(), Diagnostic] {
                 continue
             }
             let n = p.nodes[i]
-            if n.code == Store || n.code == Store4 || n.code == AtomicAdd
-                || n.code == Fetch || n.code == Sample || n.code == SampleLod {
+            if n.code == Store
+                || n.code == Store4
+                || n.code == AtomicAdd
+                || n.code == Fetch
+                || n.code == Sample
+                || n.code == SampleLod {
                 return Error(Diagnostic(instruction: i + 1, reason: BadLayout))
             }
             if n.code == Load || n.code == Load4 {

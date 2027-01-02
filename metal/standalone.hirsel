@@ -14,9 +14,7 @@ pub opaque type Gfx {
     service: Service
 }
 
-type Service =
-    Virtual(own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32)
-    | Live(Session)
+type Service = Virtual(own fn(AppleCall, Bytes, mut Bytes, mut List[u64]) -> i32) | Live(Session)
 
 /// Opens the Objective-C session every call of one context goes through. The context owns the
 /// service and releases the session after its last object. Only the initial thread may open it.

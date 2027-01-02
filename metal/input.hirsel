@@ -432,10 +432,7 @@ pub fn poll_input(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, 
     poll_events(mut ctx, mut events_out, false)
 }
 
-pub fn poll_input_timed(
-    mut ctx: Context,
-    mut events_out: Bytes,
-) -> Result[InputPoll, GfxError] {
+pub fn poll_input_timed(mut ctx: Context, mut events_out: Bytes) -> Result[InputPoll, GfxError] {
     poll_events(mut ctx, mut events_out, true)
 }
 

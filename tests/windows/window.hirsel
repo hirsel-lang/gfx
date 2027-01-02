@@ -312,11 +312,7 @@ fn place(
     Ok(())
 }
 
-fn displays(
-    mut ctx: gpu.Context,
-    latch: gpu.Buffer,
-    mut seen: Seen,
-) -> Result[(), gpu.GfxError] {
+fn displays(mut ctx: gpu.Context, latch: gpu.Buffer, mut seen: Seen) -> Result[(), gpu.GfxError] {
     let mut found: Option[gpu.DisplayInfo] = None
     for display in gpu.displays(mut ctx)? {
         if display.current {

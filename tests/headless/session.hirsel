@@ -6,10 +6,7 @@ fn session_lifetime(f: Foreign[gpu.Gfx]) -> Result[(), gpu.GfxError] {
     Ok(())
 }
 
-fn record_temporary(
-    mut ctx: gpu.Context,
-    mut writes: gpu.Scatter,
-) -> Result[(), gpu.GfxError] {
+fn record_temporary(mut ctx: gpu.Context, mut writes: gpu.Scatter) -> Result[(), gpu.GfxError] {
     let temp = gpu.create_scatter_buffer(mut ctx, 4, gpu.USAGE_STORAGE, 0)?
     gpu.scatter_span(mut writes, temp, 0, gpu.SourceA, 0, 4)
 }

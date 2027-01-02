@@ -140,13 +140,7 @@ fn plan_samples(t: Tables, drawable: u64, b: Bytes) -> Result[SamplingPlan, GfxE
     Ok(plan)
 }
 
-fn attach(
-    os: Gfx,
-    desc: u64,
-    buffer_obj: u64,
-    at: Samples,
-    render: bool,
-) -> Result[(), GfxError] {
+fn attach(os: Gfx, desc: u64, buffer_obj: u64, at: Samples, render: bool) -> Result[(), GfxError] {
     if buffer_obj == 0 || (at.start == SKIP && at.stop == SKIP) {
         return Ok(())
     }
