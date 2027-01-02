@@ -151,9 +151,12 @@ function patchWgsl(code, useImmediates, f32Filterable) {
   return out;
 }
 
+function supportsImmediateWGSL() {
+  return globalThis.navigator?.gpu?.wgslLanguageFeatures?.has('immediate_address_space');
+}
+
 function immediateLimit(limits) {
-  return globalThis.navigator?.gpu?.wgslLanguageFeatures?.has('immediate_address_space') &&
-    limits.maxImmediateSize > 0 ? limits.maxImmediateSize : 0;
+  return supportsImmediateWGSL() && limits.maxImmediateSize > 0 ? limits.maxImmediateSize : 0;
 }
 
 const directLoss = new WeakMap();
@@ -488,9 +491,16 @@ export async function createDirectPipeline(device, descriptor) {
     linked?.descriptor ?? input;
   if (profile !== 'storage' && profile !== 'immediate') throw new TypeError('expected storage or immediate profile');
   const immediate = profile === 'immediate';
-  if (!Number.isInteger(pushBytes) || pushBytes < 0 || pushBytes % 4 || pushBytes > MAX_PUSH_BYTES ||
-      (immediate && pushBytes > immediateLimit(device.limits))) {
-    throw new RangeError('unsupported direct push size');
+  if (!Number.isInteger(pushBytes) || pushBytes < 0 || pushBytes % 4 || pushBytes > MAX_PUSH_BYTES) {
+    throw new RangeError(`direct push size must be a multiple of 4 from 0 to ${MAX_PUSH_BYTES} bytes`);
+  }
+  if (immediate && pushBytes > immediateLimit(device.limits)) {
+    const storage = `Use the storage profile (--emit ${linked ? 'web' : 'wgsl'}).`;
+    if (!supportsImmediateWGSL()) {
+      throw new RangeError(`WebGPU lacks the WGSL feature immediate_address_space. ${storage}`);
+    }
+    throw new RangeError(`Immediate parameters need ${pushBytes} bytes. Device maxImmediateSize is ${device.limits.maxImmediateSize ?? 0}. ` +
+      `Request requiredLimits.maxImmediateSize of at least ${pushBytes} if the adapter supports it. ${storage}`);
   }
   if (compute ? vertex || fragment : !vertex || !fragment) {
     throw new TypeError('expected compute or a vertex and fragment pair');

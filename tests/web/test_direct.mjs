@@ -145,13 +145,35 @@ test('nonzero device limits alone do not enable WGSL immediates', async () => {
   device.limits.maxImmediateSize = 64;
   features.clear();
   try {
-    await assert.rejects(createDirectPipeline(device, { linked: pair('web-immediate'), targets }), RangeError);
-    await assert.rejects(createDirectPipeline(device, { ...descriptor, profile: 'immediate' }), RangeError);
+    await assert.rejects(createDirectPipeline(device, { linked: pair('web-immediate'), targets }),
+      { name: 'RangeError', message: /immediate_address_space.*--emit web\)/ });
+    await assert.rejects(createDirectPipeline(device, { ...descriptor, profile: 'immediate' }),
+      { name: 'RangeError', message: /immediate_address_space.*--emit wgsl\)/ });
     assert.deepEqual(sources, []);
     assert.deepEqual(renders, []);
     await createDirectPipeline(device, { linked: pair('web'), targets });
     assert.equal(renders[0].layout.immediateSize, undefined);
   } finally { features.add('immediate_address_space'); }
+});
+
+test('direct push errors distinguish the device limit from an invalid block size', async () => {
+  const { device, sources, renders } = fixture();
+  for (const limit of [undefined, 0, 36]) {
+    device.limits.maxImmediateSize = limit;
+    await assert.rejects(createDirectPipeline(device, { linked: pair('web-immediate'), targets }), {
+      name: 'RangeError',
+      message: new RegExp(`40 bytes.*maxImmediateSize is ${limit ?? 0}\\..*requiredLimits.*40.*--emit web`),
+    });
+  }
+  for (const pushBytes of [-4, 1, 2.5, 132]) {
+    await assert.rejects(createDirectPipeline(device, { ...descriptor, profile: 'immediate', pushBytes }),
+      { name: 'RangeError', message: /multiple of 4 from 0 to 128 bytes/ });
+  }
+  assert.deepEqual(sources, []);
+  assert.deepEqual(renders, []);
+  device.limits.maxImmediateSize = 40;
+  await createDirectPipeline(device, { linked: pair('web-immediate'), targets });
+  assert.equal(renders[0].layout.immediateSize, 40);
 });
 
 test('linked profiles share named packing, exact stage visibility and unchanged source bytes', async () => {

@@ -29,6 +29,13 @@ Use the immediate profile when the browser supports the
 covers the push block. Request that limit on the device. Both profiles
 accept up to 128 bytes in whole words.
 
+If creation reports a missing `immediate_address_space` feature, load the
+storage product. If it reports a small device `maxImmediateSize`, compare
+the requested bytes with the adapter limit. You can request a new device
+with that limit when the adapter supports it. Otherwise use the storage
+product. These errors occur before creating shader modules. Gfx leaves
+the choice of product and device to the host.
+
 ### Linked graphics
 
 Pass the parsed compiler product as `linked`, plus `targets` and optional
