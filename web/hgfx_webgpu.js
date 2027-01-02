@@ -333,6 +333,79 @@ function packDirect({ fields, resources, compute }, input, limits) {
   return { entries, push, groups };
 }
 
+const prepareDirect = Symbol();
+
+function createDirectBinding(device, step, storage) {
+  if (!step) return;
+  const { active, entries, push, groups, immediate } = step;
+  const group = device.createBindGroup({ layout: active.getBindGroupLayout(0), entries });
+  const bytes = new Uint8Array(push.buffer, push.byteOffset, push.byteLength);
+  let params;
+  if (!immediate && bytes.length) {
+    const buffer = device.createBuffer({ size: bytes.length, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true });
+    storage.push(buffer);
+    new Uint8Array(buffer.getMappedRange()).set(bytes);
+    buffer.unmap();
+    params = device.createBindGroup({ layout: active.getBindGroupLayout(1),
+      entries: [{ binding: 0, resource: { buffer } }] });
+  }
+  return pass => {
+    pass.setPipeline(active);
+    pass.setBindGroup(0, group);
+    if (params) pass.setBindGroup(1, params);
+    if (immediate && bytes.length) pass.setImmediates(0, bytes);
+    if (groups) pass.dispatchWorkgroups(...groups);
+  };
+}
+
+async function encodeDirect(device, encode, single) {
+  const storage = [];
+  try {
+    await validateDirect(device, () => {
+      const fixed = createDirectBinding(device, single, storage);
+      const encoder = device.createCommandEncoder();
+      let recording = true, called = false, failure;
+      function bind(pass, pipeline, input) {
+        if (!recording) throw new TypeError('direct binder expired');
+        if (failure) throw failure.error;
+        try {
+          let apply = fixed;
+          if (!apply) {
+            const prepare = pipeline?.[prepareDirect];
+            if (!prepare) throw new TypeError('expected a direct pipeline');
+            apply = createDirectBinding(device, prepare(device, input), storage);
+          }
+          called = true;
+          if (!apply) return false;
+          apply(pass);
+          return true;
+        } catch (error) {
+          failure = { error };
+          throw error;
+        }
+      }
+      let result;
+      try { result = encode(encoder, bind); }
+      finally { recording = false; }
+      if (result?.then) {
+        Promise.resolve(result).catch(() => {});
+        throw new TypeError('direct command encoding must be synchronous');
+      }
+      if (failure) throw failure.error;
+      if (!called) throw new TypeError('direct command encoder did not bind a pass');
+      device.queue.submit([encoder.finish()]);
+      return device.queue.onSubmittedWorkDone();
+    });
+  } finally {
+    for (const buffer of storage) buffer.destroy();
+  }
+}
+
+/** Record direct pipelines and native commands on one encoder. */
+export function submitDirect(device, encode) {
+  return encodeDirect(device, encode);
+}
+
 /** Linked product or native WGSL with explicit group 0 entries. */
 export async function createDirectPipeline(device, descriptor) {
   const input = structuredClone(descriptor);
@@ -397,47 +470,19 @@ export async function createDirectPipeline(device, descriptor) {
       try { current = await compile(sources); }
       finally { reloading = false; }
     },
-    async submit(input, encode) {
+    [prepareDirect](owner, input) {
+      if (owner !== device) throw new TypeError('direct pipeline belongs to a different device');
       if (!linked && Object.hasOwn(input, 'args')) throw new TypeError('named arguments require a linked product');
       const packed = linked ? packDirect(linked, input, device.limits) : input;
       const { entries = [], push = new Uint8Array() } = packed;
       const groups = linked?.compute ? packed.groups : undefined;
       if (groups?.includes(0)) return;
       if (!ArrayBuffer.isView(push) || push.byteLength !== pushBytes) throw new RangeError('wrong direct push size');
-      const active = current;
-      let storage;
-      try {
-        await validateDirect(device, () => {
-          const group = device.createBindGroup({ layout: active.getBindGroupLayout(0), entries });
-          const bytes = new Uint8Array(push.buffer, push.byteOffset, push.byteLength);
-          let params;
-          if (!immediate && pushBytes) {
-            storage = device.createBuffer({ size: pushBytes, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true });
-            new Uint8Array(storage.getMappedRange()).set(bytes);
-            storage.unmap();
-            params = device.createBindGroup({ layout: active.getBindGroupLayout(1),
-              entries: [{ binding: 0, resource: { buffer: storage } }] });
-          }
-          const encoder = device.createCommandEncoder();
-          let bound = false;
-          const result = encode(encoder, pass => {
-            pass.setPipeline(active);
-            pass.setBindGroup(0, group);
-            if (params) pass.setBindGroup(1, params);
-            if (immediate && pushBytes) pass.setImmediates(0, bytes);
-            if (groups) pass.dispatchWorkgroups(...groups);
-            bound = true;
-          });
-          if (result?.then) return Promise.resolve(result).then(() => {
-            throw new TypeError('direct command encoding must be synchronous');
-          });
-          if (!bound) throw new TypeError('direct command encoder did not bind a pass');
-          device.queue.submit([encoder.finish()]);
-          return device.queue.onSubmittedWorkDone();
-        });
-      } finally {
-        storage?.destroy();
-      }
+      return { active: current, entries, push, groups, immediate };
+    },
+    async submit(input, encode) {
+      const step = pipeline[prepareDirect](device, input);
+      if (step) await encodeDirect(device, encode, step);
     },
   };
   if (linked?.compute) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { createDirectPipeline } from '../../web/hgfx_webgpu.js';
+import { createDirectPipeline, submitDirect } from '../../web/hgfx_webgpu.js';
 
 globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 globalThis.GPUBufferUsage = { STORAGE: 128 };
@@ -20,7 +20,7 @@ function deferred() {
 function fixture() {
   const buffers = [], completions = [], bound = [], sources = [], layouts = [];
   const renders = [], groups = [], immediates = [], loss = deferred();
-  const kernels = [], dispatches = [];
+  const kernels = [], dispatches = [], commands = [];
   let depth = 0;
   async function compile({ module }) {
     if (module === 'invalid') throw new Error('incompatible pipeline');
@@ -45,15 +45,21 @@ function fixture() {
       return buffer;
     },
     createBindGroup({ layout, entries }) { layouts.push(layout); return entries; },
-    createCommandEncoder: () => ({ beginComputePass: () => pass, finish() { return {}; } }),
+    createCommandEncoder: () => ({
+      beginComputePass() { commands.push('compute'); return pass; },
+      beginRenderPass() { commands.push('render'); return pass; },
+      copyBufferToBuffer(...args) { commands.push(['copy', ...args]); },
+      finish() { commands.push('finish'); return {}; },
+    }),
     queue: {
-      submit() { completions.push(deferred()); },
-      onSubmittedWorkDone() { return completions.at(-1).promise; },
+      submit() { commands.push('submit'); completions.push(deferred()); },
+      onSubmittedWorkDone() { commands.push('wait'); return completions.at(-1).promise; },
     },
   };
   const pass = {
-    end() {},
-    dispatchWorkgroups(...groups) { dispatches.push(groups); },
+    end() { commands.push('end'); },
+    dispatchWorkgroups(...groups) { commands.push(['dispatch', ...groups]); dispatches.push(groups); },
+    draw(...args) { commands.push(['draw', ...args]); },
     setPipeline(pipeline) { bound.push(pipeline.module); },
     setImmediates(offset, bytes) { assert.equal(offset, 0); immediates.push(bytes.slice().buffer); },
     setBindGroup(index, entries) {
@@ -61,7 +67,7 @@ function fixture() {
       if (index === 1) assert.equal(entries[0].resource.buffer, buffers.at(-1));
     },
   };
-  return { device, buffers, completions, bound, sources, layouts, pass, renders, groups, immediates, loss, kernels, dispatches };
+  return { device, buffers, completions, bound, sources, layouts, pass, renders, groups, immediates, loss, kernels, dispatches, commands };
 }
 
 const original = '// requires immediate_address_space;\n@compute @workgroup_size(1) fn cs() {}';
@@ -305,6 +311,155 @@ function kernel(stage = 'map', product = 'web') {
 }
 
 function sized(size) { return Object.assign(new GPUBuffer(), { size }); }
+
+test('one encoder alternates buffers, runs linked and explicit consumers, draws and copies before waiting', async () => {
+  for (const product of ['web', 'web-immediate']) {
+    const { device, commands, groups, buffers, immediates, completions } = fixture();
+    device.limits.maxImmediateSize = 64;
+    const map = await createDirectPipeline(device, { linked: kernel('map', product) });
+    const compute = await createDirectPipeline(device, { linked: kernel('compute', product) });
+    const raw = await createDirectPipeline(device, descriptor);
+    const post = await createDirectPipeline(device, { linked: pair(product), targets });
+    const a = sized(260), b = sized(260), readback = sized(260);
+    const args = { input: a, gain: 0.5, map_output: b, map_count: 65 };
+    let stale;
+    const done = submitDirect(device, (encoder, bind) => {
+      const pass = encoder.beginComputePass();
+      stale = () => bind(pass, map, { args });
+      assert.equal(bind(pass, map, { args }), true);
+      assert.equal(bind(pass, map, { args: { ...args, map_count: 0 } }), false);
+      Object.assign(args, { input: b, gain: 4, map_output: a });
+      assert.equal(bind(pass, map, { args }), true);
+      assert.equal(bind(pass, compute, { args: { input: a, output: b, gain: 2 }, workgroups: [3, 4, 5] }), true);
+      assert.equal(bind(pass, raw, { push: new Uint32Array([65]) }), true);
+      pass.dispatchWorkgroups(65, 1, 1);
+      pass.end();
+      const render = encoder.beginRenderPass();
+      assert.equal(bind(render, post, { args: { ...argumentsForPair(), points: b, count: 65 } }), true);
+      render.draw(3);
+      render.end();
+      encoder.copyBufferToBuffer(b, 0, readback, 0, 260);
+    });
+    assert.throws(stale, /expired/);
+    assert.deepEqual(commands, ['compute', ['dispatch', 2, 1, 1], ['dispatch', 2, 1, 1], ['dispatch', 3, 4, 5],
+      ['dispatch', 65, 1, 1], 'end', 'render', ['draw', 3], 'end', ['copy', b, 0, readback, 0, 260], 'finish', 'submit', 'wait']);
+    for (const [i, source, target] of [[0, a, b], [1, b, a], [2, a, b]]) {
+      assert.equal(groups[i][0].resource.buffer, source);
+      assert.equal(groups[i][1].resource.buffer, target);
+    }
+    assert.equal(groups[4][2].resource.buffer, b);
+    const pushes = product === 'web' ? buffers.map(b => b.data) : immediates;
+    assert.deepEqual(pushes.slice(0, 3).map(p => new Float32Array(p)[1]), [0.5, 4, 2]);
+    assert.equal(buffers.length, product === 'web' ? 5 : 1);
+    assert(buffers.every(b => !b.destroyed));
+    completions[0].finish();
+    await done;
+    assert(buffers.every(b => b.destroyed));
+  }
+});
+
+test('empty dispatches leave the shared encoder and its copies intact, single submissions skip recording', async () => {
+  const { device, buffers, commands, bound, completions } = fixture();
+  const map = await createDirectPipeline(device, { linked: kernel() });
+  const compute = await createDirectPipeline(device, { linked: kernel('compute') });
+  const input = sized(4), output = sized(4);
+  const empty = { args: { input, gain: 1, map_output: output, map_count: 0 } };
+  const zero = { args: { input, gain: 1, output }, workgroups: [1, 0, 1] };
+  await map.submit(empty, () => assert.fail('empty map recorded'));
+  await compute.dispatch(zero.args, zero.workgroups);
+  await assert.rejects(submitDirect(device, () => {}), /bind a pass/);
+  assert.deepEqual(commands, []);
+  const only = submitDirect(device, (encoder, bind) => {
+    const pass = encoder.beginComputePass();
+    assert.equal(bind(pass, map, empty), false);
+    pass.end();
+  });
+  const copied = submitDirect(device, (encoder, bind) => {
+    const pass = encoder.beginComputePass();
+    assert.equal(bind(pass, map, empty), false);
+    assert.equal(bind(pass, compute, zero), false);
+    pass.end();
+    encoder.copyBufferToBuffer(input, 0, output, 0, 4);
+  });
+  assert.deepEqual(commands, ['compute', 'end', 'finish', 'submit', 'wait',
+    'compute', 'end', ['copy', input, 0, output, 0, 4], 'finish', 'submit', 'wait']);
+  assert.deepEqual(bound, []);
+  assert.deepEqual(buffers, []);
+  completions.forEach(c => c.finish());
+  await Promise.all([only, copied]);
+});
+
+test('a later failure invalidates the entire recording, even when caught by the callback', async () => {
+  const { device, buffers, completions, pass } = fixture();
+  const map = await createDirectPipeline(device, { linked: kernel() });
+  const foreign = await createDirectPipeline(fixture().device, { linked: kernel() });
+  const args = { input: sized(4), gain: 1, map_output: sized(4), map_count: 1 };
+  const resume = deferred();
+  for (const [step, reason] of [
+    [bind => bind(pass, {}, { args }), /expected a direct pipeline/],
+    [bind => bind(pass, foreign, { args: { ...args, map_count: 0 } }), /different device/],
+    [bind => bind(pass, map, { args: { ...args, map_output: args.input } }), /aliased/],
+    [bind => assert.throws(() => bind(pass, map, { args: { ...args, map_count: 2 } }), /too small/), /too small/],
+    [bind => bind({ ...pass, dispatchWorkgroups() { throw Error('dispatch failed'); } }, map, { args }), /dispatch failed/],
+    [() => { throw Error('recording failed'); }, /recording failed/],
+    [async bind => { await resume.promise; bind(pass, map, { args }); }, /synchronous/],
+  ]) {
+    let stale;
+    const failed = submitDirect(device, (_, bind) => {
+      stale = () => bind(pass, map, { args });
+      bind(pass, map, { args });
+      return step(bind);
+    });
+    assert.throws(stale, /expired/);
+    await assert.rejects(failed, reason);
+    assert.equal(completions.length, 0);
+    assert(buffers.every(b => b.destroyed));
+  }
+  const allocated = buffers.length;
+  resume.finish();
+  await resume.promise;
+  assert.equal(buffers.length, allocated);
+});
+
+test('validation, reload and device loss retire each batch only after its own queue settles', async () => {
+  const { device, bound, buffers, completions, loss, pass } = fixture();
+  const linked = kernel();
+  const map = await createDirectPipeline(device, { linked });
+  const args = { input: sized(4), gain: 1, map_output: sized(4), map_count: 1 };
+  const submit = () => submitDirect(device, (_, bind) => {
+    bind(pass, map, { args });
+    bind(pass, map, { args });
+  });
+  const validation = deferred(), late = deferred(), pop = device.popErrorScope;
+  device.popErrorScope = () => { pop(); return validation.promise; };
+  const first = submit();
+  device.popErrorScope = pop;
+  linked.compute.source = 'updated';
+  await map.reload(linked);
+  const second = submit();
+  device.popErrorScope = () => { pop(); return late.promise; };
+  const third = submit();
+  device.popErrorScope = pop;
+  assert.deepEqual(bound, ['compute source', 'compute source', 'updated', 'updated', 'updated', 'updated']);
+  validation.finish(new Error('late validation'));
+  completions[2].finish();
+  completions[1].finish();
+  await second;
+  assert.deepEqual(buffers.map(b => !!b.destroyed), [false, false, true, true, false, false]);
+  completions[0].finish();
+  await assert.rejects(first, /late validation/);
+  late.finish(new Error('validation after completion'));
+  await assert.rejects(third, /validation after completion/);
+  const last = submit();
+  loss.finish({ message: 'reset' });
+  await loss.promise;
+  await assert.rejects(submit(), /device lost: reset/);
+  assert.equal(completions.length, 4);
+  assert.deepEqual(buffers.map(b => !!b.destroyed), [true, true, true, true, true, true, false, false]);
+  completions[3].finish();
+  await assert.rejects(last, /device lost: reset/);
+  assert(buffers.every(b => b.destroyed));
+});
 
 test('a linked map derives dispatch, writes only named words and checks capacity before recording', async () => {
   for (const product of ['web', 'web-immediate']) {

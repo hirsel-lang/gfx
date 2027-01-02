@@ -120,6 +120,47 @@ Both forms support `reload` with the same checks as linked graphics.
 Stage kind and workgroup size are part of the compute interface.
 For `web-immediate`, use `linked.compute.push_bytes` as the required limit.
 
+### Multiple pipelines on one encoder
+
+Use `submitDirect` to feed one dispatch's output to the next without
+waiting on the CPU. For example, run the map above twice in one compute
+pass, alternating two storage buffers. Both must hold `count` words.
+Give `table` the additional `COPY_SRC` usage and create `readback` with
+`COPY_DST | MAP_READ`.
+
+```js
+import { submitDirect } from './web/hgfx_webgpu.js';
+
+await submitDirect(device, (encoder, bind) => {
+  const pass = encoder.beginComputePass();
+  bind(pass, map, { args: { table, scale: 23, map_count: count, map_output: output } });
+  const wrote = bind(pass, map, { args: { table: output, scale: 2, map_count: count, map_output: table } });
+  pass.end();
+  if (wrote) encoder.copyBufferToBuffer(table, 0, readback, 0, 4 * count);
+});
+```
+
+Call `bind(pass, pipeline, input)` at least once during the synchronous
+callback. Use pipelines and resources from the same device, open passes
+on the supplied encoder and end each pass yourself. Each bind takes the
+same input as `pipeline.submit`. Linked compute dispatches automatically,
+including `bind(pass, kernel, { args, workgroups: [x, y, z] })`. For graphics,
+call `draw` after binding in a render pass. For explicit WGSL compute,
+call `dispatchWorkgroups` after binding.
+
+A zero-sized linked dispatch returns `false` and leaves the pass unchanged.
+Every other successful bind returns `true`. Gfx submits the encoder once
+even if the only bind or all binds were empty. Copies and other commands
+still run, so guard a copy as above if it depends on new output. The
+single-pipeline `submit` and `dispatch` methods skip zero-sized work entirely.
+
+Gfx discards the recording if the callback throws, returns a promise or
+any bind fails, even if the callback catches that failure. The binder
+expires when the callback returns. WebGPU can report validation errors
+after submission. The returned promise waits for queue completion and
+validation, then releases this submission's push buffers and reports any
+failure. Callers own their resources throughout.
+
 ### Explicit WGSL
 
 Use the single-stage products or `shader.wgsl(program, immediates)`.
