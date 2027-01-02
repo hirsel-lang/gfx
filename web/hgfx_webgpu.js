@@ -27,7 +27,7 @@ export const FORMAT_RGBA8_UNORM = 1, FORMAT_RGBA8_SRGB = 2, FORMAT_BGRA8_UNORM =
 export const TEX_SAMPLED = 1, TEX_STORAGE = 2, TEX_RT = 4, TEX_DEPTH = 8, TEX_MEMORYLESS = 16,
   TEX_TRANSFER_SRC = 32, TEX_MSAA_4X = 64;
 export const PSO_BLEND_ENABLE = 1, PSO_DEPTH_TEST = 2, PSO_DEPTH_WRITE = 4, PSO_ALPHA_TO_COVERAGE = 8,
-  PSO_REVERSE_Z = 16, PSO_CULL_BACK = 32, PSO_CULL_FRONT = 64, PSO_DEPTH_BIAS = 256;
+  PSO_REVERSE_Z = 16, PSO_CULL_BACK = 32, PSO_CULL_FRONT = 64, PSO_DEPTH_BIAS = 256, PSO_PREMULTIPLIED_ALPHA = 512;
 export const TEX_ID_SWAPCHAIN = 0xFFFFFFFF, TEX_ID_NONE = 0xFFFFFFFE;
 export const PRESENT_LOW_LATENCY_PACED = 0, PRESENT_IMMEDIATE_TEAR = 1, PRESENT_FIFO_VSYNC = 2;
 export const EVENT_NONE = 0, EVENT_CLOSE = 1, EVENT_RESIZE = 2, EVENT_KEY_DOWN = 3, EVENT_KEY_UP = 4,
@@ -47,7 +47,7 @@ const ATOMIC_TAG = 0x80000000;
 const ALLOC_ALIGN = 256;
 const REFRESH_NS = 16666667;
 const PSO_KNOWN = PSO_BLEND_ENABLE | PSO_DEPTH_TEST | PSO_DEPTH_WRITE | PSO_ALPHA_TO_COVERAGE |
-  PSO_REVERSE_Z | PSO_CULL_BACK | PSO_CULL_FRONT | PSO_DEPTH_BIAS;
+  PSO_REVERSE_Z | PSO_CULL_BACK | PSO_CULL_FRONT | PSO_DEPTH_BIAS | PSO_PREMULTIPLIED_ALPHA;
 const USAGE_KNOWN = 0x7F, TEX_KNOWN = 0x7F;
 
 const FORMATS = [null, 'rgba8unorm', 'rgba8unorm-srgb', 'bgra8unorm', 'bgra8unorm-srgb', 'r32float',
@@ -1312,7 +1312,8 @@ class Pipeline {
   descriptor(key) {
     const [cull, cw, bias, slope] = key.split('|');
     const f = this.flags;
-    const blend = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    const source = f & PSO_PREMULTIPLIED_ALPHA ? 'one' : 'src-alpha';
+    const blend = { color: { srcFactor: source, dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } };
     const d = {
       label: `${this.vs.entry}+${this.fs.entry}#${key}`,
@@ -1722,9 +1723,10 @@ class Encoder {
     const t = this.tex(texId), b = this.buf(bufId);
     if (!t || !b) return this.bad(ERR_INVALID_CMD, 'COPY_TEXTURE_TO_BUFFER names a missing resource');
     if (this.rpass) return this.bad(ERR_INVALID_CMD, 'COPY_TEXTURE_TO_BUFFER inside a render pass');
-    const mip = mipLayer & 0xFFFF, layer = mipLayer >>> 16, tb = TEXEL_BYTES[t.fmt];
+    const depth = t.fmt === FORMAT_D32_FLOAT;
+    const mip = mipLayer & 0xFFFF, layer = mipLayer >>> 16, tb = depth ? 4 : TEXEL_BYTES[t.fmt];
     if (!(t.uflags & TEX_TRANSFER_SRC) || t.samples !== 1 || !tb) {
-      return this.bad(ERR_INVALID_CMD, 'copy source must be a single-sample color texture with HGFX_TEX_TRANSFER_SRC');
+      return this.bad(ERR_INVALID_CMD, 'copy source must be a single-sample texture with HGFX_TEX_TRANSFER_SRC');
     }
     if (mip >= t.mips || layer >= t.layers || w > mipExtent(t.w, mip) || h > mipExtent(t.h, mip)) {
       return this.bad(ERR_INVALID_CMD, 'copy region outside the texture');
@@ -1735,6 +1737,12 @@ class Encoder {
     if (off % 4 || row % 4) return this.bad(ERR_UNSUPPORTED, 'copy rows and offset must be 4-byte aligned on WebGPU');
     this.outsidePasses();
     const src = { texture: t.gpu, mipLevel: mip, origin: { x: 0, y: 0, z: layer } };
+    if (depth) {
+      if (w !== mipExtent(t.w, mip) || h !== mipExtent(t.h, mip)) {
+        return this.bad(ERR_INVALID_CMD, 'WebGPU depth copies require the full mip');
+      }
+      src.aspect = 'depth-only';
+    }
     const base = b.arenaOffset() + off;
     if (row % 256 === 0) {
       this.gpu.copyTextureToBuffer(src, { buffer: this.ctx.arena, offset: base, bytesPerRow: row, rowsPerImage: h }, [w, h]);

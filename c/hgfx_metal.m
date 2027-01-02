@@ -574,7 +574,8 @@ void *hgfx_create_graphics_pipeline(
             rpd.colorAttachments[0].pixelFormat = color_fmt;
             if (flags & HGFX_PSO_BLEND_ENABLE) {
                 rpd.colorAttachments[0].blendingEnabled             = YES;
-                rpd.colorAttachments[0].sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
+                rpd.colorAttachments[0].sourceRGBBlendFactor        = (flags & HGFX_PSO_PREMULTIPLIED_ALPHA)
+                    ? MTLBlendFactorOne : MTLBlendFactorSourceAlpha;
                 rpd.colorAttachments[0].destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
                 rpd.colorAttachments[0].rgbBlendOperation           = MTLBlendOperationAdd;
                 rpd.colorAttachments[0].sourceAlphaBlendFactor      = MTLBlendFactorOne;

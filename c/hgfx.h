@@ -140,6 +140,7 @@ enum {
     HGFX_PSO_CULL_BACK         = 1u << 5,
     HGFX_PSO_CULL_FRONT        = 1u << 6,
     HGFX_PSO_DEPTH_BIAS        = 1u << 8,
+    HGFX_PSO_PREMULTIPLIED_ALPHA = 1u << 9,
 };
 
 /* Special texture IDs for HGFX_OP_BEGIN_RENDER */

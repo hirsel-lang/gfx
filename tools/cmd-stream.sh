@@ -22,6 +22,6 @@ text = text.rstrip().removesuffix(")") + '    program: Some(Program(module: Some
 open(sys.argv[2], "w").write(text)
 PY
 # Hirsel builds only packages below its working directory.
-(cd "$work" && "$hirsel" build . --release -o cmd_stream)
+(cd "$work" && "$hirsel" build . -o cmd_stream)
 "$work"/cmd_stream | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read().strip()))' > "$out"
 test -s "$out"

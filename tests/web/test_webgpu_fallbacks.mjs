@@ -67,6 +67,7 @@ function makeMockGpu({ f32Filterable = false, maxImmediateSize = 0 } = {}) {
     writes: [],
     passCalls: [],
     submits: 0,
+    copies: [],
   };
   const features = new Set(['indirect-first-instance']);
   if (f32Filterable) features.add('float32-filterable');
@@ -138,6 +139,7 @@ function makeMockGpu({ f32Filterable = false, maxImmediateSize = 0 } = {}) {
         beginComputePass: () => recPass('compute'),
         beginRenderPass: () => recPass('render'),
         copyBufferToBuffer() {},
+        copyTextureToBuffer(src, dst, extent) { log.copies.push({ src, dst, extent }); },
         clearBuffer() {},
         finish: () => ({ finished: true }),
       };
@@ -288,6 +290,16 @@ async function testFallbackAdapter(maxImmediateSize) {
   const cpso = await ctx.createComputePipeline('cs_cull', [], 96);
   const gpso = await ctx.createGraphicsPipeline('vs_main', 'fs_main', [0, hgfx.FORMAT_RGBA8_UNORM, 0, 1, 0, 32]);
   assert.ok(cpso && gpso);
+  for (const [mode, source] of [[0, 'src-alpha'], [hgfx.PSO_PREMULTIPLIED_ALPHA, 'one']]) {
+    const pipe = await ctx.createGraphicsPipeline('vs_main', 'fs_main',
+      [0, hgfx.FORMAT_RGBA8_UNORM, 0, 1, hgfx.PSO_BLEND_ENABLE | mode, 32]);
+    assert.ok(pipe, ctx.lastError);
+    const blend = pipe.descriptor(pipe.baseKey).fragment.targets[0].blend;
+    assert.equal(blend.color.srcFactor, source);
+    assert.equal(blend.color.dstFactor, 'one-minus-src-alpha');
+    assert.equal(blend.alpha.srcFactor, 'one');
+    pipe.destroy();
+  }
   for (const pl of log.pipelineLayouts) {
     assert.equal('immediateSize' in pl, false);
     assert.equal(pl.bindGroupLayouts.length, 2);
@@ -330,6 +342,19 @@ async function testFallbackAdapter(maxImmediateSize) {
   assert.equal(slabWords[256 / 4], 0xAABBCCDD);
   assert.equal(slabWords[256 / 4 + 1], 0x12345678);
   assert.equal(slabWords[512 / 4], 0xAABBCCDD);
+
+  const depth = ctx.createTexture([64, 3, 1, 1, hgfx.FORMAT_D32_FLOAT, hgfx.TEX_DEPTH | hgfx.TEX_TRANSFER_SRC, 1]);
+  const download = ctx.createBuffer(768, hgfx.USAGE_READBACK);
+  const copy = w => new Cmd().op(17, 32).u32(depth.id).u32(download.id).u32(0).u64(0).u32(w).u32(3).bytes();
+  assert.equal(await ctx.frameBegin(null), hgfx.OK);
+  assert.equal(ctx.frameEncode(copy(63)), hgfx.ERR_INVALID_CMD);
+  assert.match(ctx.lastError, /depth copies/);
+  assert.equal(ctx.frameEncode(copy(64)), hgfx.OK, ctx.lastError);
+  assert.equal(ctx.latchAndSubmit(null, 0, null), hgfx.OK, ctx.lastError);
+  assert.equal(log.copies.length, 1);
+  assert.equal(log.copies[0].src.aspect, 'depth-only');
+  assert.equal(log.copies[0].dst.bytesPerRow, 256);
+  assert.deepEqual(log.copies[0].extent, [64, 3]);
 
   // A refused frameEncode does not overwrite/flush push slab data.
   const writesBefore = log.writes.filter(w => w.label === 'hgfx_push_slab').length;

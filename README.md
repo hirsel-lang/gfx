@@ -52,6 +52,16 @@ Readback requires `USAGE_READBACK`. Out-of-range spans, foreign resources,
 wrong frame slots, and invalid command streams return `ERR_INVALID_ARG` or
 `ERR_INVALID_CMD`.
 
+For a premultiplied fragment output, set `PSO_BLEND_ENABLE | PSO_PREMULTIPLIED_ALPHA`.
+This keeps the source RGB contribution intact and scales the destination by
+one minus source alpha. Straight-alpha output uses `PSO_BLEND_ENABLE` alone.
+Alpha itself uses source factor one in both cases.
+
+Use a single-sample `FORMAT_D32_FLOAT` texture with `TEX_DEPTH | TEX_TRANSFER_SRC`
+to compare depth with a CPU reference. End the render pass before
+`copy_texture_to_buffer` and preserve the depth attachment contents. Each
+pixel occupies four bytes. WebGPU requires the full mip for a depth copy.
+
 Between frames, including after `Resized`, call `gfx.destroy_texture(mut ctx, take old)`
 and `gfx.destroy_pipeline(mut ctx, take old)` for superseded targets and pipelines.
 These calls consume the handle, wait for prior GPU use and free the slot for reuse.

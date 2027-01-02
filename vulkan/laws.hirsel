@@ -16,6 +16,22 @@ fn reference_abi() {
     assert(u32_at(layout.data, 68) == 7 && u32_at(layout.data, 72) == 4096)
     assert(u32_at(layout.data, 92) == 2 && u32_at(layout.data, 96) == 4096)
     assert(u32_at(layout.data, 116) == 0 && u32_at(layout.data, 120) == 32)
+    let mut image = empty_texture()
+    let mut copy_info = block(0)
+    for (format, mask) in [(37u32, 1u32), (126u32, 2u32), (9u32, 1u32), (97u32, 1u32)] {
+        image.format = format
+        fill_region(mut copy_info, image, 128, 64, 48)
+        assert(u64_at(copy_info.data, 0) == 128 && u32_at(copy_info.data, 16) == mask)
+        assert(u32_at(copy_info.data, 28) == 1 && u32_at(copy_info.data, 52) == 1)
+    }
+    let mut pipe = empty_pipeline()
+    pipe.color = 37
+    for (mode, src) in [(0u32, 6u32), (gfx.PSO_PREMULTIPLIED_ALPHA, 1u32)] {
+        let blend = graphics_info(1, pipe, gfx.PSO_BLEND_ENABLE | mode)
+        assert(u32_at(blend.data, 680) == 1 && u32_at(blend.data, 684) == src)
+        assert(u32_at(blend.data, 688) == 7 && u32_at(blend.data, 696) == 1)
+        assert(u32_at(blend.data, 700) == 7)
+    }
     let submit = submit_info(901, 902, 903)
     assert(u32_at(submit.data, 0) == 4 && u64_at(submit.data, 72) == 901)
     assert(u64_at(submit.data, 80) == 902 && u64_at(submit.data, 96) == 903)

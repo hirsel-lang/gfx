@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/gfx"
 cp "$root"/*.hirsel "$root/hirsel.hdata" "$work/gfx/"
 cp -R "$root/metal" "$root/vulkan" "$root/gfx_core" "$work/gfx/"
-cp -R "$root/tests/headless" "$work/headless"
+cp -R "${GFX_HEADLESS_CONSUMER:-$root/tests/headless}" "$work/headless"
 if [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
     printf '%s\n' 'pkg_v1.Workspace(members: ["gfx", "headless"])' > "$work/hirsel.hdata"
 else
@@ -38,7 +38,7 @@ if [ -n "${GFX_CULL_MODULE:-}" ] || [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
     fi
     "$hirsel" lock . >/dev/null
     if [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
-        "$hirsel" build headless --frozen --release -o cull-bench "$@"
+        "$hirsel" build headless --frozen -o cull-bench "$@"
         receipt="$work/benchmark.log"
         ./cull-bench > "$receipt" || { cat "$receipt"; exit 1; }
     else
@@ -60,11 +60,23 @@ if [ -n "${GFX_CULL_MODULE:-}" ] || [ "${GFX_CULL_BENCH:-0}" = 1 ]; then
     fi
     exit 0
 fi
-cp "$work/headless/fixture.hdata" "$work/headless/hirsel.hdata"
+if [ -z "${GFX_HEADLESS_CONSUMER:-}" ]; then
+    cp "$work/headless/fixture.hdata" "$work/headless/hirsel.hdata"
+fi
 cd "$work"
 # Both consumers must use the same local shader package in this test workspace.
 (cd gfx && "$hirsel" add ../shader --as shader --offline >/dev/null)
 "$hirsel" lock . >/dev/null
+if [ -n "${GFX_HEADLESS_CONSUMER:-}" ]; then
+    if [ -n "${VK_DRIVER_FILES:-}" ]; then
+        set -- --vulkan-icd "$VK_DRIVER_FILES" "$@"
+    fi
+    law=${GFX_HEADLESS_LAW:?set GFX_HEADLESS_LAW to the external test name}
+    "$hirsel" test headless --frozen --exact "$law" --test-outputs .hirsel/receipts \
+        --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx "$@" >&2
+    cat ".hirsel/receipts/$law.stdout"
+    exit 0
+fi
 validate_module() {
     echo "Validating $1 for Vulkan 1.3"
     spirv-val --target-env vulkan1.3 "$work/$1.spv"

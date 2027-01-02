@@ -127,6 +127,8 @@ pub const PSO_CULL_FRONT: u32 = 64
 
 pub const PSO_DEPTH_BIAS: u32 = 256
 
+pub const PSO_PREMULTIPLIED_ALPHA: u32 = 512
+
 // Special texture IDs for BeginRender
 pub const TEX_ID_SWAPCHAIN: u32 = 4294967295
 

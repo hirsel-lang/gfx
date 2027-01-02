@@ -640,10 +640,10 @@ pub fn destroy_texture(os: Service, mut c: Context, id: u32) -> Result[(), Failu
     Ok(())
 }
 
-fn fill_region(mut p: Packet, offset: u64, width: u32, height: u32) {
+fn fill_region(mut p: Packet, t: Texture, offset: u64, width: u32, height: u32) {
     reset_block(mut p, 56)
     wide(mut p, 0, offset)
-    words(mut p, 16, inline.as_list([1u32, 0u32, 0u32, 1u32]))
+    words(mut p, 16, inline.as_list([aspect(t), 0u32, 0u32, 1u32]))
     words(mut p, 44, inline.as_list([width, height, 1u32]))
 }
 
@@ -664,7 +664,7 @@ fn stage_texture(
     begin_command(os, cmd, mut c.scratch)?
     image_barrier(os, mut c, cmd, t, 7)?
     let mut copy_info = block(0)
-    fill_region(mut copy_info, 0, t.width, t.height)
+    fill_region(mut copy_info, t, 0, t.width, t.height)
     issue(os, "vkCmdCopyBufferToImage", [cmd, staging.handle, t.image, 7, 1, 0], 32, mut copy_info)?
     let mut dst = t
     dst.layout = 7

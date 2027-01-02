@@ -1716,7 +1716,8 @@ void *hgfx_create_graphics_pipeline(
     memset(&cba, 0, sizeof(cba));
     cba.colorWriteMask      = 0xFu;
     cba.blendEnable         = (flags & HGFX_PSO_BLEND_ENABLE) ? VK_TRUE : VK_FALSE;
-    cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    cba.srcColorBlendFactor = (flags & HGFX_PSO_PREMULTIPLIED_ALPHA)
+        ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
     cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     cba.colorBlendOp        = VK_BLEND_OP_ADD;
     cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -2993,13 +2994,17 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         HgfxTexture *st = ctx->textures[copy->src_tex_id];
         HgfxBuffer *db = ctx->buffers[copy->dst_buf_id];
         uint32_t mip = copy->mip_layer & 0xFFFFu, layer = copy->mip_layer >> 16;
-        if (!st || !db || !st->texel_bytes || st->samples != 1 || mip >= st->mips || layer >= st->layers ||
+        if (!st || !db || !(st->usage_flags & HGFX_TEX_TRANSFER_SRC)) return HGFX_ERR_INVALID_CMD;
+        const int depth = st->vk_format == VK_FORMAT_D32_SFLOAT;
+        const uint32_t bytes = depth ? 4u : st->texel_bytes;
+        const VkImageAspectFlags aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        if (!bytes || st->samples != 1 || mip >= st->mips || layer >= st->layers ||
             !copy->width || copy->width > hgfx_mip_extent(st->width, mip) ||
             !copy->height || copy->height > hgfx_mip_extent(st->height, mip) ||
-            copy->dst_off % st->texel_bytes || copy->dst_off > db->size ||
-            (uint64_t)copy->width * copy->height > (db->size - copy->dst_off) / st->texel_bytes)
+            copy->dst_off % bytes || copy->dst_off > db->size ||
+            (uint64_t)copy->width * copy->height > (db->size - copy->dst_off) / bytes)
             return HGFX_ERR_INVALID_CMD;
-        vk_transition_image(ctx, cmd, st->image, VK_IMAGE_ASPECT_COLOR_BIT,
+        vk_transition_image(ctx, cmd, st->image, aspect,
             st->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -3008,7 +3013,7 @@ static int32_t vk_exec_cmd(void *user, const HgfxCmdDecoded *c) {
         VkBufferImageCopy reg;
         memset(&reg, 0, sizeof(reg));
         reg.bufferOffset                    = copy->dst_off;
-        reg.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+        reg.imageSubresource.aspectMask     = aspect;
         reg.imageSubresource.mipLevel       = mip;
         reg.imageSubresource.baseArrayLayer = layer;
         reg.imageSubresource.layerCount     = 1;

@@ -541,7 +541,8 @@ fn render_pipeline(
         set(d.os, color, "setPixelFormat:", pixel_format(p.color_format))?
         if (p.flags & PSO_BLEND_ENABLE) != 0 {
             set(d.os, color, "setBlendingEnabled:", 1)?
-            set(d.os, color, "setSourceRGBBlendFactor:", 4)?
+            let src = if p.flags & PSO_PREMULTIPLIED_ALPHA != 0 { 1u64 } else { 4u64 }
+            set(d.os, color, "setSourceRGBBlendFactor:", src)?
             set(d.os, color, "setDestinationRGBBlendFactor:", 5)?
             set(d.os, color, "setSourceAlphaBlendFactor:", 1)?
             set(d.os, color, "setDestinationAlphaBlendFactor:", 5)?

@@ -585,7 +585,6 @@ fn readback(os: Service, mut c: Context, cmd: u64, b: Bytes) -> Result[(), Failu
     let w = u32_at(b, 24)
     let h = u32_at(b, 28)
     if t.samples != 1
-        || aspect(t) != 1
         || u32_at(b, 12) != 0
         || off % 4 != 0
         || w == 0
@@ -597,7 +596,7 @@ fn readback(os: Service, mut c: Context, cmd: u64, b: Bytes) -> Result[(), Failu
     let count = arg(b, 24) * arg(b, 28) * texel_size(t.format)
     let dst = frame_buffer(c, arg(b, 8), 0, off, count)?
     let _ = transition(os, mut c, cmd, arg(b, 4), 32, 6)?
-    fill_region(mut c.scratch.packet, off, w, h)
+    fill_region(mut c.scratch.packet, t, off, w, h)
     frame_issue(
         os,
         "vkCmdCopyImageToBuffer",

@@ -199,7 +199,8 @@ fn graphics_info(layout: u64, pipe: Pipeline, flags: u32) -> Packet {
     if pipe.color != 0 {
         word(mut p, 652, 1)
         ptr(mut p, 656, 680)
-        words(mut p, 680, [flags & 1, 6, 7, 0, 1, 7, 0, 15])
+        let src = if flags & gfx.PSO_PREMULTIPLIED_ALPHA != 0 { 1u32 } else { 6u32 }
+        words(mut p, 680, [flags & 1, src, 7, 0, 1, 7, 0, 15])
     }
     ptr(mut p, 96, 736)
     word(mut p, 736, 27)
