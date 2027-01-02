@@ -226,7 +226,7 @@ comparing runs. Each round uses identical bytes for its four samples.
 
 | Mode | Work in the timed interval |
 |---|---|
-| `cpu` | JavaScript `Uint8Array.indexOf` builds a line index, then binary searches each offset. |
+| `cpu` | Build an LF bitmap and line and column bases for 32-byte blocks. Answer each query with a masked population count and the last set bit. |
 | `serial` | Submit one compute pass per step and wait before recording the next one. |
 | `queued` | Submit each step separately, then await all the completions together. |
 | `batch` | Use `submitDirect` to encode every dispatch into one compute pass and wait once. |

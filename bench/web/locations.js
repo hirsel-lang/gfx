@@ -25,19 +25,33 @@ function reference(source, offsets) {
   return answer;
 }
 
+function population(word) {
+  word -= (word >>> 1) & 0x55555555;
+  word = (word & 0x33333333) + ((word >>> 2) & 0x33333333);
+  return Math.imul((word + (word >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+}
+
 function indexed(source, offsets) {
-  const starts = [0];
-  for (let i = source.indexOf(10); i >= 0; i = source.indexOf(10, i + 1)) starts.push(i + 1);
+  const blocks = (source.length >>> 5) + 1;
+  const masks = new Uint32Array(blocks);
+  const lines = new Uint32Array(blocks);
+  const starts = new Uint32Array(blocks);
+  for (let i = source.indexOf(10); i >= 0; i = source.indexOf(10, i + 1)) masks[i >>> 5] |= 1 << (i & 31);
+  let line = 1, start = 0;
+  for (let b = 0; b < blocks; b++) {
+    lines[b] = line;
+    starts[b] = start;
+    if (masks[b]) {
+      line += population(masks[b]);
+      start = 32 * (b + 1) - Math.clz32(masks[b]);
+    }
+  }
   const answer = new Uint32Array(2 * offsets.length);
   for (let i = 0; i < offsets.length; i++) {
-    let lo = 0, hi = starts.length;
-    while (lo + 1 < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (starts[mid] <= offsets[i]) lo = mid;
-      else hi = mid;
-    }
-    answer[2 * i] = lo + 1;
-    answer[2 * i + 1] = offsets[i] - starts[lo] + 1;
+    const at = offsets[i], b = at >>> 5;
+    const before = masks[b] & ((1 << (at & 31)) - 1);
+    answer[2 * i] = lines[b] + population(before);
+    answer[2 * i + 1] = at + 1 - (before ? 32 * (b + 1) - Math.clz32(before) : starts[b]);
   }
   return answer;
 }
