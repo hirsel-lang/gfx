@@ -12,8 +12,8 @@ fn step(x: f16) -> f16 {
 }
 
 pub fn rounded(i: u32, table: gpu.Read) -> u32 {
-    let x = float.narrow16(float.from_bits32(gpu.load(table, i)))
-    float.to_bits32(float.widen16(step(x)))
+    let x: f16 = float.narrow(float.from_bits32(gpu.load(table, i)))
+    float.to_bits32(float.widen(step(x)))
 }
 
 fn lane(bits: u16) -> u32 {
