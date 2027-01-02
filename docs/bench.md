@@ -207,16 +207,25 @@ try {
 Each 32-byte block produces a count of LF bytes and the byte position after
 the last LF, or zero. The first pass classifies four bytes at once. Masking
 the high bit before adding 127 prevents carry between adjacent bytes.
-A parallel prefix scan doubles the covered distance at each dispatch,
-alternating two buffers. Each merge adds the counts and takes the rightmost
-nonzero position. The final pass reads the preceding prefix and checks
-the remaining bytes of the query's own block. The input is zero padded.
+The 64 invocations in each workgroup exchange these pairs. Each merge adds
+the counts and takes the rightmost nonzero position. Tail lanes contribute
+zero and reach every exchange. The first dispatch writes inclusive prefixes
+within groups of 64 blocks. Each later merge dispatch scans the ends of
+complete groups from the previous level, alternating two buffers.
+
+The lookup takes the number of preceding blocks apart one base-64 digit
+at a time. For each nonzero digit it reads one prefix, from the nearest
+group outward. A slot overwritten two levels later always corresponds to
+an entire lower group, so the lower digit is zero and lookup skips it.
+The last partial block is checked directly. The input is zero padded.
 Buffer lengths, dispatch sizes and offsets are checked before encoding.
 
 The [probe](../tests/web/locations.js) exercises every byte boundary in
 reverse order, duplicate positions, empty files, partial words, block and
 workgroup edges, CRLF, embedded zeros, long lines, consecutive LF bytes,
-malformed UTF-8 and all 65,536 two-byte values. An independent forward
+malformed UTF-8 and all 65,536 two-byte values. A sparse 8 MiB input
+checks the three levels around 2,048, 131,072 and 8,388,608 bytes, including
+the case where a line started several workgroups earlier. An independent forward
 scan checks every returned word. Each of the two scratch buffers and the
 result buffer ends with 64 guarded words.
 
@@ -239,6 +248,7 @@ array. `downloadBytes` includes the guards. The two intermediate arrays stay
 on the device. Setup, poisoning, reference construction and verification
 are outside the interval. Use `{ cycles: 0 }` for one correctness round.
 Keep the raw rows, driver, product hashes, bytes and query counts with
-the results. The scan does extra work proportional to the logarithm of
-the block count. The CPU row measures a browser implementation. This
-workload does not measure native compiler throughput.
+the results. A 4 MiB input takes four dispatches including the lookup.
+The CPU row measures a browser implementation. See the [native comparison](../bench/locations/README.md)
+for the same jobs on Vulkan and Metal against a SIMD CPU index.
+Neither benchmark measures full compiler throughput.

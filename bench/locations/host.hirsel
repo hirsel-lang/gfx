@@ -48,8 +48,8 @@ fn encode(
     )?
     let mut current = slots.left
     let mut next = slots.right
-    let mut distance = 1u32
-    while distance < blocks {
+    let mut distance = 64u32
+    while distance <= blocks {
         gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
         let mut merge: Bytes = list.with_capacity(int.widen(kernel.push_bytes_combine()))
         assert(kernel.pack_combine(
@@ -64,7 +64,7 @@ fn encode(
         gpu.dispatch_checked(
             mut enc,
             combine,
-            groups(blocks, kernel.local_size_combine()[0]),
+            groups(blocks / distance, kernel.local_size_combine()[0]),
             1,
             1,
             merge,
@@ -72,7 +72,7 @@ fn encode(
         let old = current
         current = next
         next = old
-        distance *= 2
+        distance *= 64
     }
     gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
     let mut lookup: Bytes = list.with_capacity(int.widen(kernel.push_bytes_locate()))
@@ -80,7 +80,8 @@ fn encode(
         mut lookup,
         kernel.Args_locate(
             words: kernel.ReadBuffer_locate(slot: slots.words),
-            prefix: kernel.ReadBuffer_locate(slot: current),
+            prefix: kernel.ReadBuffer_locate(slot: slots.left),
+            tiles: kernel.ReadBuffer_locate(slot: slots.right),
             offsets: kernel.ReadBuffer_locate(slot: slots.offsets),
             sites: kernel.WriteBuffer_locate(slot: slots.sites),
             queries,
@@ -269,6 +270,16 @@ fn probes(
         }
         run_case(mut ctx, classify, combine, locate, clock, out, source, all_offsets(n), false)?
     }
+    let mut sparse = list.filled(8388673, 0u8)
+    let mut edges: List[u32] = [8388673, 0, 8388673]
+    for level in [2048u64, 131072u64, 8388608u64] {
+        sparse[level - 1] = 10
+        sparse[level + 32] = 10
+        for offset in level - 65 .. level + 66 {
+            list.push(mut edges, int.narrow(offset))
+        }
+    }
+    run_case(mut ctx, classify, combine, locate, clock, out, sparse, edges, false)?
     Ok(())
 }
 
@@ -294,6 +305,9 @@ fn execute(
         [],
     )?
     let caps = gpu.compute_capabilities(ctx)?
+    assert(kernel.local_size_classify() == [64, 1, 1])
+    assert(kernel.local_size_combine() == [64, 1, 1])
+    assert(kernel.local_size_locate() == [64, 1, 1])
     let metal = caps.backend_id == gpu.BACKEND_METAL
     let ready = host.mono_ns(clock)
     if metal {

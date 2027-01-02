@@ -17,12 +17,33 @@ fn after_lf(bits: u32, at: u32) -> u32 {
     }
 }
 
+fn scan(records: gpu.Write, block: u32, blocks: u32, lines: u32, start: u32) {
+    let lane = gpu.local_index()
+    let mut count = lines
+    let mut last = start
+    let mut distance = 1u32
+    while distance < gpu.workgroup_size() {
+        let left = lane -% distance
+        let earlier = gpu.workgroup_shuffle(last, left)
+        count = count +% gpu.workgroup_shuffle(count, left)
+        if last == 0u32 {
+            last = earlier
+        }
+        distance = distance *% 2u32
+    }
+    if block < blocks {
+        let pos = block *% 2u32
+        gpu.store(records, pos, count)
+        gpu.store(records, pos +% 1u32, last)
+    }
+}
+
 pub fn classify(block: u32, words: gpu.Read, records: gpu.Write, blocks: u32) {
+    let mut count = 0u32
+    let mut last = 0u32
     if block < blocks {
         let start = block *% 8u32
         let mut i = 0u32
-        let mut count = 0u32
-        let mut last = 0u32
         while i < 8u32 {
             let at = start +% i
             let bits = lf_bits(gpu.load(words, at))
@@ -32,33 +53,27 @@ pub fn classify(block: u32, words: gpu.Read, records: gpu.Write, blocks: u32) {
             }
             i = i +% 1u32
         }
-        let pos = block *% 2u32
-        gpu.store(records, pos, count)
-        gpu.store(records, pos +% 1u32, last)
     }
+    scan(records, block, blocks, count, last)
 }
 
-pub fn combine(block: u32, prior: gpu.Read, records: gpu.Write, blocks: u32, distance: u32) {
+pub fn combine(i: u32, prior: gpu.Read, records: gpu.Write, blocks: u32, distance: u32) {
+    let block = (i +% 1u32) *% distance -% 1u32
+    let mut count = 0u32
+    let mut last = 0u32
     if block < blocks {
         let pos = block *% 2u32
-        let mut count = gpu.load(prior, pos)
-        let mut last = gpu.load(prior, pos +% 1u32)
-        if block >= distance {
-            let left = (block -% distance) *% 2u32
-            count = count +% gpu.load(prior, left)
-            if last == 0u32 {
-                last = gpu.load(prior, left +% 1u32)
-            }
-        }
-        gpu.store(records, pos, count)
-        gpu.store(records, pos +% 1u32, last)
+        count = gpu.load(prior, pos)
+        last = gpu.load(prior, pos +% 1u32)
     }
+    scan(records, block, blocks, count, last)
 }
 
 pub fn locate(
     i: u32,
     words: gpu.Read,
     prefix: gpu.Read,
+    tiles: gpu.Read,
     offsets: gpu.Read,
     sites: gpu.Write,
     queries: u32,
@@ -68,10 +83,27 @@ pub fn locate(
         let block = at >> 5u32
         let mut line = 1u32
         let mut start = 0u32
-        if block != 0u32 {
-            let prev = (block -% 1u32) *% 2u32
-            line = line +% gpu.load(prefix, prev)
-            start = gpu.load(prefix, prev +% 1u32)
+        let mut remaining = block
+        let mut stride = 1u32
+        let mut layer = 0u32
+        while remaining != 0u32 {
+            if (remaining & 63u32) != 0u32 {
+                let prev = (remaining *% stride -% 1u32) *% 2u32
+                if layer == 0u32 {
+                    line = line +% gpu.load(prefix, prev)
+                    if start == 0u32 {
+                        start = gpu.load(prefix, prev +% 1u32)
+                    }
+                } else {
+                    line = line +% gpu.load(tiles, prev)
+                    if start == 0u32 {
+                        start = gpu.load(tiles, prev +% 1u32)
+                    }
+                }
+            }
+            remaining = remaining >> 6u32
+            stride = stride *% 64u32
+            layer = layer ^ 1u32
         }
         let mut base = block *% 32u32
         while base < at {

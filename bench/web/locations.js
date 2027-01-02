@@ -99,11 +99,12 @@ export async function measureLocations(device, kernels, source, offsets, { cycle
     }
     step(kernels.classify, { words, records: scratch[0], blocks }, blocks);
     let at = 0;
-    for (let distance = 1; distance < blocks; distance *= 2) {
-      step(kernels.combine, { prior: scratch[at], records: scratch[1 - at], blocks, distance }, blocks);
+    for (let distance = 64; distance <= blocks; distance *= 64) {
+      step(kernels.combine, { prior: scratch[at], records: scratch[1 - at], blocks, distance },
+        Math.floor(blocks / distance));
       at = 1 - at;
     }
-    step(kernels.locate, { words, prefix: scratch[at], offsets: positions, sites, queries }, queries);
+    step(kernels.locate, { words, prefix: scratch[0], tiles: scratch[1], offsets: positions, sites, queries }, queries);
     function download(encoder) {
       encoder.copyBufferToBuffer(sites, 0, readback, 0, siteBytes + tailBytes);
       for (let i = 0; i < 2; i++) {

@@ -24,6 +24,15 @@ export async function locationProbe(device, products) {
     const result = await measureLocations(device, kernels, bytes, offsets, { cycles: 0 });
     checked.push({ size: bytes.length, queries: result.queries, steps: result.steps });
   }
+  const sparse = new Uint8Array(8388673);
+  const edges = [sparse.length, 0, sparse.length];
+  for (const level of [2048, 131072, 8388608]) {
+    sparse[level - 1] = sparse[level + 32] = 10;
+    for (let offset = level - 65; offset <= level + 65; offset++) edges.push(offset);
+  }
+  const deep = await measureLocations(device, kernels, sparse, new Uint32Array(edges), { cycles: 0 });
+  if (deep.steps !== 5) throw Error('Expected three prefix levels between classification and lookup');
+  checked.push({ size: sparse.length, queries: deep.queries, steps: deep.steps });
   for (const bad of [new Uint32Array(), new Uint32Array([0, texture.length + 1]), new Uint32Array([0xffffffff])]) {
     const rejected = await measureLocations(device, kernels, texture, bad, { cycles: 0 })
       .then(() => false, err => err instanceof RangeError);

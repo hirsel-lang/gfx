@@ -55,8 +55,9 @@ empty block covers EOF at a multiple of 64. An independent scalar scan
 and binary search check both implementations after each pair.
 
 The [device host](host.hirsel) uses generated argument packers and
-workgroup sizes. It classifies 32-byte blocks, combines prefix records
-in alternating buffers and reads back the requested locations. All
+workgroup sizes. It classifies 32-byte blocks and uses [64-lane prefix
+scans](../../docs/bench.md) to combine groups in alternating buffers.
+Only the requested locations and guard bytes come back to the CPU. All
 dispatches and their barriers share one submission and one wait. Each
 of the three writable buffers ends with 256 guarded bytes.
 
@@ -64,7 +65,8 @@ of the three writable buffers ends with 256 guarded bytes.
 every offset in reverse order plus repeated endpoints in 22 fixtures.
 These include all two-byte combinations, malformed UTF-8, CRLF, embedded
 zeros, empty input, workgroup boundaries and incomplete final blocks.
-It also checks both corpus sizes.
+Another 396 queries straddle three successive levels of the prefix tree
+in a sparse file. It also checks both corpus sizes.
 
 `measure` uses four warmup pairs followed by 24 measured pairs per size,
 alternating which engine runs first. The first 65,537 source bytes have
