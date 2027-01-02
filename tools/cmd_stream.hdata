@@ -1,0 +1,9 @@
+pkg_v1.Package(
+    name: "local/gfx_cmd_stream",
+    version: "0.1.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [("cmd.hirsel", "gfx_core_cmd"), ("cmd_stream.hirsel", "cmd_stream")],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    program: Some(Program(module: Some("cmd_stream"), grants: Some([Stdout]))),
+)
