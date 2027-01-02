@@ -464,7 +464,7 @@ pub fn artifact(p: Program) -> Result[Artifact, Diagnostic] {
     let take compiled = Compiled(
         entry: string.from(p.name),
         stage: p.stage,
-        words: spirv(p, r, []),
+        words: heap_spirv(p, r),
         metal: metal_source(p, r),
     )
     Ok(Artifact(compiled: take compiled, metadata: take metadata))
@@ -473,17 +473,30 @@ pub fn artifact(p: Program) -> Result[Artifact, Diagnostic] {
 /// Compile just the Vulkan module, without constructing a Metal source string.
 pub fn emit_spirv(p: Program) -> Result[Bytes, Diagnostic] {
     validate(p)?
-    Ok(words_le(spirv(p, resources(p), [])))
+    Ok(words_le(heap_spirv(p, resources(p))))
 }
 
 /// Bind each resource at set 0, binding equal to its push word. Only data words
 /// are loaded from push constants, at their original offsets.
 pub fn emit_spirv_direct(p: Program) -> Result[Bytes, Diagnostic] {
+    let (take binary, _) = direct_spirv(p, false)?
+    Ok(take binary)
+}
+
+/// Return the direct module and (one-based instruction, start byte, exclusive
+/// end byte) for each attributable SPIR-V instruction, in binary order.
+/// Byte offsets start at the magic word. One source can have several ranges.
+pub fn spirv_direct_mapped(p: Program) -> Result[(Bytes, List[(u64, u64, u64)]), Diagnostic] {
+    direct_spirv(p, true)
+}
+
+fn direct_spirv(p: Program, mapped: bool) -> Result[(Bytes, List[(u64, u64, u64)]), Diagnostic] {
     let meta = validated_layout(p)?
     let slots = direct_slots(p.push_words, meta.uses)?
     let mut r = resources(p)
     let take bindings = direct_bindings(p, slots, mut r)?
-    Ok(words_le(spirv(p, r, take bindings)))
+    let (take words, take ranges) = spirv(p, r, take bindings, mapped)
+    Ok((words_le(words), take ranges))
 }
 
 /// Compile just the Metal library source, without constructing a SPIR-V module.

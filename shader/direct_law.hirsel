@@ -144,7 +144,9 @@ fn direct_case(
     ops: List[u32],
     out: Stdout,
 ) -> Result[(), WriteError] {
-    let binary = result.unwrap(shader.emit_spirv_direct(p))
+    let (binary, ranges) = result.unwrap(shader.spirv_direct_mapped(p))
+    assert(binary == result.unwrap(shader.emit_spirv_direct(p)))
+    assert(!list.is_empty(mapped_operations(p, binary, ranges)))
     inspect_direct(binary, expected, push_words, ops)
     let meta = result.unwrap(shader.validated_layout(p))
     let mut row = "\(meta.entry) "
@@ -212,6 +214,10 @@ fn direct_refusal(p: P, instruction: u64, reason: shader.Reason) {
         fail("invalid direct binding accepted")
     }
     assert(d.instruction == instruction && d.reason == reason)
+    let Error(mapped) = shader.spirv_direct_mapped(p) else {
+        fail("invalid mapped direct binding accepted")
+    }
+    assert(mapped.instruction == instruction && mapped.reason == reason)
 }
 
 @test

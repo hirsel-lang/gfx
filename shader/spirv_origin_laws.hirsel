@@ -1,0 +1,165 @@
+//! Decode instruction boundaries independently from the first instruction after the header.
+
+fn mapped_operations(p: P, binary: Bytes, ranges: List[(u64, u64, u64)]) -> List[(u64, u32)] {
+    let mut ops: List[(u64, u32)] = []
+    let mut at = 20u64
+    let mut row = 0u64
+    let mut body = false
+    while at < list.len(binary) {
+        let header: u32 = list.word_le(binary, at)
+        let op = header & 65535
+        let next = at + 4 * int.widen(header >> 16)
+        assert(at < next && next <= list.len(binary))
+        let mut mapped = false
+        if row < list.len(ranges) {
+            let (instruction, start, end) = ranges[row]
+            assert(at <= start)
+            if at == start {
+                assert(instruction > 0 && instruction <= shader.instruction_count(p))
+                assert(end == next)
+                list.push(mut ops, (instruction, op))
+                mapped = true
+                row += 1
+            }
+        }
+        if op == 54 {
+            body = true
+        }
+        if body {
+            match op {
+                54 | 56 | 247 | 248 | 249 | 253 => assert(!mapped),
+                _ => assert(mapped),
+            }
+        } else if mapped {
+            assert(op == 28 || op == 43 || op == 59 || op == 71)
+        }
+        at = next
+    }
+    assert(body && at == list.len(binary) && row == list.len(ranges))
+    take ops
+}
+
+fn origin_case(p: P, expected: List[(u64, u32)], out: Stdout) -> Result[(), WriteError] {
+    let (binary, ranges) = result.unwrap(shader.spirv_direct_mapped(p))
+    assert(binary == result.unwrap(shader.emit_spirv_direct(p)))
+    assert(mapped_operations(p, binary, ranges) == expected)
+    let entry = result.unwrap(shader.validated_layout(p)).entry
+    let mut row = "\(entry) "
+    artifact(mut row, binary)
+    for (instruction, start, end) in ranges {
+        string.push(mut row, " \(instruction),\(start),\(end)")
+    }
+    stdout.write_line(out, row)
+}
+
+@test
+fn spirv_direct_origins(out: Stdout) -> Result[(), WriteError] {
+    let stage: shader.Stage = Compute(x: 8, y: 1, z: 1)
+    origin_case(shader.program("blank", stage, 0), [], out)?
+    let mut p = shader.program("cs_origin", stage, 3)
+    let three = shader.uint(3, mut p)
+    let dst = shader.push(0, mut p)
+    let offset = shader.push(2, mut p)
+    let sum = shader.binary(Add, three, offset, mut p)
+    let local = shader.local(sum, mut p)
+    let carry = shader.binary(Lt, sum, three, mut p)
+    shader.begin_if(carry, mut p)
+    let snapshot = shader.get(local, mut p)
+    shader.store(dst, three, snapshot, mut p)
+    shader.otherwise(mut p)
+    shader.set(local, three, mut p)
+    shader.end(mut p)
+    let done = shader.binary(Eq, three, three, mut p)
+    shader.begin_loop(mut p)
+    shader.break_if(done, mut p)
+    shader.continue_if(carry, mut p)
+    shader.end(mut p)
+    origin_case(
+        p,
+        [
+            (1, 43),
+            (3, 43),
+            (5, 59),
+            (3, 65),
+            (3, 61),
+            (4, 128),
+            (5, 62),
+            (6, 176),
+            (7, 250),
+            (8, 61),
+            (9, 65),
+            (9, 62),
+            (11, 62),
+            (13, 170),
+            (14, 246),
+            (15, 250),
+            (16, 250),
+        ],
+        out,
+    )?
+    let mut f = shader.program("fs_origin", Fragment, 2)
+    let uv = shader.input(Smooth(0), shader.F2, mut f)
+    let tex = shader.push(0, mut f)
+    let sampler = shader.push(1, mut f)
+    let pixel = shader.sample(tex, sampler, uv, mut f)
+    let gain = shader.real(2.0, mut f)
+    let half = shader.unary(RoundF16, gain, mut f)
+    let factor = shader.binary(Mul, gain, half, mut f)
+    let tint = shader.splat(factor, 4, mut f)
+    let color = shader.binary(Add, pixel, tint, mut f)
+    shader.output(Color, color, mut f)
+    origin_case(
+        shader.strict(f),
+        [
+            (1, 71),
+            (7, 71),
+            (9, 71),
+            (10, 71),
+            (1, 59),
+            (5, 43),
+            (10, 59),
+            (1, 61),
+            (4, 61),
+            (4, 61),
+            (4, 86),
+            (4, 87),
+            (6, 115),
+            (6, 115),
+            (7, 133),
+            (8, 80),
+            (9, 129),
+            (10, 62),
+        ],
+        out,
+    )?
+    origin_case(
+        web_tiles(),
+        [
+            (1, 71),
+            (3, 71),
+            (1, 59),
+            (3, 59),
+            (6, 43),
+            (6, 28),
+            (6, 59),
+            (10, 43),
+            (1, 61),
+            (2, 81),
+            (3, 61),
+            (7, 65),
+            (7, 61),
+            (8, 65),
+            (8, 62),
+            (9, 224),
+            (11, 198),
+            (12, 65),
+            (12, 61),
+            (13, 65),
+            (13, 62),
+        ],
+        out,
+    )?
+    let mut discard = shader.program("discard_all", Fragment, 0)
+    shader.discard(mut discard)
+    origin_case(discard, [(1, 4416)], out)
+}

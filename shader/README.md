@@ -40,6 +40,10 @@ For code export, `shader.compile(p)?` exposes the entry, stage, SPIR-V words and
 
 Data at push word `i` keeps byte offset `4 * i`. The stage skips resource words, so they can be left unset. A stage with only resources has no push constant variable. A computed handle, a literal handle or a resource word also used as data produces `BadLayout` at the offending instruction. For the Gfx descriptor heap, use `shader.emit_spirv(p)?` or `shader.artifact(p)?`.
 
+`shader.spirv_direct_mapped(p)?` returns the same binary and a list of `(instruction, start, end)` tuples. Each tuple maps one complete SPIR-V instruction to its one-based Gfx instruction. The zero-based byte range `[start, end)` counts from the beginning of the decoded little-endian module, including the 20-byte header. Ranges follow binary order. A Gfx instruction can appear several times and out of source order because annotations, constants and local declarations can precede their uses.
+
+The map includes port decorations, strict math decorations, data push indices, workgroup array declarations, operation sequences, loop merges and conditional branches. Header and entry metadata, common types and constants, descriptor declarations, generated pointer types, function setup and teardown, labels, selection merges and unconditional branches have no source range. Resource-only push words, `otherwise` and `end` produce no separate entry. Leave a diagnostic in a gap unmapped.
+
 ## Direct Metal bindings
 
 Use `shader.msl_direct_mapped(p)?` for a Metal 3 app that binds each resource on its render or compute encoder. The result contains MSL source and a list of `(instruction, start, end)` tuples. Look up the compiled function by its original entry name. The shader needs no argument buffer.

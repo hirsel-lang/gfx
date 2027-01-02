@@ -919,7 +919,65 @@ fn lower(n: Node, id: u32, p: Program, mut m: Module) noalloc {
     }
 }
 
-fn spirv(p: Program, r: Resources, take bindings: List[DirectBinding]) -> Words {
+type SpirvOrigins {
+    start: u64,
+    cursor: u64,
+    ends: List[(u32, u32)],
+}
+
+fn section_origins(words: Words, mapped: bool, capacity: u64) -> SpirvOrigins {
+    let start = list.len(words)
+    SpirvOrigins(
+        start,
+        cursor: start,
+        ends: if mapped {
+            list.with_capacity(capacity)
+        } else {
+            []
+        },
+    )
+}
+
+fn note_origin(mut origins: SpirvOrigins, words: Words, instruction: u32) noalloc {
+    let end = list.len(words)
+    if end > origins.cursor {
+        assert(list.push_within(mut origins.ends, (instruction, int.narrow(end))))
+        origins.cursor = end
+    }
+}
+
+fn append_origins(
+    origins: SpirvOrigins,
+    words: Words,
+    base: u64,
+    mut ranges: List[(u64, u64, u64)],
+) {
+    let mut at = origins.start
+    for (instruction, end) in origins.ends {
+        while at < int.widen(end) {
+            let header = words[at]
+            let next = at + int.widen(header >> 16)
+            assert(at < next && next <= int.widen(end))
+            let op = header & 65535
+            if op != 32 && op != 247 && op != 248 && op != 249 {
+                list.push(mut ranges, (int.widen(instruction), 4 * (base + at), 4 * (base + next)))
+            }
+            at = next
+        }
+    }
+}
+
+fn heap_spirv(p: Program, r: Resources) -> Words {
+    let (take words, _) = spirv(p, r, [], false)
+    take words
+}
+
+fn spirv(
+    p: Program,
+    r: Resources,
+    take bindings: List[DirectBinding],
+    mapped: bool,
+) -> (Words, List[(u64, u64, u64)]) {
     let count: u32 = int.narrow(list.len(p.nodes))
     let variable_words = option.unwrap(int.checked_mul(4u64, r.constants + r.variables))
     let global_words = option
@@ -948,15 +1006,26 @@ fn spirv(p: Program, r: Resources, take bindings: List[DirectBinding]) -> Words 
     inst4(mut m.body, 54, VOID_ID, ENTRY_ID, 0, FN_TYPE)
     let label = fresh(mut m)
     inst1(mut m.body, 248, label)
+    let mut annotations = section_origins(m.annotations, mapped, list.len(p.nodes))
+    let mut globals = section_origins(m.globals, mapped, r.constants + r.variables)
+    let mut body = section_origins(m.body, mapped, 2 * list.len(p.nodes))
     for i in 0u64 .. list.len(p.nodes) {
         if p.nodes[i].code == LocalVar {
             let index: u32 = int.narrow(i)
             inst3(mut m.body, 59, tid(p.nodes[i].ty) + 48, VALUE_BASE + index + 1, 7)
+            if mapped {
+                note_origin(mut body, m.body, index + 1)
+            }
         }
     }
     for i in 0u64 .. list.len(p.nodes) {
         let index: u32 = int.narrow(i)
         lower(p.nodes[i], VALUE_BASE + index + 1, p, mut m)
+        if mapped {
+            note_origin(mut annotations, m.annotations, index + 1)
+            note_origin(mut globals, m.globals, index + 1)
+            note_origin(mut body, m.body, index + 1)
+        }
     }
     if !m.terminated {
         inst0(mut m.body, 253)
@@ -1007,8 +1076,20 @@ fn spirv(p: Program, r: Resources, take bindings: List[DirectBinding]) -> Words 
         Fragment => inst2(mut out, 16, ENTRY_ID, 7),
         Compute(x, y, z) => inst5(mut out, 16, ENTRY_ID, 17, x, y, z),
     }
+    let mut ranges: List[(u64, u64, u64)] = []
+    if mapped {
+        let prefix = list.len(out)
+        let global_base = prefix + list.len(m.annotations)
+        let body_base = global_base + list.len(m.globals)
+        ranges = list.with_capacity(
+            list.len(annotations.ends) + list.len(globals.ends) + list.len(body.ends),
+        )
+        append_origins(annotations, m.annotations, prefix, mut ranges)
+        append_origins(globals, m.globals, global_base, mut ranges)
+        append_origins(body, m.body, body_base, mut ranges)
+    }
     assert(list.append_within(mut out, m.annotations))
     assert(list.append_within(mut out, m.globals))
     assert(list.append_within(mut out, m.body))
-    take out
+    (take out, take ranges)
 }
