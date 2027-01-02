@@ -416,8 +416,20 @@ fn metal_frame_contract() -> Result[(), GfxError] {
     }
     assert(refused.code == ERR_UNSUPPORTED)
     let expected: Inline[u64, 8] = [70, 71, 80, 81, 55, 252, 10, 115]
+    let rows: Inline[u64, 8] = [32, 32, 32, 32, 32, 32, 8, 64]
+    let mut blit = scene()
+    let readback = fixture([0x00200011, 2, 3, 0, 0, 0, 8, 4])
+    blit.textures[2].desc.usage = TEX_TRANSFER_SRC
     for i in 0u32 .. 8u32 {
         assert(pixel_format(i + 1) == expected[i])
+        blit.textures[2].desc.format = i + 1
+        blit.buffers[3].size = 4 * rows[i]
+        let _ = plan_samples(blit, 0, readback)?
+        blit.buffers[3].size -= 1
+        let Error(e) = plan_samples(blit, 0, readback) else {
+            fail("short readback buffer accepted for Metal pixel format \(expected[i])")
+        }
+        assert(e.code == ERR_INVALID_CMD)
     }
     assert(HEAP_BYTES == 65792)
     assert(buffer_options(8) == 1 && buffer_options(64) == 0 && buffer_options(16) == 32)
