@@ -166,6 +166,138 @@ fn bounded_f32_transfer() -> Result[(), GfxError] {
     Ok(())
 }
 
+@test
+fn abandoned_copies_keep_their_ranges_until_completion() -> Result[(), GfxError] {
+    let memory: Cell[Bytes] = cell.new(list.filled(128, 0u8))
+    let invoke = fn(
+        name: String,
+        args: List[u64],
+        mask: u64,
+        mut p: vulkan.Packet,
+    ) -> Result[u64, vulkan.Failure] {
+        if name == "vkWaitForFences" && args[4] == 42 {
+            return Ok(2)
+        }
+        if name == "vkWaitForFences" && args[4] == 43 {
+            return Ok(0xfffffffcu64)
+        }
+        let base = 0x6200000000u64
+        if name == "vkMapMemory" && args[3] == 128 {
+            list.set_word_le(mut p.data, 0, base)
+            return Ok(0)
+        }
+        if name == "memcpy" || name == "vkCmdCopyBuffer" {
+            let mut data = cell.replace(memory, [])
+            if name == "vkCmdCopyBuffer" {
+                let from: u64 = list.word_le(p.data, 0)
+                let to: u64 = list.word_le(p.data, 8)
+                let size: u64 = list.word_le(p.data, 16)
+                list.copy_within(mut data, from, to, size)
+            } else if mask == 1 {
+                let at = args[1] - base
+                list.copy_from_slice(mut p.data, 0, list.slice(data, at, at + args[2]))
+            } else {
+                assert(mask == 2 && args[2] == list.len(p.data))
+                list.copy_from_slice(mut data, args[0] - base, p.data)
+            }
+            cell.set(memory, take data)
+            return Ok(0)
+        }
+        vulkan.observe_probe(name, args, mask, mut p)
+    }
+    let take backend = open_vulkan(vulkan.Virtual(take invoke, None), 13, 7, FLAG_HEADLESS, "")?
+    let mut ctx = wrap_context(take backend)?
+    let buf = create_buffer(mut ctx, 128, USAGE_READBACK)?
+    let id = buffer_id(buf)
+    let mut a = result.unwrap(frame_alloc.for_buffer(buf, 6))
+    let source = result.unwrap(frame_alloc.alloc(mut a, 64, 16))
+    let base = frame_alloc.offset(source)
+    let mut expected: Bytes = list.filled(128, 0xa5u8)
+    let mut got: Bytes = list.filled(128, 0u8)
+    for i in 0u64 .. 16 {
+        list.set_word_le(mut expected, base + 4 * i, (int.narrow(i) : u32) + 0x12340000)
+    }
+    upload_u8(mut ctx, buf, 0, expected)?
+    let idle = idle_wait_count(ctx)?
+    let mut held: List[(frame_alloc.Allocation, ComputeSubmission)] = []
+    let mut order: List[u64] = [4, 4, 4, 4]
+    for first in 0u64 .. 4 {
+        for second in 0u64 .. 3 {
+            for third in 0u64 .. 2 {
+                list.append(mut order, [first, second, third, 0u64])
+            }
+        }
+    }
+    let pause = fn(_: u64) {}
+    for i in 0u64 .. list.len(order) {
+        let mut stale: Option[(frame_alloc.Allocation, ComputeSubmission)] = None
+        if order[i] < 4 {
+            let (old, ticket) = list.remove(mut held, order[i])
+            assert(frame_alloc.reclaim_submission(mut a, mut ctx, ticket, 1, pause)? == 1)
+            assert(frame_alloc.largest_free(a) == 16)
+            stale = Some((old, ticket))
+        }
+        let h = result.unwrap(frame_alloc.alloc(mut a, 16, 16))
+        let at = frame_alloc.offset(h)
+        assert(at % 16 == 0 && at + 16 <= 128 && (at + 16 <= base || at >= base + 64))
+        for (busy, _) in held {
+            assert(frame_alloc.offset(busy) != at)
+        }
+        let mut enc = gfx_core_cmd.new_encoder(40)
+        let word = i % 16
+        gfx_core_cmd.copy_buffer(mut enc, id, id, base + 4 * word, at + 4, 4)
+        let commands = gfx_core_cmd.finish(take enc)
+        let submission = frame_alloc.submit(mut a, mut ctx, [h], commands)?
+        list.push(mut held, (h, submission))
+        list.set_word_le(mut expected, at + 4, (int.narrow(word) : u32) + 0x12340000)
+        if let Some((old, ticket)) = stale {
+            assert(frame_alloc.offset(old) == at && old != h)
+            assert(frame_alloc.retire(mut a, old, 0) == Error(DoubleRetire))
+            let Error(e) = frame_alloc.reclaim_submission(mut a, mut ctx, ticket, 0, pause) else {
+                fail("an old completion released a newer copy")
+            }
+            assert(e.code == ERR_INVALID_ARG)
+        }
+        if i % 2 == 0 {
+            assert(frame_alloc.reclaim_submission(mut a, mut ctx, submission, 42, pause)? == 0)
+        } else {
+            let Completed = compute_wait(mut ctx, submission, 1, pause)? else {
+                fail("latest submission did not finish")
+            }
+            download_u8(mut ctx, buf, 0, mut got)?
+            assert(got == expected)
+        }
+        assert(frame_alloc.reclaim_through(mut a, 0xffffffffffffffff) == 0)
+        assert(frame_alloc.pending(a) == list.len(held))
+        assert(frame_alloc.used(a) == 64 + 16 * list.len(held))
+        if list.len(held) == 4 {
+            assert(frame_alloc.alloc(mut a, 1, 1) == Error(OutOfSpace))
+        }
+    }
+    for (_, ticket) in held {
+        assert(frame_alloc.reclaim_submission(mut a, mut ctx, ticket, 1, pause)? == 1)
+    }
+    assert(frame_alloc.retire(mut a, source, 0) == Ok(()))
+    assert(frame_alloc.largest_free(a) == 128 && idle_wait_count(ctx)? == idle)
+    let full = result.unwrap(frame_alloc.alloc(mut a, 128, 16))
+    let mut enc = gfx_core_cmd.new_encoder(24)
+    gfx_core_cmd.fill_zero(mut enc, id, 0, 128)
+    let lost = frame_alloc.submit(mut a, mut ctx, [full], gfx_core_cmd.finish(take enc))?
+    let Error(e) = frame_alloc.reclaim_submission(mut a, mut ctx, lost, 43, pause) else {
+        fail("device loss completed a pending copy")
+    }
+    assert(e.code == ERR_DEVICE_LOST)
+    assert(frame_alloc.pending(a) == 1 && frame_alloc.alloc(mut a, 1, 1) == Error(OutOfSpace))
+    destroy(take ctx)
+    let mut fresh = probe_context()?
+    let Error(wrong) = frame_alloc.reclaim_submission(mut a, mut fresh, lost, 1, pause) else {
+        fail("a new device released a lost device's storage")
+    }
+    assert(wrong.code == ERR_INVALID_ARG && frame_alloc.used(a) == 128)
+    destroy(take fresh)
+    Ok(())
+}
+
 fn resize_context(expected_images: u64, expected_pipelines: u64) -> Result[Context, GfxError] {
     let images = cell.new(0u64)
     let pipelines = cell.new(0u64)

@@ -181,6 +181,39 @@ fn conflict(a: Step, b: Step) -> bool noalloc {
     false
 }
 
+fn check_batches(steps: List[Step], plan: graph.Plan) -> Result[(), String] {
+    let count = list.len(steps)
+    let mut batch: List[u64] = list.filled(count, 0)
+    for b in 0u64 .. graph.batch_count(plan) {
+        for id in graph.batch(plan, b) {
+            if id >= count || batch[id] != 0 {
+                return Error("unexpected or repeated pass")
+            }
+            batch[id] = b + 1
+        }
+    }
+    let mut chain: List[u64] = list.filled(count, 0)
+    let mut longest = 0u64
+    for q in 0u64 .. count {
+        if batch[q] != 0 {
+            for p in 0u64 .. q {
+                if batch[p] != 0 && conflict(steps[p], steps[q]) {
+                    if batch[p] >= batch[q] {
+                        return Error("conflicting accesses were reordered or batched together")
+                    }
+                    chain[q] = order.max(chain[q], chain[p])
+                }
+            }
+            chain[q] += 1
+            longest = order.max(longest, chain[q])
+        }
+    }
+    if graph.batch_count(plan) != longest {
+        return Error("wrong number of barriers for the longest chain")
+    }
+    Ok(())
+}
+
 fn plans_keep_meaning(draws: List[(u64, u64, u64)]) -> Result[(), String] {
     let f = declare(draws)?
     let plan = result.unwrap(graph.plan(f.graph))
@@ -205,22 +238,7 @@ fn plans_keep_meaning(draws: List[(u64, u64, u64)]) -> Result[(), String] {
         }
     }
 
-    let mut chain: List[u64] = list.filled(count, 0)
-    let mut longest = 0u64
-    for q in 0u64 .. count {
-        if has(kept, q) {
-            for p in 0u64 .. q {
-                if has(kept, p) && conflict(f.steps[p], f.steps[q]) {
-                    chain[q] = order.max(chain[q], chain[p])
-                }
-            }
-            chain[q] += 1
-            longest = order.max(longest, chain[q])
-        }
-    }
-    if graph.batch_count(plan) != longest {
-        return Error("more barriers than the longest chain needs")
-    }
+    check_batches(f.steps, plan)?
 
     let mut placed: List[graph.Placement] = []
     let mut end = 0u64
@@ -360,6 +378,70 @@ fn overlapping_views_preserve_exact_live_bytes() -> Result[(), gfx.GfxError] {
     Ok(())
 }
 
+@test
+fn aliased_passes_match_serial_word_dependencies() -> Result[(), gfx.GfxError] {
+    let mut ctx = gfx.probe_context()?
+    let data = gfx.create_compute_storage(mut ctx, 4)?
+    let target_buffer = gfx.create_compute_storage(mut ctx, 4)?
+    let mut heap = result.unwrap(frame_alloc.for_buffer(data, 2))
+    let a = result.unwrap(frame_alloc.alloc(mut heap, 8, 8))
+    let b = result.unwrap(frame_alloc.alloc(mut heap, 8, 8))
+    let (left, right) = if frame_alloc.offset(a) == 0 {
+        (a, b)
+    } else {
+        (b, a)
+    }
+    let words: List[List[u64]] = [[], [0, 1], [2, 3], [1, 2], [0, 1, 2, 3], [4, 5, 6, 7]]
+    let ops: List[
+        (u64, u64),
+    ] = [(0, 1), (0, 2), (0, 3), (0, 4), (3, 0), (3, 3), (1, 2), (4, 5), (5, 4)]
+    for first in ops {
+        for second in ops {
+            for third in ops {
+                let mut g = graph.new()
+                let x = result.unwrap(graph.allocation(mut g, heap, left))
+                let y = result.unwrap(graph.allocation(mut g, heap, right))
+                let middle = result.unwrap(graph.buffer(mut g, data, 4, 8))
+                let whole = result.unwrap(graph.buffer(mut g, data, 0, 16))
+                let dst = result.unwrap(graph.buffer(mut g, target_buffer, 0, 16))
+                let views: List[List[graph.Resource]] = [[], [x], [y], [middle], [whole], [dst]]
+                let mut steps: List[Step] = []
+                let mut origin: List[u64] = list.filled(8, 0)
+                let mut live = 0u64
+                for (src, out) in [(0u64, 4u64), first, second, third] {
+                    let id = list.len(steps)
+                    let keep = out == 0
+                    assert(graph.pass(mut g, views[src], views[out], keep) == Ok(id))
+                    list.push(
+                        mut steps,
+                        Step(reads: clone(words[src]), writes: clone(words[out]), keep),
+                    )
+                    let mut inputs = 1u64 << id
+                    for word in words[src] {
+                        inputs |= origin[word]
+                    }
+                    for word in words[out] {
+                        origin[word] = inputs
+                    }
+                    if keep {
+                        live |= inputs
+                    }
+                }
+                for producers in origin {
+                    live |= producers
+                }
+                let plan = result.unwrap(graph.plan(g))
+                for id in 0u64 .. list.len(steps) {
+                    assert(has(graph.passes(plan), id) == (live & (1u64 << id) != 0))
+                }
+                result.unwrap(check_batches(steps, plan))
+            }
+        }
+    }
+    gfx.destroy(take ctx)
+    Ok(())
+}
+
 fn cull_program() -> shader.Program {
     let mut p = shader.program("cull", Compute(x: 32, y: 1, z: 1), 4)
     let input = shader.push(0, mut p)
@@ -400,6 +482,19 @@ fn cull_metadata_orders_clear_dispatch_and_indirect_draw() -> Result[(), gfx.Gfx
     list.put_word_le(mut push, 65u32)
     let swapped: List[(u32, graph.Resource)] = [(0u32, output), (1u32, input), (2u32, indirect)]
     assert(graph.shader_pass(mut g, artifact, push, swapped, false) == Error(WrongBinding(0)))
+    let uniform = gfx.create_buffer(mut ctx, 4, gfx.USAGE_UNIFORM | vulkan.UNMAPPED)?
+    let view_only = result.unwrap(graph.buffer(mut g, uniform, 0, 4))
+    let mut heap = result.unwrap(frame_alloc.for_buffer(blocks, 1))
+    let h = result.unwrap(frame_alloc.alloc(mut heap, 4, 4))
+    let range = result.unwrap(graph.allocation(mut g, heap, h))
+    for (id, binding) in [(gfx.buffer_id(uniform), view_only), (gfx.buffer_id(blocks), range)] {
+        let mut packed = clone(push)
+        list.set_word_le(mut packed, 0, id)
+        let inputs: List[
+            (u32, graph.Resource),
+        ] = [(0u32, binding), (1u32, output), (2u32, indirect)]
+        assert(graph.shader_pass(mut g, artifact, packed, inputs, false) == Error(WrongBinding(0)))
+    }
     let mut bad = clone(push)
     list.set_word_le(mut bad, 4, indirect_id)
     let aliases: List[(u32, graph.Resource)] = [(0u32, input), (1u32, indirect), (2u32, indirect)]
@@ -473,6 +568,8 @@ fn cull_metadata_orders_clear_dispatch_and_indirect_draw() -> Result[(), gfx.Gfx
         fail("missing indirect draw")
     }
     assert(id == indirect_id)
+    let valid: List[(u32, graph.Resource)] = [(0u32, input), (1u32, output), (2u32, indirect)]
+    assert(graph.shader_pass(mut g, artifact, push, valid, false) == Ok(3))
     gfx.destroy_pipeline(mut ctx, take pipeline)?
     gfx.destroy(take ctx)
     Ok(())

@@ -201,6 +201,7 @@ fn binding(
         if found != None
             || view_range.id != id
             || view_range.texture != texture
+            || (!texture && view_range.usage & gfx.USAGE_STORAGE == 0)
             || view_range.first != 0
             || view_range.end != view_range.capacity {
             return Error(WrongBinding(word))
