@@ -224,3 +224,113 @@ fn half_rounding_requires_only_the_selected_stages_device_features() {
         assert(ops == (if half { 2u64 } else { 0u64 }))
     }
 }
+
+@test
+fn wgsl_single_use_operands_keep_both_sites_and_snapshot_order() {
+    let mut p = shader.program("paired", Compute(x: 1, y: 1, z: 1), 1)
+    let target = shader.push(0, mut p)
+    let a = shader.uint(7, mut p)
+    let b = shader.uint(3, mut p)
+    let delta = shader.binary(Sub, a, b, mut p)
+    let again = shader.uint(7, mut p)
+    let product = shader.binary(Mul, delta, again, mut p)
+    let twice = shader.binary(Add, product, product, mut p)
+    let square = shader.binary(Mul, twice, twice, mut p)
+    let rhs = shader.binary(Sub, a, b, mut p)
+    let right = shader.binary(Add, square, rhs, mut p)
+    let value = shader.local(right, mut p)
+    let before = shader.get(value, mut p)
+    shader.set(value, b, mut p)
+    let plus = shader.binary(Add, before, a, mut p)
+    shader.begin_if(shader.binary(Ne, plus, b, mut p), mut p)
+    let inner = shader.binary(Sub, a, b, mut p)
+    shader.set(value, shader.binary(Add, inner, a, mut p), mut p)
+    shader.end(mut p)
+    let current = shader.get(value, mut p)
+    shader.store(target, b, shader.binary(Add, current, right, mut p), mut p)
+
+    let mut precise = shader.strict(shader.program("separate", Fragment, 0))
+    let uv = shader.input(Smooth(0), shader.F2, mut precise)
+    let x = shader.lane(uv, 0, mut precise)
+    let k = shader.real(2.0, mut precise)
+    let scaled = shader.binary(Mul, x, k, mut precise)
+    let total = shader.binary(Add, scaled, k, mut precise)
+    let slope = shader.unary(Ddx, total, mut precise)
+    let channel = shader.binary(Sub, slope, k, mut precise)
+    shader.output(Color, shader.splat(channel, 4, mut precise), mut precise)
+
+    for immediate in [false, true] {
+        let (source, ranges) = result.unwrap(shader.wgsl_mapped(p, immediate))
+        assert(source == result.unwrap(shader.wgsl(p, immediate)))
+        assert(string.contains(source, "let v6 = (v2 - v3) * v2;"))
+        assert(string.contains(source, "let v15 = (v12 + v2) != v3;"))
+        assert(string.contains(source, "let v18 = (v2 - v3) + v2;"))
+        assert(string.contains(source, "let v22 = (v11) + v10;"))
+        let mut previous = 0u64
+        let mut expected = 1u64
+        for (instruction, start, end) in ranges {
+            if expected == 5 {
+                expected += 1
+            }
+            assert(instruction == expected && previous < start && start < end)
+            let text = string.slice(source, start, end)
+            match instruction {
+                4 | 17 => assert(text == "v2 - v3"),
+                6 => assert(text == "* v2;"),
+                7 => assert(text == "let v7 = v6 + v6;"),
+                8 => assert(text == "let v8 = v7 * v7;"),
+                9 => assert(text == "let v9 = v2 - v3;"),
+                10 => assert(text == "let v10 = v8 + v9;"),
+                12 => assert(text == "let v12 = v11;"),
+                13 => assert(text == "v11 = v3;"),
+                14 => assert(text == "v12 + v2"),
+                15 => assert(text == "!= v3;"),
+                18 => assert(text == "+ v2;"),
+                21 => assert(text == "v11"),
+                22 => assert(text == "+ v10;"),
+                23 => assert(text == "hRes0[v3] = v22;"),
+                _ => (),
+            }
+            previous = end
+            expected += 1
+        }
+        assert(expected == shader.instruction_count(p) + 1)
+
+        let separate = result.unwrap(shader.wgsl(precise, immediate))
+        assert(string.contains(separate, "let v4 = v2 * v3;"))
+        assert(string.contains(separate, "let v5 = v4 + v3;"))
+        assert(string.contains(separate, "let v6 = dpdx(v5);"))
+        assert(string.contains(separate, "let v7 = v6 - v3;"))
+    }
+}
+
+@test
+fn wgsl_pairs_keep_selected_half_precision_and_boolean_evaluation() {
+    let mut p = shader.program("narrow_and_check", Compute(x: 1, y: 1, z: 1), 2)
+    let input = shader.push(0, mut p)
+    let output = shader.push(1, mut p)
+    let x = shader.bits(Float, input, mut p)
+    let positive = shader.binary(Gt, x, shader.real(0.0, mut p), mut p)
+    let half = shader.unary(RoundF16, x, mut p)
+    let added = shader.binary(Add, half, x, mut p)
+    let nonzero = shader.binary(Ne, added, x, mut p)
+    let choose = shader.binary(And, nonzero, positive, mut p)
+    shader.begin_if(choose, mut p)
+    shader.store(output, shader.uint(0, mut p), shader.bits(Uint, added, mut p), mut p)
+    shader.end(mut p)
+    let (source, ranges) = result.unwrap(shader.wgsl_mapped(p, false))
+    assert(string.starts_with(source, "enable f16;\n"))
+    assert(string.contains(source, "let v7 = (f32(f16(v3))) + v3;"))
+    assert(string.contains(source, "let v9 = (v7 != v3) & v5;"))
+    assert(!string.contains(source, "&&"))
+    for (id, start, end) in ranges {
+        let span = string.slice(source, start, end)
+        match id {
+            6 => assert(span == "f32(f16(v3))"),
+            7 => assert(span == "+ v3;"),
+            8 => assert(span == "v7 != v3"),
+            9 => assert(span == "& v5;"),
+            _ => (),
+        }
+    }
+}

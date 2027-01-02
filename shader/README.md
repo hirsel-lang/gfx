@@ -38,7 +38,7 @@ For code export, `shader.compile(p)?` exposes the entry, stage, SPIR-V words and
 
 `shader.wgsl(p, false)?` binds each resource in group 0 at its push word index and reads the push block from group 1 binding 0. Use `shader.wgsl(p, true)?` only with immediate address space support. It reads the same words from immediates. Indirect resource selectors fail validation for this backend. Sampled textures require a filterable view. A fetch-only texture also accepts unfilterable floats.
 
-`shader.wgsl_mapped(p, immediates)?` returns the same WGSL plus a list of `(instruction, start, end)` tuples. Each tuple maps the one-based instruction used in diagnostics to a zero-based, half-open UTF-8 byte range in the module. Ranges cover emitted statements and exclude indentation, trailing newlines, signature declarations and generated glue.
+`shader.wgsl_mapped(p, immediates)?` returns the same WGSL plus a list of `(instruction, start, end)` tuples. Each tuple maps the one-based instruction used in diagnostics to a zero-based, half-open UTF-8 byte range in the module. When a single-use left operand folds into the following infix expression, the operand and the operator with its right argument keep separate ranges in instruction order. Other ranges cover whole statements. Indentation, trailing newlines, signature declarations and generated glue are unmapped.
 
 ## Standalone backends
 

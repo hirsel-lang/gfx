@@ -81,6 +81,7 @@ fn wgsl_signature(
     p: Program,
     slots: List[Option[Access]],
     immediates: bool,
+    mut uses: List[u32],
     mut out: String,
 ) -> bool {
     let mut pushed = false
@@ -96,7 +97,7 @@ fn wgsl_signature(
         }
         string.push(mut out, "struct HParams {\n")
         for i in 0u32 .. p.push_words {
-            string.push(mut out, "\tw\(i): u32,\n")
+            string.push(mut out, " w\(i): u32,\n")
         }
         string.push(mut out, "}\n")
         if immediates {
@@ -115,6 +116,11 @@ fn wgsl_signature(
     for i in 0u64 .. list.len(p.nodes) {
         let n = p.nodes[i]
         let id = i + 1
+        for arg in n.args {
+            if arg.id != 0 {
+                uses[arg.id] += 1
+            }
+        }
         if let Input(port) = n.code {
             if !string.is_empty(inputs) {
                 string.push(mut inputs, ", ")
@@ -122,7 +128,7 @@ fn wgsl_signature(
             string.push(mut inputs, "\(wgsl_port(port)) v\(id): \(wgsl_type(n.ty))")
         }
         if let Output(port) = n.code {
-            string.push(mut outputs, "\t\(wgsl_port(port)) a\(id): \(wgsl_type(n.ty)),\n")
+            string.push(mut outputs, " \(wgsl_port(port)) a\(id): \(wgsl_type(n.ty)),\n")
         }
         if let SharedArray(count) = n.code {
             string.push(
@@ -149,7 +155,7 @@ fn wgsl_signature(
         }
         string.push(mut out, "struct \(output) {\n\(outputs)}\n")
         string.push(
-            mut out, "\(stage) fn \(p.name)(\(inputs)) -> \(output) {\n    var dst: \(output);\n",
+            mut out, "\(stage) fn \(p.name)(\(inputs)) -> \(output) {\n var dst: \(output);\n",
         )
         true
     }
@@ -179,16 +185,20 @@ fn wgsl_unary(op: Unary, arg: Value) -> String {
     "\(f.token)(v\(a))"
 }
 
+fn wgsl_operation(op: Binary, kind: Scalar) -> Operation noalloc {
+    let mut f = binary_op(op, kind)
+    if op == And {
+        f.token = "&"
+    } else if op == Or {
+        f.token = "|"
+    }
+    take f
+}
+
 fn wgsl_binary(op: Binary, x: Value, y: Value) -> String {
     let a = x.id
     let b = y.id
-    if op == And {
-        return "v\(a) & v\(b)"
-    }
-    if op == Or {
-        return "v\(a) | v\(b)"
-    }
-    let f = binary_op(op, x.ty.kind)
+    let f = wgsl_operation(op, x.ty.kind)
     if (op == Shl || op == Shr) && x.ty.kind == Sint {
         let unsigned = wgsl_type(Ty(kind: Uint, lanes: x.ty.lanes))
         return "v\(a) \(f.token) \(unsigned)(v\(b))"
@@ -198,6 +208,38 @@ fn wgsl_binary(op: Binary, x: Value, y: Value) -> String {
     } else {
         "\(f.token)(v\(a), v\(b))"
     }
+}
+
+// A sole left operand and the following infix operation can share a statement
+// without reversing the order of either evaluation or source ranges.
+fn wgsl_pair(p: Program, id: u64, literals: Map[(u32, bool), u32]) -> Option[(u64, String)] {
+    let n = view p.nodes[id - 1]
+    let One(_) | Two(_) | Three(_) | Lane(_) | Pack | Cast | Reinterpret | LocalGet = n.code else {
+        return None
+    }
+    if requires_uniform_control(n.code) {
+        return None
+    }
+    for i in id .. list.len(p.nodes) {
+        let next = view p.nodes[i]
+        if let Literal(bits) = next.code && map.get(literals, (bits, next.ty == U)) != None {
+            continue
+        }
+        let Two(op) = next.code else {
+            return None
+        }
+        if int.widen(next.args[0].id) != id
+            || ((op == Shl || op == Shr) && n.ty.kind == Sint)
+            || (p.strict && n.ty.kind == Float && n.code == Two(Mul) && (op == Add || op == Sub)) {
+            return None
+        }
+        let Operation(token: take token, operator, ..) = wgsl_operation(op, n.ty.kind)
+        if operator {
+            return Some((i + 1, take token))
+        }
+        break
+    }
+    None
 }
 
 fn wgsl_load(word: u32, atomic: bool, index: String) -> String {
@@ -222,6 +264,7 @@ fn wgsl_statement(
     n: Node,
     id: u64,
     returns_value: bool,
+    mut binding: bool,
 ) -> Result[String, Diagnostic] {
     let a = n.args[0].id
     let b = n.args[1].id
@@ -324,7 +367,8 @@ fn wgsl_statement(
         Otherwise => return Ok("} else {"),
         End => return Ok("}"),
     }
-    Ok("let v\(id) = \(expr);")
+    binding = true
+    Ok(take expr)
 }
 
 fn wgsl_slots(count: u32, uses: List[BindingUse]) -> Result[List[Option[Access]], Diagnostic] {
@@ -354,13 +398,14 @@ pub fn wgsl(p: Program, immediates: bool) -> Result[String, Diagnostic] {
 }
 
 /// Return WGSL and (one-based instruction, start byte, exclusive end byte) for each
-/// emitted statement. Reused literals keep their first in-scope instruction.
-/// Signature glue, indentation and trailing newlines are unmapped.
+/// emitted statement or folded operand and operation. Reused literals keep their
+/// first in-scope instruction. Generated binding syntax around a folded operand,
+/// signature glue, indentation and trailing newlines are unmapped.
 pub fn wgsl_mapped(
     p: Program,
     immediates: bool,
 ) -> Result[(String, List[(u64, u64, u64)]), Diagnostic] {
-    let mut ranges: List[(u64, u64, u64)] = []
+    let mut ranges: List[(u64, u64, u64)] = list.with_capacity(list.len(p.nodes))
     let take source = wgsl_source(p, immediates, true, mut ranges)?
     Ok((take source, take ranges))
 }
@@ -376,15 +421,17 @@ fn wgsl_source(
         return Error(Diagnostic(instruction: 0, reason: BadName))
     }
     let slots = wgsl_slots(p.push_words, meta.uses)?
-    let mut out = string.new()
+    let mut out = string.with_capacity(24 * list.len(p.nodes))
     if requires_f16(p) { string.push(mut out, "enable f16;\n") }
-    let returns_value = wgsl_signature(p, slots, immediates, mut out)
+    let mut uses = list.filled(list.len(p.nodes) + 1, 0u32)
+    let returns_value = wgsl_signature(p, slots, immediates, mut uses, mut out)
     // Keep literal let bindings in scope. Substituting their text can change
     // WGSL runtime expressions into constant expressions with different rules.
     let mut literals: Map[(u32, bool), u32] = map.new()
     let mut declared: List[(u32, bool)] = []
     let mut scopes: List[u64] = []
     let mut alias = list.filled(list.len(p.nodes) + 1, 0u32)
+    let mut infix = string.new()
     for i in 0u64 .. list.len(p.nodes) {
         let mut n = p.nodes[i]
         if n.code == End || n.code == Otherwise {
@@ -408,23 +455,54 @@ fn wgsl_source(
             }
         }
         alias[id] = id
-        let statement = wgsl_statement(p, slots, n, i + 1, returns_value)?
-        if string.is_empty(statement) {
-            continue
+        let mut binding = false
+        let statement = if string.is_empty(infix) {
+            let text = wgsl_statement(p, slots, n, i + 1, returns_value, mut binding)?
+            if string.is_empty(text) {
+                continue
+            }
+            string.push_fill(mut out, ' ', list.len(scopes) + 1)
+            take text
+        } else {
+            let suffix = "\(infix) v\(n.args[1].id);"
+            infix = string.new()
+            take suffix
         }
-        string.push_fill(mut out, '\t', list.len(scopes) + 1)
-        if mapped {
-            let start = string.byte_len(out)
-            list.push(mut ranges, (i + 1, start, start + string.byte_len(statement)))
+        let mut start = string.byte_len(out)
+        if binding {
+            let mut name = i + 1
+            if uses[id] == 1 {
+                if let Some((next, token)) = wgsl_pair(p, name, literals) {
+                    infix = take token
+                    name = next
+                }
+            }
+            string.push(mut out, "let v")
+            string.push_uint(mut out, name, 10, 0, ' ')
+            string.push(mut out, " = ")
+            if !string.is_empty(infix) {
+                string.push(mut out, "(")
+                start = string.byte_len(out)
+            }
         }
         string.push(mut out, statement)
+        if binding && string.is_empty(infix) {
+            string.push(mut out, ";")
+        }
+        if mapped {
+            list.push(mut ranges, (i + 1, start, string.byte_len(out)))
+        }
+        if !string.is_empty(infix) {
+            string.push(mut out, ") ")
+            continue
+        }
         string.push(mut out, "\n")
         if n.code == BeginIf || n.code == BeginLoop || n.code == Otherwise {
             list.push(mut scopes, list.len(declared))
         }
     }
     if returns_value && p.nodes[list.len(p.nodes) - 1].code != Discard {
-        string.push(mut out, "\treturn dst;\n")
+        string.push(mut out, " return dst;\n")
     }
     string.push(mut out, "}\n")
     Ok(take out)
