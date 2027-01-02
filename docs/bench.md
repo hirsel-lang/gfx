@@ -163,3 +163,82 @@ and comparison stay outside the timed intervals. `inputBytes` and
 `outputBytes` count application payloads during those intervals. Keep
 the chronological `rows` alongside the adapter, driver, product digests
 and browser version.
+
+## Dependent WebGPU dispatches and source locations
+
+[The location kernels](../bench/web/locations.hirsel) convert byte offsets to
+one-based line numbers and byte columns. They take arbitrary byte strings and
+offsets through EOF, including duplicates in any order. Only LF advances a
+line. A byte after the final LF begins a new line. A tab occupies one byte.
+Unicode scalar columns and malformed input diagnostics belong to the caller.
+
+```sh
+mkdir -p target/locations
+for name in classify combine locate; do
+  hirsel build bench/web --gpu "$name.gpu.json" -o "target/locations/$name.json"
+done
+```
+
+Serve the checkout over a secure context. Start with a device that supports
+storage buffers. For the other profile, build all three with
+`--emit web-immediate` and request the [immediate limit](webgpu.md).
+In the browser, load the products and exercise the device first.
+
+```js
+const products = {};
+for (const name of ['classify', 'combine', 'locate']) {
+  products[name] = await (await fetch('./target/locations/' + name + '.json')).json();
+}
+const { locationProbe } = await import('./tests/web/locations.js');
+const { locationKernels, measureLocations } = await import('./bench/web/locations.js');
+const adapter = await navigator.gpu.requestAdapter();
+const device = await adapter.requestDevice();
+try {
+  console.log(await locationProbe(device, products));
+  const kernels = await locationKernels(device, products);
+  const bytes = new Uint8Array(await (await fetch('./bench/web/locations.hirsel')).arrayBuffer());
+  const offsets = Uint32Array.from({ length: bytes.length + 1 }, (_, i) => i);
+  console.log(device.adapterInfo, await measureLocations(device, kernels, bytes, offsets));
+} finally {
+  device.destroy();
+}
+```
+
+Each 32-byte block produces a count of LF bytes and the byte position after
+the last LF, or zero. The first pass classifies four bytes at once. Masking
+the high bit before adding 127 prevents carry between adjacent bytes.
+A parallel prefix scan doubles the covered distance at each dispatch,
+alternating two buffers. Each merge adds the counts and takes the rightmost
+nonzero position. The final pass reads the preceding prefix and checks
+the remaining bytes of the query's own block. The input is zero padded.
+Buffer lengths, dispatch sizes and offsets are checked before encoding.
+
+The [probe](../tests/web/locations.js) exercises every byte boundary in
+reverse order, duplicate positions, empty files, partial words, block and
+workgroup edges, CRLF, embedded zeros, long lines, consecutive LF bytes,
+malformed UTF-8 and all 65,536 two-byte values. An independent forward
+scan checks every returned word. Each of the two scratch buffers and the
+result buffer ends with 64 guarded words.
+
+The [benchmark](../bench/web/locations.js) compares four ways to answer
+the same requests. Use the same source, offsets, device and browser when
+comparing runs. Each round uses identical bytes for its four samples.
+
+| Mode | Work in the timed interval |
+|---|---|
+| `cpu` | JavaScript `Uint8Array.indexOf` builds a line index, then binary searches each offset. |
+| `serial` | Submit one compute pass per step and wait before recording the next one. |
+| `queued` | Submit each step separately, then await all the completions together. |
+| `batch` | Use `submitDirect` to encode every dispatch into one compute pass and wait once. |
+
+Four warmup rounds precede six blocks of four rounds. Orders rotate within
+each block. A small input change between rounds exercises stale-state
+handling. `wallMs` on GPU includes padding, both uploads, argument packing,
+encoding, queue completion, mapping and copying the output into a host
+array. `downloadBytes` includes the guards. The two intermediate arrays stay
+on the device. Setup, poisoning, reference construction and verification
+are outside the interval. Use `{ cycles: 0 }` for one correctness round.
+Keep the raw rows, driver, product hashes, bytes and query counts with
+the results. The scan does extra work proportional to the logarithm of
+the block count. The CPU row measures a browser implementation. This
+workload does not measure native compiler throughput.
