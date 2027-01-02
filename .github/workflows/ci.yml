@@ -88,7 +88,9 @@ jobs:
           ./build/test_cmd_stream "$RUNNER_TEMP/gfx/hirsel_cmd.bin"
 
       - name: Encode a ui_im frame for the UI shader smoke test
-        run: tools/ui-frame.sh hirsel "$RUNNER_TEMP/gfx/ui"
+        run: |
+          hirsel fetch tools/ui_frame --locked
+          tools/ui-frame.sh hirsel "$RUNNER_TEMP/gfx/ui" --offline
 
       - name: Install pinned slangc 2026.23
         run: |
