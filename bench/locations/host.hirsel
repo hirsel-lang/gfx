@@ -1,0 +1,399 @@
+const CORPUS: u64 = 4194303
+
+const GUARD: u64 = 256
+
+fn report(out: Stdout, text: String) {
+    if let Error(_) = stdout.write_line(out, text) {
+        fail("could not write location result")
+    }
+}
+
+type Slots: plain {
+    words: u32,
+    offsets: u32,
+    left: u32,
+    right: u32,
+    sites: u32
+}
+
+fn groups(n: u32, width: u32) -> u32 {
+    1 + (n - 1) / width
+}
+
+fn encode(
+    classify: gpu.Pipeline,
+    combine: gpu.Pipeline,
+    locate: gpu.Pipeline,
+    slots: Slots,
+    blocks: u32,
+    queries: u32,
+) -> Result[Bytes, gpu.GfxError] {
+    let mut enc = gpu.gfx_core_cmd.new_encoder(2048)
+    let mut push: Bytes = list.with_capacity(int.widen(kernel.push_bytes_classify()))
+    assert(kernel.pack_classify(
+        mut push,
+        kernel.Args_classify(
+            words: kernel.ReadBuffer_classify(slot: slots.words),
+            records: kernel.WriteBuffer_classify(slot: slots.left),
+            blocks,
+        ),
+    ))
+    gpu.dispatch_checked(
+        mut enc,
+        classify,
+        groups(blocks, kernel.local_size_classify()[0]),
+        1,
+        1,
+        push,
+    )?
+    let mut current = slots.left
+    let mut next = slots.right
+    let mut distance = 1u32
+    while distance < blocks {
+        gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
+        let mut merge: Bytes = list.with_capacity(int.widen(kernel.push_bytes_combine()))
+        assert(kernel.pack_combine(
+            mut merge,
+            kernel.Args_combine(
+                prior: kernel.ReadBuffer_combine(slot: current),
+                records: kernel.WriteBuffer_combine(slot: next),
+                blocks,
+                distance,
+            ),
+        ))
+        gpu.dispatch_checked(
+            mut enc,
+            combine,
+            groups(blocks, kernel.local_size_combine()[0]),
+            1,
+            1,
+            merge,
+        )?
+        let old = current
+        current = next
+        next = old
+        distance *= 2
+    }
+    gpu.gfx_core_cmd.barrier(mut enc, gpu.gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
+    let mut lookup: Bytes = list.with_capacity(int.widen(kernel.push_bytes_locate()))
+    assert(kernel.pack_locate(
+        mut lookup,
+        kernel.Args_locate(
+            words: kernel.ReadBuffer_locate(slot: slots.words),
+            prefix: kernel.ReadBuffer_locate(slot: current),
+            offsets: kernel.ReadBuffer_locate(slot: slots.offsets),
+            sites: kernel.WriteBuffer_locate(slot: slots.sites),
+            queries,
+        ),
+    ))
+    gpu.dispatch_checked(
+        mut enc,
+        locate,
+        groups(queries, kernel.local_size_locate()[0]),
+        1,
+        1,
+        lookup,
+    )?
+    Ok(gpu.gfx_core_cmd.finish(take enc))
+}
+
+fn run_case(
+    mut ctx: gpu.Context,
+    classify: gpu.Pipeline,
+    combine: gpu.Pipeline,
+    locate: gpu.Pipeline,
+    clock: Clock,
+    out: Stdout,
+    original: Bytes,
+    offsets: List[u32],
+    measure: bool,
+) -> Result[(), gpu.GfxError] {
+    let n = list.len(original)
+    let q = list.len(offsets)
+    let blocks = std.order.max(1u64, (n + 31) / 32)
+    let prefix_bytes = 8 * blocks
+    let site_bytes = 8 * q
+    let input = gpu.USAGE_STORAGE | gpu.USAGE_HOST_RING
+    let output = gpu.USAGE_STORAGE | gpu.USAGE_READBACK
+    let begin = host.mono_ns(clock)
+    let words = gpu.create_buffer(mut ctx, 32 * blocks, input)?
+    let positions = gpu.create_buffer(mut ctx, 4 * q, input)?
+    let left = gpu.create_buffer(mut ctx, prefix_bytes + GUARD, output)?
+    let right = gpu.create_buffer(mut ctx, prefix_bytes + GUARD, output)?
+    let sites = gpu.create_buffer(mut ctx, site_bytes + GUARD, output)?
+    let slots = Slots(
+        words: gpu.storage_words(ctx, words, 0, 8 * blocks)?,
+        offsets: gpu.storage_words(ctx, positions, 0, q)?,
+        left: gpu.storage_words(ctx, left, 0, 2 * blocks)?,
+        right: gpu.storage_words(ctx, right, 0, 2 * blocks)?,
+        sites: gpu.storage_words(ctx, sites, 0, 2 * q)?,
+    )
+    let buffer_ns = host.mono_ns(clock) - begin
+    let padding = list.filled(32 * blocks - n, 0u8)
+    let poison = list.filled(std.order.max(prefix_bytes, site_bytes) + GUARD, 0xabu8)
+    let mut cpu = list.filled(site_bytes, 0u8)
+    let mut device = list.filled(site_bytes + GUARD, 0u8)
+    let mut guard_a = list.filled(GUARD, 0u8)
+    let mut guard_b = list.filled(GUARD, 0u8)
+    let mut source = clone(original)
+    let rounds = if measure {
+        28u64
+    } else {
+        1u64
+    }
+    for round in 0u64 .. rounds {
+        if measure && round == 4 {
+            source = clone(original)
+        } else if measure {
+            let at = (round * 65537) % n
+            source[at] = if source[at] == 10 {
+                0u8
+            } else {
+                10u8
+            }
+        }
+        let expected = reference(source, offsets)
+        gpu.upload_u8(mut ctx, left, 0, list.slice(poison, 0, prefix_bytes + GUARD))?
+        gpu.upload_u8(mut ctx, right, 0, list.slice(poison, 0, prefix_bytes + GUARD))?
+        gpu.upload_u8(mut ctx, sites, 0, list.slice(poison, 0, site_bytes + GUARD))?
+        let mut cpu_ns = 0u64
+        let mut upload_ns = 0u64
+        let mut encode_ns = 0u64
+        let mut wait_ns = 0u64
+        let mut download_ns = 0u64
+        for position in 0u64 .. 2 {
+            let start = host.mono_ns(clock)
+            if round % 2 == position {
+                indexed(source, offsets, mut cpu)
+                cpu_ns = host.mono_ns(clock) - start
+            } else {
+                if n != 0 {
+                    gpu.upload_u8(mut ctx, words, 0, source)?
+                }
+                if !list.is_empty(padding) {
+                    gpu.upload_u8(mut ctx, words, n, padding)?
+                }
+                gpu.upload_u32(mut ctx, positions, 0, offsets)?
+                let uploaded = host.mono_ns(clock)
+                let commands = encode(
+                    classify,
+                    combine,
+                    locate,
+                    slots,
+                    int.narrow(blocks),
+                    int.narrow(q),
+                )?
+                let encoded = host.mono_ns(clock)
+                let submitted = gpu.compute_submit(mut ctx, commands)?
+                if let TimedOut = gpu.compute_wait(
+                    mut ctx,
+                    submitted,
+                    5000000000,
+                    scoped fn(ns: u64) {
+                        std.clock.sleep_ns(clock, ns)
+                    },
+                )? {
+                    fail("location scan timed out")
+                }
+                let done = host.mono_ns(clock)
+                gpu.download_u8(mut ctx, sites, 0, mut device)?
+                gpu.download_u8(mut ctx, left, prefix_bytes, mut guard_a)?
+                gpu.download_u8(mut ctx, right, prefix_bytes, mut guard_b)?
+                let returned = host.mono_ns(clock)
+                upload_ns = uploaded - start
+                encode_ns = encoded - uploaded
+                wait_ns = done - encoded
+                download_ns = returned - done
+            }
+        }
+        verify("cpu", cpu, expected, offsets)
+        verify("gpu", device, expected, offsets)
+        for i in 0u64 .. GUARD {
+            assert(guard_a[i] == 0xab && guard_b[i] == 0xab)
+        }
+        if measure && round >= 4 {
+            let gpu_ns = upload_ns + encode_ns + wait_ns + download_ns
+            report(
+                out, "sample bytes=\(n) queries=\(q) round=\(round - 4) cpu_position=\(round % 2) cpu_ns=\(cpu_ns) gpu_ns=\(gpu_ns) upload_ns=\(upload_ns) encode_ns=\(encode_ns) submit_wait_ns=\(wait_ns) download_ns=\(download_ns)",
+            )
+        }
+    }
+    report(
+        out, "checked bytes=\(n) queries=\(q) rounds=\(rounds) buffer_ns=\(buffer_ns) upload_bytes=\(32 * blocks + 4 * q) download_bytes=\(site_bytes + 3 * GUARD)",
+    )
+    Ok(())
+}
+
+fn probes(
+    mut ctx: gpu.Context,
+    classify: gpu.Pipeline,
+    combine: gpu.Pipeline,
+    locate: gpu.Pipeline,
+    clock: Clock,
+    out: Stdout,
+) -> Result[(), gpu.GfxError] {
+    let utf8 = string.as_bytes("abc\r\n羊😀\0\n\n\rX")
+    let malformed: Bytes = [10, 128, 192, 10, 255, 0, 240, 128, 10]
+    let mut pairs = list.filled(131072, 0u8)
+    for i in 0u64 .. 65536 {
+        pairs[2 * i] = int.narrow(i / 256)
+        pairs[2 * i + 1] = int.narrow(i % 256)
+    }
+    for source in [
+        clone(utf8),
+        take malformed,
+        take pairs,
+        list.filled(257, 0u8),
+        list.filled(129, 10u8),
+    ] {
+        run_case(
+            mut ctx,
+            classify,
+            combine,
+            locate,
+            clock,
+            out,
+            source,
+            all_offsets(list.len(source)),
+            false,
+        )?
+    }
+    let sizes: List[u64] = [0, 1, 2, 3, 4, 5, 31, 32, 33, 63, 64, 65, 2016, 2047, 2048, 2049, 4097]
+    for n in sizes {
+        let mut source = list.filled(n, 0u8)
+        for i in 0u64 .. n {
+            source[i] = utf8[i % list.len(utf8)]
+        }
+        if n != 0 {
+            source[n - 1] = 10
+        }
+        run_case(mut ctx, classify, combine, locate, clock, out, source, all_offsets(n), false)?
+    }
+    Ok(())
+}
+
+fn execute(
+    f: Foreign[gpu.Gfx],
+    clock: Clock,
+    out: Stdout,
+    corpus: Bytes,
+    measure: bool,
+) -> Result[(), gpu.GfxError] {
+    let start = host.mono_ns(clock)
+    let flags = gpu.FLAG_HEADLESS | gpu.FLAG_GPU_REQUIRED
+    let mut ctx = gpu.create(
+        f,
+        8,
+        8,
+        if measure {
+            flags
+        } else {
+            flags | gpu.FLAG_VALIDATION
+        },
+        "",
+        [],
+    )?
+    let caps = gpu.compute_capabilities(ctx)?
+    let metal = caps.backend_id == gpu.BACKEND_METAL
+    let ready = host.mono_ns(clock)
+    if metal {
+        gpu.load_shader_library(mut ctx, string.as_bytes(kernel.msl_classify()))?
+    }
+    let classify = gpu.create_compute_pipeline(
+        mut ctx,
+        kernel.shader_classify(metal),
+        [],
+        kernel.push_bytes_classify(),
+        kernel.local_size_classify(),
+    )?
+    if metal {
+        gpu.load_shader_library(mut ctx, string.as_bytes(kernel.msl_combine()))?
+    }
+    let combine = gpu.create_compute_pipeline(
+        mut ctx,
+        kernel.shader_combine(metal),
+        [],
+        kernel.push_bytes_combine(),
+        kernel.local_size_combine(),
+    )?
+    if metal {
+        gpu.load_shader_library(mut ctx, string.as_bytes(kernel.msl_locate()))?
+    }
+    let locate = gpu.create_compute_pipeline(
+        mut ctx,
+        kernel.shader_locate(metal),
+        [],
+        kernel.push_bytes_locate(),
+        kernel.local_size_locate(),
+    )?
+    let built = host.mono_ns(clock)
+    report(
+        out, "adapter=\(caps.adapter_name) backend=\(caps.backend_id) type=\(caps.device_type) driver=\(caps.driver_version) device_ns=\(ready - start) pipeline_ns=\(built - ready)",
+    )
+    if !measure {
+        probes(mut ctx, classify, combine, locate, clock, out)?
+    }
+    run_case(
+        mut ctx,
+        classify,
+        combine,
+        locate,
+        clock,
+        out,
+        list.slice(corpus, 0, 65537),
+        positions(65537, 2049),
+        measure,
+    )?
+    run_case(
+        mut ctx,
+        classify,
+        combine,
+        locate,
+        clock,
+        out,
+        corpus,
+        positions(CORPUS, 65537),
+        measure,
+    )?
+    if !measure {
+        match gpu.validation_counts(ctx) {
+            Ok(v) => {
+                report(out, "validation errors=\(v.errors) warnings=\(v.warnings)")
+                assert(v.errors == 0)
+            },
+            Error(e) => {
+                assert(e.code == gpu.ERR_UNSUPPORTED)
+                report(out, "validation counters unavailable")
+            },
+        }
+    }
+    gpu.destroy_pipeline(mut ctx, take classify)?
+    gpu.destroy_pipeline(mut ctx, take combine)?
+    gpu.destroy_pipeline(mut ctx, take locate)?
+    gpu.destroy(take ctx)
+    Ok(())
+}
+
+pub fn main(
+    argv: Args,
+    input: Stdin,
+    f: Foreign[gpu.Gfx],
+    clock: Clock,
+    out: Stdout,
+) -> Result[(), String] {
+    let measure = args.get(argv, 0) == Some("measure")
+    if args.len(argv) != 1 || (!measure && args.get(argv, 0) != Some("check")) {
+        return Error("usage: locations check|measure < corpus")
+    }
+    let mut corpus: Bytes = list.with_capacity(CORPUS + 1)
+    while list.len(corpus) <= CORPUS {
+        if (stdin.read(input, mut corpus, Never) ?=> |_| "cannot read source") == 0 {
+            break
+        }
+    }
+    if list.len(corpus) != CORPUS {
+        return Error("expected 4194303 input bytes")
+    }
+    execute(f, clock, out, corpus, measure) ?=> |e| "location scan failed \(e.code) \(e.message)"
+    Ok(())
+}

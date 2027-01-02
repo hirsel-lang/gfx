@@ -1,0 +1,96 @@
+type Block: plain {
+    mask: u64,
+    line: u32,
+    start: u32
+}
+
+fn next_start(mask: u64, base: u64, prior: u32) -> u32 noalloc {
+    if mask == 0 {
+        return prior
+    }
+    int.narrow(base + 64 - int.widen(int.leading_zeros(mask)))
+}
+
+fn indexed(source: Bytes, offsets: List[u32], mut sites: Bytes) {
+    let n = list.len(source)
+    let mut blocks: List[Block] = list.with_capacity(n / 64 + 1)
+    let mut line = 1u32
+    let mut start = 0u32
+    for i in 0u64 .. n / 64 + 1 {
+        let base = i * 64
+        let mask = list.byte_mask(source, base, n, 10)
+        list.push(mut blocks, Block(mask, line, start))
+        line += int.count_ones(mask)
+        start = next_start(mask, base, start)
+    }
+    for i in 0u64 .. list.len(offsets) {
+        let at: u64 = int.widen(offsets[i])
+        let block = blocks[at / 64]
+        let before = block.mask & ((1u64 << (at % 64)) - 1)
+        let from = next_start(before, at & ~63u64, block.start)
+        list.set_word_le(mut sites, 8 * i, block.line + int.count_ones(before))
+        list.set_word_le(mut sites, 8 * i + 4, offsets[i] + 1 - from)
+    }
+}
+
+fn reference(source: Bytes, offsets: List[u32]) -> Bytes {
+    let mut starts: List[u32] = [0]
+    for i in 0u64 .. list.len(source) {
+        if source[i] == 10 {
+            list.push(mut starts, int.narrow(i + 1))
+        }
+    }
+    let mut result: Bytes = list.with_capacity(8 * list.len(offsets))
+    for pos in offsets {
+        assert(int.widen(pos) <= list.len(source))
+        let mut lo = 0u64
+        let mut hi = list.len(starts)
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if starts[mid] <= pos {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        list.put_word_le(mut result, (int.narrow(lo + 1) : u32))
+        list.put_word_le(mut result, pos - starts[lo] + 1)
+    }
+    take result
+}
+
+fn verify(engine: String, actual: Bytes, expected: Bytes, offsets: List[u32]) {
+    assert(list.len(expected) == 8 * list.len(offsets))
+    assert(list.len(actual) >= list.len(expected))
+    for i in 0u64 .. 2 * list.len(offsets) {
+        let want: u32 = list.word_le(expected, 4 * i)
+        let got: u32 = list.word_le(actual, 4 * i)
+        if got != want {
+            fail("\(engine) at offset \(offsets[i / 2]), word \(i) expected \(want), got \(got)")
+        }
+    }
+    for i in list.len(expected) .. list.len(actual) {
+        assert(actual[i] == 0xab)
+    }
+}
+
+fn positions(n: u64, queries: u64) -> List[u32] {
+    let mut offsets: List[u32] = list.with_capacity(queries)
+    for i in 0u64 .. queries {
+        list.push(mut offsets, int.narrow((i * 65537 + 345) % (n + 1)))
+    }
+    offsets[0] = 0
+    offsets[1] = int.narrow(n)
+    offsets[2] = int.narrow(n - 1)
+    take offsets
+}
+
+fn all_offsets(n: u64) -> List[u32] {
+    let mut offsets: List[u32] = list.with_capacity(n + 3)
+    for i in 0u64 .. n + 1 {
+        list.push(mut offsets, int.narrow(n - i))
+    }
+    list.push(mut offsets, 0)
+    list.push(mut offsets, int.narrow(n))
+    take offsets
+}
