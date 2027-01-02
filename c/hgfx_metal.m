@@ -1085,6 +1085,7 @@ static int32_t mtl_exec_cmd(void *user, const HgfxCmdDecoded *c) {
 
     case HGFX_OP_DISPATCH:
         if (!ctx->compute_enc) return HGFX_ERR_INVALID_CMD;
+        if (!c->u.dispatch.group_x || !c->u.dispatch.group_y || !c->u.dispatch.group_z) return HGFX_OK;
         [ctx->compute_enc dispatchThreadgroups:MTLSizeMake(c->u.dispatch.group_x, c->u.dispatch.group_y, c->u.dispatch.group_z)
                          threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         return HGFX_OK;

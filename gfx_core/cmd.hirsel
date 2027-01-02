@@ -316,6 +316,7 @@ pub fn push_const(
     Ok(())
 }
 
+/// An empty direct grid performs no work. The compute pipeline must still be bound.
 pub fn dispatch(mut enc: Encoder, gx: u32, gy: u32, gz: u32) {
     enc.storage_epoch = unique.new()
     list.put_word_le(mut enc.buf, OP_DISPATCH)

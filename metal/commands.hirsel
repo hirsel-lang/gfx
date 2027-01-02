@@ -632,15 +632,16 @@ fn lower(
                 let size = e.local_size
                 let threads = Triple(int.widen(size[0]), int.widen(size[1]), int.widen(size[2]))
                 if op == 6 {
-                    issue(
-                        e,
-                        "dispatchThreadgroups:threadsPerThreadgroup:",
-                        inline
-                            .as_list([
-                            Triple(int.widen(a), int.widen(u(b, i + 8)), int.widen(u(b, i + 12))),
-                            threads,
-                        ]),
-                    )?
+                    let y = u(b, i + 8)
+                    let z = u(b, i + 12)
+                    if a != 0 && y != 0 && z != 0 {
+                        let groups = Triple(int.widen(a), int.widen(y), int.widen(z))
+                        issue(
+                            e,
+                            "dispatchThreadgroups:threadsPerThreadgroup:",
+                            inline.as_list([groups, threads]),
+                        )?
+                    }
                 } else {
                     let off = wide(b, i + 8)
                     let src = buffer(t, a, off, 12)?

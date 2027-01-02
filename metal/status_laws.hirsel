@@ -1,3 +1,11 @@
+fn fixture(words: List[u32]) -> Bytes {
+    let mut raw: Bytes = []
+    for i in 0 .. list.len(words) {
+        list.put_word_le(mut raw, words[i])
+    }
+    take raw
+}
+
 @test
 fn command_buffer_lifecycle() {
     for pending in [0u64, 1u64, 2u64, 3u64] {
@@ -23,16 +31,26 @@ fn pipeline_workgroups() -> Result[(), GfxError] {
     )
     let _ = install(mut t, 1, StateObject(obj: 12, depth: 0, cull: 0, local_size: Some([8, 1, 1])))
     let _ = install(mut t, 2, StateObject(obj: 13, depth: 0, cull: 0, local_size: Some([2, 3, 4])))
-    let mut packets: Bytes = []
-    for slot in [1u32, 2u32, 1u32] {
-        let sequence: Inline[
-            u32,
-            10,
-        ] = [0x00080004, slot, 0x00100006, 3, 5, 7, 0x00100007, 1, 16, 0]
-        for word in sequence {
-            list.put_word_le(mut packets, word)
-        }
+    let Error(e) = plan_samples(t, 0, fixture([0x00100006, 0, 0, 0])) else {
+        fail("unbound empty dispatch accepted")
     }
+    assert(e.code == ERR_INVALID_CMD)
+    let mut words: List[u32] = []
+    for slot in [1u32, 2u32, 1u32] {
+        list.append(mut words, [0x00080004, slot])
+        for mask in 0u32 .. 8u32 {
+            let mut extent: Inline[u32, 3] = [3, 5, 7]
+            for axis in 0u32 .. 3u32 {
+                if mask & (1u32 << axis) != 0 {
+                    extent[axis] = 0
+                }
+            }
+            list.push(mut words, 0x00100006)
+            list.append(mut words, inline.as_list(extent))
+        }
+        list.append(mut words, [0x00100007, 1, 16, 0])
+    }
+    let packets = fixture(words)
     let mut calls: List[u64] = []
     lower(
         t,

@@ -341,7 +341,7 @@ jobs:
             build/obj/hgfx_cmd.o build/obj/hgfx_display.o build/obj/hgfx_clipboard.o build/obj/hgfx_win_macos.o build/obj/hgfx_metal.o build/obj/hgfx_metal_validation.o \
             -framework Metal -framework QuartzCore -framework Cocoa -framework GameController -framework Foundation \
             -lm -o build/test_metal_smoke
-          ./build/test_metal_smoke shaders/out/hgfx_shaders.metallib
+          MTL_DEBUG_LAYER=1 ./build/test_metal_smoke shaders/out/hgfx_shaders.metallib
           clang -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer \
             -Wall -Wextra -Werror -Wno-unused-parameter \
             -Ic tests/c/test_context_lifecycle.c \

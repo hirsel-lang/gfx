@@ -357,7 +357,11 @@ fn compute_artifact_limits() -> Result[(), GfxError] {
     let exact = result.unwrap(shader.artifact(kernel))
     let pipe = create_checked_compute_pipeline(mut ctx, exact)?
     check_dispatch(pipe, [1, 2, 65535], 8)?
-    assert(!result.is_ok(check_dispatch(pipe, [1, 0, 1], 8)))
+    for axis in 0u64 .. 3 {
+        let mut groups = [1u32; 3]
+        groups[axis] = 0
+        assert(!result.is_ok(check_dispatch(pipe, groups, 8)))
+    }
     assert(!result.is_ok(check_dispatch(pipe, [1, 1, 65536], 8)))
     assert(!result.is_ok(check_dispatch(pipe, [1, 2, 3], 12)))
     let _ = shader.shared_word(mut kernel)

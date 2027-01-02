@@ -1,11 +1,3 @@
-fn fixture(words: List[u32]) -> Bytes {
-    let mut raw: Bytes = []
-    for i in 0 .. list.len(words) {
-        list.put_word_le(mut raw, words[i])
-    }
-    take raw
-}
-
 fn scene() -> Tables {
     let mut t = tables()
     t.heap = 100

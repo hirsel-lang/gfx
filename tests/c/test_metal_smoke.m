@@ -172,6 +172,9 @@ static void test_generated_compute(HgfxContext *ctx) {
         }
         cmd_bind_compute(&cb, hgfx_pipeline_id(exchange));
         cmd_push_const(&cb, HGFX_STAGE_COMPUTE, 0, &slot, sizeof(slot));
+        for (unsigned mask = 1; mask < 8; ++mask) {
+            cmd_dispatch(&cb, mask & 1 ? 0 : words / lanes, mask & 2 ? 0 : 1, mask & 4 ? 0 : 1);
+        }
         cmd_dispatch(&cb, words / lanes, 1, 1);
         if (step == 2) {
             cmd_bind_compute(&cb, hgfx_pipeline_id(numbers));
