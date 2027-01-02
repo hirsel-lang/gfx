@@ -96,7 +96,7 @@ fn wgsl_signature(
         }
         string.push(mut out, "struct HParams {\n")
         for i in 0u32 .. p.push_words {
-            string.push(mut out, "    w\(i): u32,\n")
+            string.push(mut out, "\tw\(i): u32,\n")
         }
         string.push(mut out, "}\n")
         if immediates {
@@ -122,7 +122,7 @@ fn wgsl_signature(
             string.push(mut inputs, "\(wgsl_port(port)) v\(id): \(wgsl_type(n.ty))")
         }
         if let Output(port) = n.code {
-            string.push(mut outputs, "    \(wgsl_port(port)) a\(id): \(wgsl_type(n.ty)),\n")
+            string.push(mut outputs, "\t\(wgsl_port(port)) a\(id): \(wgsl_type(n.ty)),\n")
         }
         if let SharedArray(count) = n.code {
             string.push(
@@ -351,7 +351,8 @@ pub fn wgsl(p: Program, immediates: bool) -> Result[String, Diagnostic] {
 }
 
 /// Return WGSL and (one-based instruction, start byte, exclusive end byte) for each
-/// emitted statement. Signature glue, indentation and trailing newlines are unmapped.
+/// emitted statement. Reused literals keep their first in-scope instruction.
+/// Signature glue, indentation and trailing newlines are unmapped.
 pub fn wgsl_mapped(
     p: Program,
     immediates: bool,
@@ -374,17 +375,40 @@ fn wgsl_source(
     let slots = wgsl_slots(p.push_words, meta.uses)?
     let mut out = string.new()
     let returns_value = wgsl_signature(p, slots, immediates, mut out)
-    let mut depth = 1u64
+    // Keep literal let bindings in scope. Substituting their text can change
+    // WGSL runtime expressions into constant expressions with different rules.
+    let mut literals: Map[(u32, bool), u32] = map.new()
+    let mut declared: List[(u32, bool)] = []
+    let mut scopes: List[u64] = []
+    let mut alias = list.filled(list.len(p.nodes) + 1, 0u32)
     for i in 0u64 .. list.len(p.nodes) {
-        let n = p.nodes[i]
+        let mut n = p.nodes[i]
+        if n.code == End || n.code == Otherwise {
+            let start = option.unwrap(list.pop(mut scopes))
+            while list.len(declared) > start {
+                let _ = map.remove(mut literals, option.unwrap(list.pop(mut declared)))
+            }
+        }
+        let id: u32 = int.narrow(i + 1)
+        if let Literal(bits) = n.code {
+            let key = (bits, n.ty == U)
+            if let Some(previous) = map.get(literals, key) {
+                alias[id] = previous
+                continue
+            }
+            map.insert(mut literals, key, id)
+            list.push(mut declared, key)
+        } else {
+            for k in 0u64 .. 4u64 {
+                n.args[k].id = alias[n.args[k].id]
+            }
+        }
+        alias[id] = id
         let statement = wgsl_statement(p, slots, n, i + 1, returns_value)?
         if string.is_empty(statement) {
             continue
         }
-        if n.code == End || n.code == Otherwise {
-            depth -= 1
-        }
-        string.push_fill(mut out, ' ', 4 * depth)
+        string.push_fill(mut out, '\t', list.len(scopes) + 1)
         if mapped {
             let start = string.byte_len(out)
             list.push(mut ranges, (i + 1, start, start + string.byte_len(statement)))
@@ -392,11 +416,11 @@ fn wgsl_source(
         string.push(mut out, statement)
         string.push(mut out, "\n")
         if n.code == BeginIf || n.code == BeginLoop || n.code == Otherwise {
-            depth += 1
+            list.push(mut scopes, list.len(declared))
         }
     }
     if returns_value && p.nodes[list.len(p.nodes) - 1].code != Discard {
-        string.push(mut out, "    return dst;\n")
+        string.push(mut out, "\treturn dst;\n")
     }
     string.push(mut out, "}\n")
     Ok(take out)
