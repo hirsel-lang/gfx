@@ -1145,6 +1145,18 @@ pub fn set_cursor_locked(mut ctx: Context, locked: bool) -> Result[(), GfxError]
     Ok(())
 }
 
+/// The HWND of a Windows window. A program attaches its UI Automation tree to it with
+/// `com.attach`, on the same thread. Every other desktop is Unsupported.
+pub fn window_handle(ctx: Context) -> Result[u64, GfxError] {
+    match ctx.backend {
+        Mac(_) => Error(unsupported()),
+        Vk(v) => match v.desktop {
+            Offscreen | Wayland(_) => Error(unsupported()),
+            Win32(w) => Ok(vulkan.win32_handle(v.os, w) ?=> map_failure),
+        },
+    }
+}
+
 pub fn get_surface_info(mut ctx: Context) -> Result[SurfaceInfo, GfxError] {
     match ctx.backend {
         Mac(mut m) => {

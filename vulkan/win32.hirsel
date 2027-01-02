@@ -1,5 +1,5 @@
-//! The Win32 window. The runtime owns the window procedure and queues its messages in client
-//! pixels. This file turns them into gfx's logical units and events.
+//! The Win32 window. `message.hirsel` decides what each of its messages does and queues events in
+//! client pixels. This file turns them into gfx's logical units and events.
 
 pub opaque type Win32 {
     token: u64,
@@ -10,12 +10,14 @@ pub opaque type Win32 {
     resized: bool,
     rescaled: bool,
     lock: bool,
+    focused: bool,
     key: u32,
     seen_ns: u64,
     input: Input
 }
 
 type WindowState {
+    handle: u64,
     width: u32,
     height: u32,
     dpi: u32,
@@ -38,6 +40,7 @@ fn win32_window(token: u64) -> Win32 {
         resized: false,
         rescaled: false,
         lock: false,
+        focused: false,
         key: 0,
         seen_ns: 0,
         input: empty_input(),
@@ -78,16 +81,18 @@ fn win32_text(text: Bytes, limit: u64) -> Result[Packet, Failure] {
 }
 
 fn win32_state(os: Service, token: u64) -> Result[WindowState, Failure] {
-    let mut p = block(16)
+    let mut p = block(108)
     let _ = call(os, "window.state", [token, 0], 2, mut p)?
     let dpi = u32_at(p.data, 8)
     let flags = u32_at(p.data, 12)
+    let size = u32_at(p.data, 16)
     if dpi == 0 {
         return Error(Invalid)
     }
     Ok(WindowState(
-        width: u32_at(p.data, 0),
-        height: u32_at(p.data, 4),
+        handle: arg(p.data, 0) | arg(p.data, 4) << 32,
+        width: size & 0xffff,
+        height: size >> 16,
         dpi: dpi,
         minimized: flags & 1 != 0,
         focused: flags & 2 != 0,
@@ -207,6 +212,17 @@ fn win32_drain(os: Service, mut w: Win32) -> Result[u64, Failure] {
 fn win32_refresh(os: Service, mut w: Win32) -> Result[(), Failure] {
     let _ = raw(os, "window.pump", [])?
     let mut state = win32_state(os, w.token)?
+    if state.focused != w.focused {
+        w.focused = state.focused
+        // A window that set its display's mode gives the display back with the focus.
+        let turn = if state.focused { 4u64 } else { 3 }
+        let placed = raw(os, "window.place", [w.token, turn, 0, 0, 0, 0])
+        let refused = if let Error(Invalid) = placed { true } else { false }
+        if !refused {
+            let _ = placed?
+        }
+        state = win32_state(os, w.token)?
+    }
     if w.lock && state.focused && !state.captured {
         let _ = raw(os, "cursor.lock", [w.token, 1])?
         state.captured = true
@@ -521,6 +537,11 @@ pub fn win32_lock(os: Service, mut w: Win32, locked: bool) -> Result[(), Failure
         let _ = raw(os, "cursor.lock", [w.token, 0])?
     }
     win32_refresh(os, mut w)
+}
+
+/// The HWND, which `com.attach` takes to give the window an accessible tree.
+pub fn win32_handle(os: Service, w: Win32) -> Result[u64, Failure] {
+    Ok(win32_state(os, w.token)?.handle)
 }
 
 pub fn win32_surface_info(

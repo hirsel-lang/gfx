@@ -109,7 +109,9 @@ operations (201–213), core interface tokens (214–219 and 222–228), dispatc
 (220), queue (221) and xkbcommon (301–308). The Wayland transport also
 handles 101, 105–107 and 109–112. On Windows, case 48 creates a Win32 surface
 and cases 331–340 are the window, cursor, display and clipboard packets that
-`win32.hirsel` sends.
+`win32.hirsel` sends. `message.hirsel` is the window's message policy. Its contract in
+`hirsel.hdata` lists the messages it handles and the user32 calls it may ask for, and
+Windows calls it through a generated C callback.
 
 Direct mapped reads and direct shared writes require a retired device. A slot-owned write
 uses case 108 with mask 2 and four words `[address, 0, size, fence]`. Use the

@@ -474,7 +474,7 @@ fn layout_ok(name: String, a: List[u64], mask: u64, p: Packet) -> bool {
             && (u32_at(b, 4) == 1 || u32_at(b, 4) == 5),
         "wl_proxy_marshal_array_flags" => marshal_ok(a, p),
         "window.open" => list.is_empty(p.pointers) && n <= 4096 && b[n - 1] == 0,
-        "window.state" => plain_data(p, 16),
+        "window.state" => plain_data(p, 108),
         "display.list" => plain_data(p, 40 * 64),
         "display.modes" => list.is_empty(p.pointers) && n % 12 == 0 && n <= 12 * 65536,
         "clipboard.read" | "clipboard.write" => list.is_empty(p.pointers) && n <= 16 * 1024 * 1024,

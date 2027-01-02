@@ -50,7 +50,9 @@ fn win32_service() -> Service {
         mut p: Packet,
     ) -> Result[u64, Failure] {
         if name == "window.state" {
-            words(mut p, 0, [1500, 900, 144, 2])
+            words(mut p, 0, [0x50, 0, 144, 2, 1500 | 900 << 16])
+        } else if name == "window.place" {
+            assert(args[1] == 4)
         } else {
             assert(name == "window.pump")
         }
