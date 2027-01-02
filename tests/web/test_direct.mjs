@@ -20,20 +20,22 @@ function deferred() {
 function fixture() {
   const buffers = [], completions = [], bound = [], sources = [], layouts = [];
   const renders = [], groups = [], immediates = [], loss = deferred();
+  const kernels = [], dispatches = [];
   let depth = 0;
   async function compile({ module }) {
     if (module === 'invalid') throw new Error('incompatible pipeline');
     return { module, getBindGroupLayout: index => ({ index, module }) };
   }
   const device = {
-    limits: { maxImmediateSize: 0 },
+    limits: { maxImmediateSize: 0, maxComputeWorkgroupSizeX: 256, maxComputeWorkgroupSizeY: 256,
+      maxComputeWorkgroupSizeZ: 64, maxComputeInvocationsPerWorkgroup: 256, maxComputeWorkgroupsPerDimension: 65535 },
     lost: loss.promise,
     pushErrorScope(type) { assert.equal(type, 'validation'); assert.equal(++depth, 1); },
     popErrorScope() { assert.equal(--depth, 0); return Promise.resolve(null); },
     createBindGroupLayout: ({ entries }) => entries,
     createPipelineLayout: layout => layout,
     createShaderModule({ code }) { sources.push(code); return code; },
-    createComputePipelineAsync: plan => compile(plan.compute),
+    createComputePipelineAsync(plan) { kernels.push(plan); return compile(plan.compute); },
     createRenderPipelineAsync(plan) { renders.push(plan); return compile(plan.fragment); },
     createBuffer({ size, mappedAtCreation }) {
       assert(mappedAtCreation);
@@ -43,13 +45,15 @@ function fixture() {
       return buffer;
     },
     createBindGroup({ layout, entries }) { layouts.push(layout); return entries; },
-    createCommandEncoder: () => ({ finish() { return {}; } }),
+    createCommandEncoder: () => ({ beginComputePass: () => pass, finish() { return {}; } }),
     queue: {
       submit() { completions.push(deferred()); },
       onSubmittedWorkDone() { return completions.at(-1).promise; },
     },
   };
   const pass = {
+    end() {},
+    dispatchWorkgroups(...groups) { dispatches.push(groups); },
     setPipeline(pipeline) { bound.push(pipeline.module); },
     setImmediates(offset, bytes) { assert.equal(offset, 0); immediates.push(bytes.slice().buffer); },
     setBindGroup(index, entries) {
@@ -57,7 +61,7 @@ function fixture() {
       if (index === 1) assert.equal(entries[0].resource.buffer, buffers.at(-1));
     },
   };
-  return { device, buffers, completions, bound, sources, layouts, pass, renders, groups, immediates, loss };
+  return { device, buffers, completions, bound, sources, layouts, pass, renders, groups, immediates, loss, kernels, dispatches };
 }
 
 const original = '// requires immediate_address_space;\n@compute @workgroup_size(1) fn cs() {}';
@@ -107,7 +111,7 @@ const targets = [{ format: 'rgba8unorm' }];
 
 function seal(pair) {
   const shape = ({ source, ...layout }) => JSON.stringify(layout);
-  const wire = [pair.product, shape(pair.vertex), shape(pair.fragment)].join('\n');
+  const wire = [pair.product, ...(pair.compute ? [shape(pair.compute)] : [shape(pair.vertex), shape(pair.fragment)])].join('\n');
   pair.interface = createHash('sha256').update(wire).digest('hex');
   return pair;
 }
@@ -120,7 +124,7 @@ function pair(product = 'web') {
     vertex: { entry: 'screen', fields: structuredClone(fields.slice(0, 4)), ports: [['out', 'position', 'f32', 4]],
       uses: [[0, 'fetch'], [1, 'fetch'], [2, 'read']], push_bytes: 16, source: 'vertex source' },
     fragment: { entry: 'paint', fields, ports: [['out', 'color', 'f32', 4]],
-      uses: [[0, 'sample'], [2, 'read'], [6, 'sampler'], [7, 'write'], [8, 'atomic']], push_bytes: 40,
+      uses: [[0, 'sample'], [2, 'read'], [6, 'sampler'], [7, 'write'], [8, 'atomic'], [8, 'read'], [8, 'write']], push_bytes: 40,
       source: 'fragment source' },
   });
 }
@@ -225,7 +229,7 @@ test('malformed interfaces and mixed contracts fail before compilation or record
     { extra: 0 }, { scale: '1' }, { scale: NaN }, { scale: 1e99 }, { count: -1 }, { count: 0x100000000 },
     { bias: 0x80000000 }, { bias: -0x80000001 }, { count: 0.5 }, { bias: true }, { unused: null },
     { image: args.filter, filter: args.image }, { filter: args.mask }, { points: args.mask }, { out: { buffer: args.out } },
-    { out: args.points }, { total: args.out },
+    { out: args.points }, { total: args.out }, { unused: args.out },
   ]) {
     await assert.rejects(pipeline.submit({ args: { ...args, ...change } }, never), TypeError);
   }
@@ -290,4 +294,106 @@ test('device loss during reload rejects late success and retains storage until q
   completions[0].finish();
   await assert.rejects(pending, /device lost: reset/);
   assert(buffers[0].destroyed);
+});
+
+function kernel(stage = 'map', product = 'web') {
+  const fields = [['input', 'ReadBuffer'], ['gain', 'f32'], ['output', 'WriteBuffer']];
+  if (stage === 'map') fields.splice(2, 1, ['map_output', 'WriteBuffer'], ['map_count', 'u32']);
+  return seal({ product, compute: { entry: 'scale', fields, ports: [['in', 'grid', 'u32', 3]],
+    uses: [[0, 'read'], [2, 'write']], push_bytes: 4 * fields.length, stage,
+    workgroup: stage === 'map' ? [64, 1, 1] : [8, 8, 2], source: 'compute source' } });
+}
+
+function sized(size) { return Object.assign(new GPUBuffer(), { size }); }
+
+test('a linked map derives dispatch, writes only named words and checks capacity before recording', async () => {
+  for (const product of ['web', 'web-immediate']) {
+    const { device, buffers, groups, completions, immediates, kernels, dispatches } = fixture();
+    device.limits.maxImmediateSize = 64;
+    const pipeline = await createDirectPipeline(device, { linked: kernel('map', product) });
+    assert.equal(kernels[0].compute.entryPoint, 'scale');
+    assert.deepEqual(kernels[0].layout.bindGroupLayouts[0], [
+      { binding: 0, visibility: 4, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: 4, buffer: { type: 'storage' } },
+    ]);
+    if (product === 'web') assert.equal(kernels[0].layout.bindGroupLayouts[1][0].visibility, 4);
+    for (const count of [0, 1, 63, 64, 65, 64 * 65535]) {
+      const input = sized(count * 4);
+      const args = { map_output: sized(count * 4), gain: 0.5, map_count: count, input };
+      const before = completions.length;
+      await assert.rejects(pipeline.dispatch({ ...args, map_output: input }), /aliased/);
+      await assert.rejects(pipeline.dispatch(args, [1, 1, 1]), TypeError);
+      await assert.rejects(pipeline.dispatch({ ...args, map_count: count + 1 }), /too small/);
+      assert.equal(completions.length, before);
+      const pending = pipeline.dispatch(args);
+      if (!count) {
+        await pending;
+        assert.equal(completions.length, before);
+        assert.equal(dispatches.length, 0);
+        continue;
+      }
+      assert.equal(completions.length, before + 1);
+      assert.deepEqual(dispatches.at(-1), [Math.ceil(count / 64), 1, 1]);
+      assert.equal(groups.at(-1)[1].resource.buffer, args.map_output);
+      assert.deepEqual([...new Uint32Array(buffers.at(-1)?.data ?? immediates.at(-1))],
+        [0, 0x3f000000, 0, count]);
+      completions.at(-1).finish();
+      await pending;
+    }
+    const tooMany = 64 * 65535 + 1;
+    await assert.rejects(pipeline.dispatch({ input: sized(4), gain: 1, map_output: sized(4 * tooMany),
+      map_count: tooMany }), /workgroup count/);
+    assert.equal(dispatches.length, 5);
+  }
+});
+
+test('general compute dispatch requires all dimensions and captures the active pipeline once', async () => {
+  const { device, completions, dispatches, bound, pass } = fixture();
+  const linked = kernel('compute');
+  const pipeline = await createDirectPipeline(device, { linked, label: 'work' });
+  const args = { input: sized(4), gain: 1, output: sized(4) };
+  await assert.rejects(pipeline.dispatch(args), TypeError);
+  for (const groups of [[], [1], [1, 2, 3, 4], [1, 2, ,], [NaN, 1, 1], [2, -1, 1], [1, 2, 1.5], [1, 65536, 1]]) {
+    await assert.rejects(pipeline.dispatch(args, groups), RangeError);
+  }
+  await pipeline.dispatch(args, [16, 0, 8]);
+  assert.equal(dispatches.length, 0);
+  const old = pipeline.submit({ args, workgroups: [2, 3, 4] }, (_, dispatch) => dispatch(pass));
+  const next = structuredClone(linked);
+  next.compute.source = 'new compute source';
+  await pipeline.reload(next);
+  const now = pipeline.dispatch(args, [65535, 1, 1]);
+  assert.deepEqual(bound, ['compute source', 'new compute source']);
+  assert.deepEqual(dispatches, [[2, 3, 4], [65535, 1, 1]]);
+  completions[1].finish();
+  completions[0].finish();
+  await Promise.all([old, now]);
+});
+
+test('map ownership and dispatch shape cannot be overridden by a stale or malformed product', async () => {
+  const { device, sources } = fixture();
+  for (const change of [
+    p => p.vertex = pair().vertex, p => p.compute.stage = 'vertex', p => p.compute.fields[2][0] = 'output',
+    p => p.compute.fields[3][1] = 'i32', p => p.compute.uses.pop(), p => p.compute.fields[0][1] = 'AtomicBuffer',
+    p => p.compute.workgroup = [1, 1, 2], p => p.compute.workgroup = [0, 1, 1],
+    p => p.compute.workgroup = [1, 1], p => p.compute.workgroup = [1.5, 1, 1],
+  ]) {
+    const bad = kernel();
+    change(bad);
+    await assert.rejects(createDirectPipeline(device, { linked: seal(bad) }), TypeError);
+  }
+  for (const workgroup of [[257, 1, 1], [1, 257, 1], [1, 1, 65], [8, 8, 5]]) {
+    const bad = kernel('compute');
+    bad.compute.workgroup = workgroup;
+    await assert.rejects(createDirectPipeline(device, { linked: seal(bad) }), RangeError);
+  }
+  await assert.rejects(createDirectPipeline(device, { linked: kernel(), targets }), TypeError);
+  const bad = kernel();
+  bad.compute.workgroup[0] = 32;
+  await assert.rejects(createDirectPipeline(device, { linked: bad }), /digest/);
+  assert.deepEqual(sources, []);
+  const pipeline = await createDirectPipeline(device, { linked: kernel() });
+  await assert.rejects(pipeline.reload(bad), /incompatible linked/);
+  await assert.rejects(pipeline.reload(seal(bad)), /incompatible linked/);
+  assert.equal(sources.length, 1);
 });

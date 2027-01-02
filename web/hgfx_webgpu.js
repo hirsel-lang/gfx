@@ -185,18 +185,20 @@ const directTypes = new Map([
   ['Sampler', { uses: ['sampler'], accepts: v => v instanceof GPUSampler }],
   ['ReadBuffer', { uses: ['read'], accepts: v => v instanceof GPUBuffer }],
   ['WriteBuffer', { uses: ['write'], accepts: v => v instanceof GPUBuffer }],
-  ['AtomicBuffer', { uses: ['atomic'], accepts: v => v instanceof GPUBuffer }],
+  ['AtomicBuffer', { uses: ['read', 'write', 'atomic'], accepts: v => v instanceof GPUBuffer }],
 ]);
 
-function linkedShape(pair) {
-  if (pair?.product !== 'web' && pair?.product !== 'web-immediate') throw new TypeError('expected a linked web product');
-  if (['compute', 'bindings', 'profile', 'pushBytes', 'layout'].some(key => Object.hasOwn(pair, key))) {
+function linkedShape(product) {
+  if (product?.product !== 'web' && product?.product !== 'web-immediate') throw new TypeError('expected a linked web product');
+  const kernel = Object.hasOwn(product, 'compute');
+  if (['bindings', 'profile', 'pushBytes', 'layout'].some(key => Object.hasOwn(product, key)) ||
+      (kernel && (Object.hasOwn(product, 'vertex') || Object.hasOwn(product, 'fragment')))) {
     throw new TypeError('mixed linked and explicit pipeline contracts');
   }
-  function shape(stage) {
-    const { entry, source, fields, ports, uses, push_bytes } = stage;
+  function shape(module) {
+    const { entry, source, fields, ports, uses, push_bytes, stage, workgroup } = module;
     if (typeof entry !== 'string' || !entry || typeof source !== 'string' || !source ||
-        ['code', 'entryPoint', 'module', 'targets'].some(key => Object.hasOwn(stage, key)) ||
+        ['code', 'entryPoint', 'module', 'targets'].some(key => Object.hasOwn(module, key)) ||
         !Array.isArray(fields) || !Array.isArray(ports) || !Array.isArray(uses) || push_bytes !== fields.length * 4) {
       throw new TypeError('invalid linked stage or push size');
     }
@@ -205,24 +207,51 @@ function linkedShape(pair) {
           typeof port[1] !== 'string' || !['f32', 'u32', 'i32', 'bool'].includes(port[2]) ||
           !Number.isInteger(port[3]) || port[3] < 1 || port[3] > 4) throw new TypeError('invalid linked port');
     }
+    if (kernel) {
+      if (!['map', 'compute'].includes(stage) || !Array.isArray(workgroup) || workgroup.length !== 3 ||
+          !Array.from(workgroup).every(n => Number.isInteger(n) && n > 0 && n <= 0xffffffff)) {
+        throw new TypeError('invalid linked workgroup');
+      }
+      if (stage === 'map' && (workgroup[1] !== 1 || workgroup[2] !== 1 ||
+          fields.at(-2)?.[0] !== 'map_output' || fields.at(-2)?.[1] !== 'WriteBuffer' ||
+          fields.at(-1)?.[0] !== 'map_count' || fields.at(-1)?.[1] !== 'u32' ||
+          fields.slice(0, -2).some(([, type]) => type === 'WriteBuffer' || type === 'AtomicBuffer') ||
+          !uses.some(([word, access]) => word === fields.length - 2 && access === 'write'))) {
+        throw new TypeError('invalid map parameters');
+      }
+      return JSON.stringify({ entry, fields, ports, uses, push_bytes, stage, workgroup });
+    }
+    if (stage !== undefined || workgroup !== undefined) throw new TypeError('unexpected compute fields');
     return JSON.stringify({ entry, fields, ports, uses, push_bytes });
   }
-  return [pair.product, shape(pair.vertex), shape(pair.fragment)].join('\n');
+  return [product.product, ...(kernel ? [shape(product.compute)] : [shape(product.vertex), shape(product.fragment)])].join('\n');
 }
 
-async function reflectDirect({ linked, targets, ...state }) {
-  if (!Array.isArray(targets) || Object.keys(state).some(k => !['label', 'primitive', 'depthStencil', 'multisample'].includes(k))) {
+async function reflectDirect(device, input) {
+  const { linked, targets, ...state } = input;
+  const shape = linkedShape(linked);
+  const { vertex, fragment, compute } = linked;
+  if (compute) {
+    if (Object.hasOwn(input, 'targets') || Object.keys(state).some(k => k !== 'label')) {
+      throw new TypeError('expected a compute product and optional label only');
+    }
+    const [x, y, z] = compute.workgroup, limits = device.limits;
+    if (!(x <= limits.maxComputeWorkgroupSizeX && y <= limits.maxComputeWorkgroupSizeY &&
+          z <= limits.maxComputeWorkgroupSizeZ && x * y * z <= limits.maxComputeInvocationsPerWorkgroup)) {
+      throw new RangeError('linked workgroup exceeds device limits');
+    }
+  } else if (!Array.isArray(targets) || Object.keys(state).some(k => !['label', 'primitive', 'depthStencil', 'multisample'].includes(k))) {
     throw new TypeError('expected linked product, targets and render state only');
   }
-  const shape = linkedShape(linked);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shape)));
   const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
   if (linked.interface !== digest) throw new TypeError('linked interface digest mismatch');
-  const { vertex, fragment } = linked;
-  const fields = vertex.fields.length > fragment.fields.length ? vertex.fields : fragment.fields;
+  const fields = compute?.fields ?? (vertex.fields.length > fragment.fields.length ? vertex.fields : fragment.fields);
   const resources = new Map();
   let pushVisibility = 0;
-  for (const [stage, mask] of [[vertex, GPUShaderStage.VERTEX], [fragment, GPUShaderStage.FRAGMENT]]) {
+  const modules = compute ? [[compute, GPUShaderStage.COMPUTE]] :
+    [[vertex, GPUShaderStage.VERTEX], [fragment, GPUShaderStage.FRAGMENT]];
+  for (const [stage, mask] of modules) {
     if (stage.push_bytes) pushVisibility |= mask;
     const names = new Set();
     for (const [i, field] of stage.fields.entries()) {
@@ -245,21 +274,29 @@ async function reflectDirect({ linked, targets, ...state }) {
         slot.texture ??= { sampleType: 'unfilterable-float' };
         if (access === 'sample') slot.texture.sampleType = 'float';
       } else if (type === 'Sampler') slot.sampler = { type: 'filtering' };
-      else slot.buffer = { type: type === 'ReadBuffer' ? 'read-only-storage' : 'storage' };
+      else {
+        slot.buffer ??= { type: 'read-only-storage' };
+        if (access !== 'read') slot.buffer.type = 'storage';
+      }
       resources.set(binding, slot);
     }
   }
-  return { shape, digest, fields, resources, pushVisibility, descriptor: {
-    ...state, profile: linked.product === 'web' ? 'storage' : 'immediate',
-    pushBytes: fields.length * 4, bindings: [...resources.values()],
-    vertex: { entryPoint: vertex.entry, code: vertex.source },
-    fragment: { entryPoint: fragment.entry, code: fragment.source, targets },
-  } };
+  const descriptor = { ...state, profile: linked.product === 'web' ? 'storage' : 'immediate',
+    pushBytes: fields.length * 4, bindings: [...resources.values()] };
+  if (compute) {
+    descriptor.compute = { entryPoint: compute.entry, code: compute.source };
+  } else {
+    descriptor.vertex = { entryPoint: vertex.entry, code: vertex.source };
+    descriptor.fragment = { entryPoint: fragment.entry, code: fragment.source, targets };
+  }
+  return { shape, digest, fields, resources, pushVisibility, descriptor, compute };
 }
 
-function packDirect({ fields, resources }, input) {
+function packDirect({ fields, resources, compute }, input, limits) {
   const { args } = input;
-  if (!Object.hasOwn(input, 'args') || Reflect.ownKeys(input).length !== 1 ||
+  const explicit = compute?.stage === 'compute';
+  if (!Object.hasOwn(input, 'args') || Reflect.ownKeys(input).length !== (explicit ? 2 : 1) ||
+      explicit !== Object.hasOwn(input, 'workgroups') ||
       !args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('expected named arguments only');
   const push = new DataView(new ArrayBuffer(fields.length * 4)), entries = [];
   const buffers = new Map();
@@ -272,23 +309,35 @@ function packDirect({ fields, resources }, input) {
       continue;
     }
     const slot = resources.get(binding);
-    if (!slot) continue;
-    if (slot.buffer) {
+    if (type.endsWith('Buffer')) {
       const writable = type !== 'ReadBuffer';
       if (buffers.has(value) && (writable || buffers.get(value))) throw new TypeError(`aliased writable buffer ${name}`);
       buffers.set(value, writable);
     }
-    entries.push({ binding, resource: slot.buffer ? { buffer: value } : value });
+    if (slot) entries.push({ binding, resource: slot.buffer ? { buffer: value } : value });
   }
   if (Reflect.ownKeys(args).length !== fields.length) throw new TypeError('extra linked argument');
-  return { entries, push };
+  if (!compute) return { entries, push };
+  let groups;
+  if (explicit) {
+    if (!Array.isArray(input.workgroups)) throw new TypeError('expected workgroups [x, y, z]');
+    groups = Array.from(input.workgroups);
+  } else {
+    const count = push.getUint32(push.byteLength - 4, true);
+    if (!(entries.at(-1).resource.buffer.size >= 4 * count)) throw new RangeError('map output too small');
+    groups = [Math.ceil(count / compute.workgroup[0]), 1, 1];
+  }
+  if (groups.length !== 3 || !groups.every(n => Number.isInteger(n) && n >= 0 && n <= limits.maxComputeWorkgroupsPerDimension)) {
+    throw new RangeError('invalid workgroup count');
+  }
+  return { entries, push, groups };
 }
 
-/** Linked graphics product or native WGSL with explicit group 0 entries. */
+/** Linked product or native WGSL with explicit group 0 entries. */
 export async function createDirectPipeline(device, descriptor) {
   const input = structuredClone(descriptor);
   if (Object.hasOwn(input, 'product')) throw new TypeError('pass a web product in linked');
-  const linked = Object.hasOwn(input, 'linked') ? await reflectDirect(input) : null;
+  const linked = Object.hasOwn(input, 'linked') ? await reflectDirect(device, input) : null;
   const { profile, pushBytes = 0, bindings = [], compute, vertex, fragment, ...state } =
     linked?.descriptor ?? input;
   if (profile !== 'storage' && profile !== 'immediate') throw new TypeError('expected storage or immediate profile');
@@ -334,14 +383,15 @@ export async function createDirectPipeline(device, descriptor) {
   }
   let current = await compile(initial);
   let reloading = false;
-  return {
+  const pipeline = {
     async reload(sources) {
       if (reloading) throw new Error('direct pipeline reload in progress');
       if (linked) {
         if (sources?.interface !== linked.digest || linkedShape(sources) !== linked.shape) {
           throw new TypeError('incompatible linked pipeline interface');
         }
-        sources = { vertex: sources.vertex.source, fragment: sources.fragment.source };
+        sources = compute ? { compute: sources.compute.source } :
+          { vertex: sources.vertex.source, fragment: sources.fragment.source };
       }
       reloading = true;
       try { current = await compile(sources); }
@@ -349,29 +399,33 @@ export async function createDirectPipeline(device, descriptor) {
     },
     async submit(input, encode) {
       if (!linked && Object.hasOwn(input, 'args')) throw new TypeError('named arguments require a linked product');
-      const { entries = [], push = new Uint8Array() } = linked ? packDirect(linked, input) : input;
+      const packed = linked ? packDirect(linked, input, device.limits) : input;
+      const { entries = [], push = new Uint8Array() } = packed;
+      const groups = linked?.compute ? packed.groups : undefined;
+      if (groups?.includes(0)) return;
       if (!ArrayBuffer.isView(push) || push.byteLength !== pushBytes) throw new RangeError('wrong direct push size');
-      const pipeline = current;
+      const active = current;
       let storage;
       try {
         await validateDirect(device, () => {
-          const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
+          const group = device.createBindGroup({ layout: active.getBindGroupLayout(0), entries });
           const bytes = new Uint8Array(push.buffer, push.byteOffset, push.byteLength);
           let params;
           if (!immediate && pushBytes) {
             storage = device.createBuffer({ size: pushBytes, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true });
             new Uint8Array(storage.getMappedRange()).set(bytes);
             storage.unmap();
-            params = device.createBindGroup({ layout: pipeline.getBindGroupLayout(1),
+            params = device.createBindGroup({ layout: active.getBindGroupLayout(1),
               entries: [{ binding: 0, resource: { buffer: storage } }] });
           }
           const encoder = device.createCommandEncoder();
           let bound = false;
           const result = encode(encoder, pass => {
-            pass.setPipeline(pipeline);
+            pass.setPipeline(active);
             pass.setBindGroup(0, group);
             if (params) pass.setBindGroup(1, params);
             if (immediate && pushBytes) pass.setImmediates(0, bytes);
+            if (groups) pass.dispatchWorkgroups(...groups);
             bound = true;
           });
           if (result?.then) return Promise.resolve(result).then(() => {
@@ -386,6 +440,15 @@ export async function createDirectPipeline(device, descriptor) {
       }
     },
   };
+  if (linked?.compute) {
+    pipeline.dispatch = (args, workgroups) => pipeline.submit(workgroups === undefined ? { args } : { args, workgroups },
+      (encoder, dispatch) => {
+        const pass = encoder.beginComputePass();
+        dispatch(pass);
+        pass.end();
+      });
+  }
+  return pipeline;
 }
 
 let decoderModule = null;

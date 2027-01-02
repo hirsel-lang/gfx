@@ -193,3 +193,37 @@ export async function directProbe(device, profile, sources, width = 64, pushWord
   const instances = await cull(device, profile, sources.cs_voxel_cull, width, pushWords);
   return { profile, width, pixels, instances };
 }
+
+export async function linkedMapProbe(device, linked) {
+  const pipeline = await createDirectPipeline(device, { linked });
+  const width = linked.compute.workgroup[0];
+  const values = new Uint32Array(width + 2);
+  for (let i = 0; i < values.length; i++) values[i] = Math.imul(0x80000007, i + 1);
+  const bytes = values.byteLength;
+  const table = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const output = device.createBuffer({
+    size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  });
+  const scale = 23;
+  const counts = [0, 1, width - 1, width, width + 1];
+  try {
+    device.queue.writeBuffer(table, 0, values);
+    const args = { table, scale, map_output: output };
+    await rejects(pipeline.dispatch({ ...args, map_count: values.length + 1 }), 'RangeError');
+    await rejects(pipeline.dispatch({ ...args, map_output: table, map_count: 1 }), 'TypeError');
+    for (const map_count of counts) {
+      device.queue.writeBuffer(output, 0, new Uint32Array(values.length).fill(0xabababab));
+      await pipeline.dispatch({ ...args, map_count });
+      const copy = readback(device, bytes);
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(output, 0, copy, 0, bytes);
+      device.queue.submit([encoder.finish()]);
+      const data = await read(copy, Uint32Array);
+      for (let i = 0; i < values.length; i++) {
+        const word = i < map_count ? Math.imul(values[i], scale) >>> 0 : 0xabababab;
+        check(data[i] === word, `map_count ${map_count} wrote ${data[i]} at ${i} instead of ${word}`);
+      }
+    }
+    return counts;
+  } finally { table.destroy(); output.destroy(); }
+}

@@ -8,10 +8,10 @@ fixed WebGPU bindings.
 ## Native Hirsel entries
 
 `createDirectPipeline` in `web/hgfx_webgpu.js` takes a `GPUDevice` and
-either a linked graphics product or explicit WGSL stages. It sends each
+a linked graphics, compute or map product, or explicit WGSL stages. It sends each
 source to WebGPU unchanged. Select the product before requesting the device.
 
-| Profile | Linked graphics | Single stage | Push ABI |
+| Profile | Reflected product | Raw stage | Push ABI |
 | --- | --- | --- | --- |
 | `storage` | `web` | `wgsl` | Group 1 binding 0, read-only storage |
 | `immediate` | `web-immediate` | `wgsl-immediate` | `setImmediates` at byte offset 0 |
@@ -19,6 +19,7 @@ source to WebGPU unchanged. Select the product before requesting the device.
 ```sh
 hirsel build . --gpu post.gpu.json --emit web -o post.json
 hirsel build . --gpu post.gpu.json --emit web-immediate -o post-immediate.json
+hirsel build . --gpu map.gpu.json --emit web -o map.json
 hirsel build . --gpu copy.gpu.json --emit wgsl -o copy.wgsl
 hirsel build . --gpu copy.gpu.json --emit wgsl-immediate -o copy-immediate.wgsl
 ```
@@ -69,6 +70,55 @@ verifies the compiler's interface digest at creation and compares the full
 interface on reload, including field order, stage ports and resource access.
 Rebuild the host and pipeline when this interface changes. The caller owns
 artifact and edition checks when loading a build.
+
+### Linked compute and maps
+
+A map returns one word per lane. For example, put this entry in
+`map.hirsel` and select it from `map.gpu.json`.
+
+```hirsel
+pub fn project(i: u32, table: gpu.Read, scale: u32) -> u32 {
+    int.wrapping_mul(gpu.load(table, i), scale)
+}
+```
+
+```json
+{"stage":"map","product":"web","entry":"project","workgroup":[64,1,1],"sources":["map.hirsel"]}
+```
+
+The compiler supplies the lane index. Allocate storage buffers on the
+same device and pass the two added parameters by name.
+
+```js
+const linked = await (await fetch('map.json')).json();
+const map = await createDirectPipeline(device, { linked });
+await map.dispatch({ table, scale: 23, map_count: count, map_output: output });
+```
+
+Gfx checks the output can hold `count` words and rounds the dispatch up
+using `linked.compute.workgroup`. The generated shader guards the tail.
+The caller owns bounds for application-specific reads such as `table[i]`.
+For a general compute entry use `await kernel.dispatch(args, [x, y, z])`
+with explicit workgroup counts. Gfx checks both workgroup size and counts
+against the device. A zero count in any dimension skips the submission,
+including the encoding callback.
+
+To include other commands, use `submit` with a synchronous callback.
+For linked compute the callback's second argument binds **and dispatches**.
+Omit `workgroups` for a map. Await the result before reusing a readback.
+
+```js
+await kernel.submit({ args, workgroups: [x, y, z] }, (encoder, dispatch) => {
+  const pass = encoder.beginComputePass();
+  dispatch(pass);
+  pass.end();
+  encoder.copyBufferToBuffer(output, 0, readback, 0, bytes);
+});
+```
+
+Both forms support `reload` with the same checks as linked graphics.
+Stage kind and workgroup size are part of the compute interface.
+For `web-immediate`, use `linked.compute.push_bytes` as the required limit.
 
 ### Explicit WGSL
 
@@ -131,7 +181,9 @@ refusal cases. In a browser, `tests/web/direct.js` exports
 `linkedPostProbe(adapter, linked)` for the post pair above. Pass a fresh
 adapter and the parsed product for each profile. The probe creates and
 destroys its device and checks three gamma values across failed and
-successful reloads.
+successful reloads. `linkedMapProbe(device, linked)` checks the map above
+at zero, one and around a workgroup boundary, including untouched tail words,
+an undersized output and a forbidden alias. The caller owns this device.
 
 For `directProbe(device, profile, sources, width, pushWords)`, supply WGSL
 strings keyed by `vs_post`, `fs_post` and `cs_voxel_cull`, the cull
