@@ -1,0 +1,36 @@
+fn lane_bits(word: u32) -> u32 {
+    let half = float.from_bits16::[f16](int.truncate(word))
+    int.widen(float.to_bits16(half))
+}
+
+pub fn observe(i: u32, table: gpu.Read, kind: u32) -> u32 {
+    let word = gpu.load(table, i)
+    let x = float.from_bits32(word)
+    if kind == 0u32 {
+        return float.to_bits32(x)
+    }
+    if kind == 1u32 {
+        let half: f16 = float.narrow(x)
+        return float.to_bits32(float.widen(half))
+    }
+    if kind == 2u32 {
+        let half = float.narrow::[f32, f16](x)
+        return float.to_bits32(float.widen::[f16, f32](half))
+    }
+    if kind == 3u32 {
+        let half: f16 = float.narrow_saturating(x)
+        return float.to_bits32(float.widen(half))
+    }
+    if kind == 4u32 {
+        let half = float.narrow_saturating::[f32, f16](x)
+        return float.to_bits32(float.widen::[f16, f32](half))
+    }
+    if kind == 5u32 {
+        let half = float.from_bits16::[f16](int.truncate(word))
+        return float.to_bits32(float.widen(float.narrow_saturating::[f16, f16](half)))
+    }
+    if kind == 6u32 {
+        return float.to_bits32(float.narrow_saturating::[f32, f32](x))
+    }
+    lane_bits(word) | (lane_bits(word >> 16u32) << 16u32)
+}

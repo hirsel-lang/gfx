@@ -164,6 +164,38 @@ and comparison stay outside the timed intervals. `inputBytes` and
 the chronological `rows` alongside the adapter, driver, product digests
 and browser version.
 
+### Check conversion boundaries
+
+The [precision probe](../tests/web/precision.js) checks a separate
+[map](../bench/web/observe.hirsel) against JavaScript `DataView` float16
+and float32 conversions. It needs a secure browser context and a WebGPU
+device with storage buffers. Timestamps and `shader-f16` are optional.
+
+```sh
+mkdir -p target/precision
+hirsel build bench/web --gpu observe.gpu.json -o target/precision/observe.json
+```
+
+```js
+const { precisionProbe } = await import('./tests/web/precision.js');
+const linked = await (await fetch('./target/precision/observe.json')).json();
+const adapter = await navigator.gpu.requestAdapter();
+const device = await adapter.requestDevice();
+try {
+  console.log(await precisionProbe(device, linked));
+} finally {
+  device.destroy();
+}
+```
+
+The eight comparisons cover 256,020 inputs each. They include both signs of
+every binary16 rounding midpoint and its adjacent f32 values, signed zeros,
+infinities and NaNs, and every binary16 encoding in both packed lanes.
+The probe checks explicit and inferred conversions, saturating conversions
+at equal and reduced widths, and the 44 untouched words in the final workgroup.
+To test the other profile, build with `--emit web-immediate` and request the
+[immediate limit](webgpu.md).
+
 ## Dependent WebGPU dispatches and source locations
 
 [The location kernels](../bench/web/locations.hirsel) convert byte offsets to
